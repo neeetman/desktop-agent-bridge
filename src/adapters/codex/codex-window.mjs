@@ -13,7 +13,9 @@ const python=()=>{try{return JSON.parse(fs.readFileSync(sourcePath(ROOT,'runtime
 
 export async function windowVisible(pid){
  const {stdout}=await run(python(),[sourcePath(ROOT,'desktop_inventory.py'),'--visible-window',String(pid)],{windowsHide:true,timeout:5000});
- return JSON.parse(stdout).visible===true;
+ const result=JSON.parse(stdout);
+ if(result.desktopAccessible===false)throw Error('Interactive desktop window enumeration unavailable');
+ return result.visible===true;
 }
 
 // The MSIX package family from an install path such as

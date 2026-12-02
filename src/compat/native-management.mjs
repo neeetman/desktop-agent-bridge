@@ -28,6 +28,11 @@ export async function idleProbe(previous,app,wire=app==='claude'?(method,params)
   // This is the case when the previous profile's helper was never installed: the Codex
   // 26.1117 host profile, or an unknown desktop build. Every other failure still blocks.
   if(error?.code==='ENOENT')return {authoritative:true,idle:true,previousHelper:'absent'};
+  // A disposed Cap'n Web RPC stub marks the resident facade stale on first failure; retry
+  // the read-only maintenance check once so the reopened client can answer.
+  if(/RPC session was shut down by disposing the main stub/i.test(error?.message??'')){
+   return await wire('maintenance',params);
+  }
   throw error;
  }
 }

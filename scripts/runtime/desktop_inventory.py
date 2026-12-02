@@ -94,13 +94,18 @@ def attach_pid(main_pid, host=None, rows=None):
     return app_server_host(main_pid, rows)
 
 
-def visible_window(pid):
-    """Whether the process owns a visible, titled top-level window.
+def visible_window_state(pid, enum_fn=None):
+    """Return (visible, desktop_accessible) for the given PID.
 
-    Codex answers its desktop chat tools only while its window exists; running
-    from the tray alone, tool calls are accepted but never complete."""
+    On an isolated/non-interactive Win32 desktop (such as a sandboxed CLI runner),
+    EnumWindows visits zero HWNDs across the entire desktop. In that case window
+    visibility on the user's interactive desktop cannot be observed from here."""
+    if enum_fn is not None:
+        total, found = enum_fn(pid)
+        return bool(found), total > 0
     user = ctypes.WinDLL('user32', use_last_error=True)
     found = []
+    total = [0]
     proc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     user.EnumWindows.argtypes = [proc, w.LPARAM]
     user.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
@@ -110,6 +115,7 @@ def visible_window(pid):
     user.GetWindow.restype = w.HWND
 
     def check(hwnd, _):
+        total[0] += 1
         owner = w.DWORD()
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
         # A real top-level window: visible, titled, and not owned by another window.
@@ -119,7 +125,16 @@ def visible_window(pid):
             return False
         return True
     user.EnumWindows(proc(check), 0)
-    return bool(found)
+    return bool(found), total[0] > 0
+
+
+def visible_window(pid):
+    """Whether the process owns a visible, titled top-level window.
+
+    Codex answers its desktop chat tools only while its window exists; running
+    from the tray alone, tool calls are accepted but never complete."""
+    visible, _ = visible_window_state(pid)
+    return visible
 
 
 def command_line(handle):
@@ -280,7 +295,8 @@ def installed_packages():
 
 if __name__ == '__main__':
     if sys.argv[1:2] == ['--visible-window']:
-        print(json.dumps({'visible': visible_window(int(sys.argv[2]))}))
+        visible, accessible = visible_window_state(int(sys.argv[2]))
+        print(json.dumps({'visible': visible if accessible else None, 'desktopAccessible': accessible}))
     elif sys.argv[1:2] == ['--app-server-host']:
         print(json.dumps({'pid': app_server_host(int(sys.argv[2]))}))
     elif sys.argv[1:2] == ['--workers']:

@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from desktop_inventory import _inspect_candidate, app_server_host, attach_pid, cim_time, desktop_rows, process_rows, installed_packages, visible_window
+from desktop_inventory import _inspect_candidate, app_server_host, attach_pid, cim_time, desktop_rows, process_rows, installed_packages, visible_window, visible_window_state
 
 
 class DesktopInventoryTests(unittest.TestCase):
@@ -65,6 +65,9 @@ class DesktopInventoryTests(unittest.TestCase):
         # PID 4 is the System process; it never owns a top-level window.
         self.assertFalse(visible_window(4))
         self.assertFalse(visible_window(0x7FFFFFF0))
+        self.assertEqual(visible_window_state(100, lambda _pid: (0, [])), (False, False))
+        self.assertEqual(visible_window_state(100, lambda _pid: (25, [])), (False, True))
+        self.assertEqual(visible_window_state(100, lambda _pid: (25, [1234])), (True, True))
 
     def test_orphaned_helper_of_an_exited_desktop_is_not_a_second_desktop(self):
         with tempfile.TemporaryDirectory() as temporary:

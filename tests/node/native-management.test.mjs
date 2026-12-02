@@ -15,3 +15,12 @@ test('a running previous helper still decides idleness, and other failures still
  await assert.rejects(idleProbe(previous,'codex',async()=>{throw Object.assign(Error('busy'),{code:'REFRESH_DEFERRED_BUSY'});}),/busy/);
  await assert.rejects(idleProbe(previous,'codex',async()=>{throw Object.assign(Error('timed out'),{code:'ETIMEDOUT'});}),/timed out/);
 });
+test('idleProbe retries once when a disposed RPC stub marks the resident facade stale',async()=>{
+ let attempt=0;
+ const wire=async()=>{
+  if(++attempt===1)throw Error('RPC session was shut down by disposing the main stub');
+  return {authoritative:true,idle:true};
+ };
+ assert.deepEqual(await idleProbe(previous,'codex',wire),{authoritative:true,idle:true});
+ assert.equal(attempt,2);
+});

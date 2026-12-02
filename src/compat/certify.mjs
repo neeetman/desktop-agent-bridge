@@ -13,6 +13,7 @@ import { discover } from "./discover.mjs";
 import {certifiedCapabilities,probeCapabilities} from "./capability-checks.mjs";
 import { openChannel } from "./canary-channel.mjs";
 import { DesktopTools } from "../adapters/codex/native.mjs";
+import { ensureWindow } from "../adapters/codex/codex-window.mjs";
 import { claudeTurns } from "../adapters/claude/claude-native.mjs";
 
 const router = path.join(ROOT, "runtime/router");
@@ -409,6 +410,7 @@ export async function certify(app, threads = {}) {
           runningBuild: candidates.codex?.build,
           binding: { activationEpoch: 1, generation: runId },
         }),
+      windowGuard: (runningBuild) => ensureWindow(runningBuild, { reopen: true }),
     });
     return tools;
   };
@@ -457,6 +459,9 @@ export async function certify(app, threads = {}) {
         candidates[name].profile.manifests.claude.desktopVersion =
           probe.version;
     }
+    // Reopen Codex from tray before creating any disposable validation chats so
+    // native chat tools (read_thread / set_thread_archived) can complete.
+    await ensureWindow(candidates.codex.build, { reopen: true });
     const fixtures = {};
     if (automaticThreads) {
       report.fixtures = fixtures;
