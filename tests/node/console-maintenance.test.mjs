@@ -81,3 +81,35 @@ test('background maintenance is visible and disables conflicting console control
   assert.equal(element('certify-formbutton').disabled,false);
   assert.equal(element('canary-watch').disabled,false);
 });
+
+test('console renders V8 retry state, Antigravity service name, and stale health samples without false failure banners',async()=>{
+  const elements=new Map();
+  const element=id=>{
+    if(!elements.has(id))elements.set(id,{value:'',textContent:'',innerHTML:'',hidden:false,dataset:{},
+      classList:{toggle(){},add(){},remove(){}},style:{setProperty(){}},setAttribute(){},addEventListener(){},
+      scrollTo(){},scrollIntoView(){},querySelectorAll:()=>[],
+      querySelector:selector=>element(id+selector)});
+    return elements.get(id);
+  };
+  const nowIso=new Date().toISOString();
+  const context={document:{hidden:false,getElementById:element,querySelector:element,querySelectorAll:()=>[],addEventListener(){}},
+    setInterval(){},setTimeout(){},clearTimeout(){},window:{scrollTo(){},bridge:{
+      loginStartup:async()=>false,onMaximized(){},windowAction:async()=>false,theme:async()=>({}),
+      queue:async()=>({messages:[]}),
+      desktops:async()=>({
+        apps:{codex:{runningBuild:{pid:100,packageVersion:'26.1120.6357.0'},phase:'selected',profileId:'codex-test',capabilities:['read','archive']}},
+        monitors:{codex:{state:'waiting_for_native_callback',error:'V8 bootstrap timed out'}},
+        supervisor:{startedAt:nowIso,lastTickAt:Date.now(),paused:false,recoveries:0,services:{antigravity:{pid:42,state:'healthy',restarts:0}}},
+        health:{codex:{status:'stale',ok:null,checkedAt:new Date(Date.now()-20*60*1000).toISOString(),elapsedMs:120,steps:[]}},
+        profiles:[],
+      }),
+      canaryWatch:async()=>({enabled:false,attempts:{}}),maintenance:async()=>null,
+    }}};
+  vm.runInNewContext(fs.readFileSync(new URL('renderer.js',consoleRoot),'utf8'),context);
+  await new Promise(setImmediate);
+  assert.match(element('app-grid').innerHTML,/等待附着重试/);
+  assert.doesNotMatch(element('app-grid').innerHTML,/唤醒回调/);
+  assert.match(element('services').innerHTML,/Antigravity 后端/);
+  assert.match(element('probes').innerHTML,/探测样本已超过 15 分钟/);
+  assert.doesNotMatch(element('probes').innerHTML,/探测 失败/);
+});

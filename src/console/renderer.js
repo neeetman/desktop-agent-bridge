@@ -70,12 +70,12 @@ const CODES = {
 };
 const SERVICES = {
   router: "消息路由", codex: "Codex 后端", "codex-mcp": "Codex MCP 附着", claude: "Claude 后端",
-  "claude-relay": "Claude 中继", "claude-attach": "Claude 附着", deepseek: "DeepSeek 后端",
+  "claude-relay": "Claude 中继", "claude-attach": "Claude 附着", deepseek: "DeepSeek 后端", antigravity: "Antigravity 后端",
 };
 const SERVICE_STATES = {
-  healthy: ["运行正常", "ok"], starting: ["启动中", "info"], waiting: ["等待", "idle"], waiting_for_native: ["等待桌面", "idle"],
-  incompatible: ["版本不兼容", "warn"], attachment_error: ["附着失败", "bad"], awaiting_native_callback: ["等待原生回调", "warn"],
-  waiting_for_native_callback: ["等待原生回调", "warn"], closed_by_user: ["用户已关闭", "idle"], running: ["运行中", "ok"],
+  healthy: ["运行正常", "ok"], starting: ["启动中", "info"], recovering: ["恢复中", "info"], waiting: ["等待", "idle"], waiting_for_native: ["等待桌面", "idle"],
+  incompatible: ["版本不兼容", "warn"], attachment_error: ["附着失败", "bad"], awaiting_native_callback: ["等待附着重试", "warn"],
+  waiting_for_native_callback: ["等待附着重试", "warn"], closed_by_user: ["用户已关闭", "idle"], running: ["运行中", "ok"],
 };
 const STEP_NAMES = { service_http: "服务 HTTP", native_threads: "原生会话查询" };
 const stages = {
@@ -221,9 +221,9 @@ function diagnose(id) {
   }
   if (monitorWaiting) {
     const waiting = mon.state !== "attaching";
-    return { tone: waiting ? "warn" : "info", label: waiting ? "等待原生回调" : "正在附着", steps, issue: {
-      tone: waiting ? "warn" : "info", title: waiting ? "附着在等待桌面的原生回调" : "正在附着到 " + m.name,
-      lines: waiting ? ["在 " + m.name + " 中打开或切换到任意会话即可唤醒回调。" + (mon.error ? " " + mon.error : "")] : ["附着完成后状态会自动更新。"],
+    return { tone: waiting ? "warn" : "info", label: waiting ? "等待附着重试" : "正在附着", steps, issue: {
+      tone: waiting ? "warn" : "info", title: waiting ? "上次 V8 附着未就绪，等待自动重试" : "正在通过原生 V8 附着到 " + m.name,
+      lines: waiting ? [(mon.error ? mon.error + " " : "") + "后台监视器会自动退避重试，也可立即检查连接。"] : ["原生 V8 引导附着通常在数秒内完成，无需手动切换会话。"],
       actions: waiting ? [probe] : [] } };
   }
   const circuits = Object.keys(row.circuits ?? {});
@@ -235,7 +235,7 @@ function diagnose(id) {
     return { tone: "warn", label: "已匹配 · 未附着", steps, issue: { tone: "warn", title: "适配包已匹配，附着进程还没有报告就绪",
       lines: ["适配包 <code>" + esc(row.profileId) + "</code>"], raw: true, next: "检查连接以确认原生接口是否就绪。", actions: [probe] } };
   }
-  if (fresh(health) && health.status !== "healthy") return healthIssue(id, health, steps);
+  if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
   return { tone: "ok", label: "已附着", steps, issue: null };
 }
 function healthIssue(id, health, steps) {
@@ -264,7 +264,7 @@ function diagnoseService(id, snap) {
   if (desktopClosed) return { tone: "idle", label: "服务在线 · 桌面未打开", steps, issue: { tone: "idle",
     title: "桥接服务在线，" + (meta(id).name + " " + (meta(id).sub ?? "")).trim() + " 桌面未打开",
     lines: [sup.closedByUser || sup.state === "closed_by_user" ? "桌面由用户关闭，监督器不会自动重新打开。需要投递消息时请打开它。" : "桌面没有运行。"] } };
-  if (fresh(health) && health.status !== "healthy") return healthIssue(id, health, steps);
+  if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
   return { tone: "ok", label: "服务在线", steps, issue: null };
 }
 function diagnoseProbe(id, snap) {
@@ -288,7 +288,7 @@ function diagnoseProbe(id, snap) {
     title: m.name + " 桥接服务" + ({ initializing: "正在初始化", not_started: "尚未启动", unreachable: "无法连接" }[row.service?.state] ?? "未就绪"),
     lines: [row.service?.error ? "<code>" + esc(row.service.state ?? "") + "</code> " + esc(row.service.error) : "监督器会自动启动后台服务。"],
     actions: [{ label: "查看健康", kind: "health" }] } };
-  if (fresh(health) && health.status !== "healthy") return healthIssue(id, health, steps);
+  if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
   return { tone: "ok", label: "已连接", steps, issue: null };
 }
 function version(row) {
@@ -433,16 +433,20 @@ function renderHealth() {
   $("probes").innerHTML = ids.map((id) => {
     const h = snap.health?.[id];
     if (!h) return '<article class="app-card idle"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>尚无探测记录</small></div>" + badge("idle", "无数据") + "</div></article>";
-    const stale = !fresh(h);
-    const tone = stale ? "idle" : { healthy: "ok", degraded: "warn", unhealthy: "bad" }[h.status] ?? "info";
-    const label = (stale ? "过期 · " : "") + ({ healthy: "健康", degraded: "降级", unhealthy: "故障", checking: "检查中" }[h.status] ?? h.status);
+    const stale = !fresh(h) || h.status === "stale";
+    const tone = stale ? "idle" : { healthy: "ok", degraded: "warn", unhealthy: "bad", paused: "idle" }[h.status] ?? "info";
+    const statusText = { healthy: "健康", degraded: "降级", unhealthy: "故障", checking: "检查中", stale: "待刷新", paused: "窗口已关闭" }[h.status] ?? h.status;
+    const label = stale && h.status !== "stale" ? "过期 · " + statusText : statusText;
     const stepRows = (h.steps ?? []).map((step) => {
       const pct = step.timeoutMs ? Math.min(100, (step.elapsedMs / step.timeoutMs) * 100) : 0;
       return '<div class="probe-step"><span>' + esc(STEP_NAMES[step.step] ?? step.step) + '</span><span class="bar' + (step.ok ? "" : " bad") + '"><i data-w="' + pct.toFixed(1) + '"></i></span><span>' + esc(step.elapsedMs) + " ms" + (step.ok ? "" : " ✕") + "</span></div>";
     }).join("");
-    const issue = h.status === "healthy" ? null : { tone: stale ? "idle" : tone, title: (stale ? "上次结果：" : "") + (STEP_NAMES[h.failedStep] ?? h.failedStep ?? "探测") + " 失败" + (h.consecutiveFailures ? "（连续 " + h.consecutiveFailures + " 次）" : ""),
-      lines: [(h.errorCode ? "<code>" + esc(h.errorCode) + "</code> " : "") + esc(h.error ?? ""), h.repair ? esc(h.repair) : "",
-        stale ? "这是 " + esc(ago(h.checkedAt)) + "的结果，不代表当前状态。探测只在会话调用 bridge_health 时运行。" : ""].filter(Boolean), raw: true };
+    const issue = h.status === "healthy" ? null
+      : h.status === "stale" && !h.failedStep ? { tone: "idle", title: "探测样本已超过 15 分钟",
+          lines: [esc(h.repair || "探测只在会话调用 bridge_health 时按需运行，旧样本不代表当前故障。")] }
+      : { tone: stale ? "idle" : tone, title: (stale ? "上次结果：" : "") + (STEP_NAMES[h.failedStep] ?? h.failedStep ?? "探测") + " 失败" + (h.consecutiveFailures ? "（连续 " + h.consecutiveFailures + " 次）" : ""),
+          lines: [(h.errorCode ? "<code>" + esc(h.errorCode) + "</code> " : "") + esc(h.error ?? ""), h.repair ? esc(h.repair) : "",
+            stale ? "这是 " + esc(ago(h.checkedAt)) + "的结果，不代表当前状态。探测只在会话调用 bridge_health 时运行。" : ""].filter(Boolean), raw: true };
     return '<article class="app-card ' + tone + '"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + esc(ago(h.checkedAt)) + " · 共 " + esc(h.elapsedMs ?? "—") + " ms</small></div>" + badge(tone, label) + "</div>" +
       '<div class="probe-steps">' + stepRows + "</div>" + issueHtml(id, issue) + "</article>";
   }).join("");

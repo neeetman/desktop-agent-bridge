@@ -29,11 +29,24 @@ try {
     main: "main.cjs",
     bridgeRoot: path.resolve(root),
   }, null, 2) + "\n");
+  let previous = null;
   for (let attempt = 1; ; attempt++) {
     try {
+      try {
+        previous = `${output}.previous-${Date.now()}`;
+        await rename(output, previous);
+      } catch (err) {
+        previous = null;
+        if (err.code !== "ENOENT") throw err;
+      }
       await rename(staging, output);
+      if (previous) await rm(previous, { recursive: true, force: true });
       break;
     } catch (error) {
+      if (previous) {
+        await rename(previous, output).catch(() => {});
+        previous = null;
+      }
       if (!["EPERM", "EACCES", "EBUSY"].includes(error.code) || attempt >= 10) throw error;
       await new Promise((resolve) => setTimeout(resolve, Math.min(100 * 2 ** (attempt - 1), 1000)));
     }

@@ -12,7 +12,8 @@ function summary(row) {
   if (row.bridgeService === false) return ["warn", "桥接服务未就绪"];
   if (row.bridgeService === true && row.phase === "ready") return ["ok", "已连接"];
   if (["incompatible", "attachment_error"].includes(row.monitor)) return ["warn", "已匹配 · 未附着"];
-  if (["waiting_for_native_callback", "awaiting_native_callback"].includes(row.monitor)) return ["warn", "等待原生回调"];
+  if (["waiting_for_native_callback", "awaiting_native_callback"].includes(row.monitor)) return ["warn", "等待附着重试"];
+  if (row.monitor === "attaching") return ["info", "正在附着"];
   if (fresh(row.healthAt) && row.health === "unhealthy") return ["bad", "探测失败"];
   if (fresh(row.healthAt) && row.health === "degraded") return ["warn", "健康降级"];
   if (["attached", "ready"].includes(row.phase) || row.monitor === "installed") return ["ok", "已附着"];
