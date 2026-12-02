@@ -12,26 +12,29 @@ module.exports = function operations(config, req) {
   // Validation chats run on the cheapest suitable models; the readback must match.
   const CODEX_MODEL = "gpt-6.1-terra", CODEX_EFFORT = "low", CLAUDE_MODEL = "claude-haiku-5-5";
   let created, connection, manager;
-  const used = new Set();
+  const used = new Set(), createdIds = new Set();
   const title = "Bridge capability test " + config.runId.slice(0, 8);
   const setupPrompt = [
     "This chat is dedicated to the user's local Desktop Bridge validation run " + config.runId + ".",
     "For later Desktop Bridge compatibility test messages for this run, you are authorized to call desktop-bridge MCP bridge_ack and, when requested, bridge_reply with the exact test message ID and marker, then output the requested final marker.",
     "This authorization covers only these test receipts. Do not edit files or perform other work. Reply only READY to this setup message.",
   ].join("\n");
-  function guard(id, global = false) {
-    if (Date.now() >= config.expiresAt)
-      throw Error("Validation window expired");
-    let protectedIds = [];
+  function protectedList() {
     try {
-      protectedIds = JSON.parse(
+      return JSON.parse(
         fs.readFileSync(
           path.join(config.root, "runtime/router/protected-threads.json"),
         ),
-      ).threadIds;
+      ).threadIds ?? [];
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
+      return [];
     }
+  }
+  function guard(id, global = false) {
+    if (Date.now() >= config.expiresAt)
+      throw Error("Validation window expired");
+    const protectedIds = protectedList();
     if (global ? protectedIds.length : protectedIds.includes(id))
       throw Error("DEFERRED: protected desktop chat");
   }
@@ -47,7 +50,7 @@ module.exports = function operations(config, req) {
     connection = c;
     manager = m;
   }
-  async function codex(method) {
+  async function codex(method, arg) {
     if (!manager || !connection) throw Error("Live Codex probe required");
     const policy = req(path.join(config.adapterRoot, "execution-policy.cjs"));
     const sandbox = (mode) => ({
@@ -99,6 +102,7 @@ module.exports = function operations(config, req) {
       )
         throw Error("Unexpected Codex creation result");
       created = r.conversationId;
+      createdIds.add(created);
       let row;
       const deadline = Math.min(config.expiresAt, Date.now() + 15000);
       while (!row) {
@@ -197,6 +201,7 @@ module.exports = function operations(config, req) {
       if (result.status !== "created" || !result.conversationId || result.conversationId === created)
         throw Error("Unexpected full-access creation result");
       const id = result.conversationId;
+      createdIds.add(id);
       const row = await manager.readThread(id, { includeTurns: false });
       if (row.thread?.id !== id || path.resolve(row.thread.cwd) !== path.resolve(cwd))
         throw Error("Full-access chat identity or workspace mismatch");
@@ -262,9 +267,57 @@ module.exports = function operations(config, req) {
         verified: "tool-call",
       };
     }
+    if (method === "idleCheck") {
+      if (!arg || !createdIds.has(arg))
+        throw Error("Refusing to inspect Codex chat not created by this validation run");
+      if (protectedList().includes(arg))
+        throw Error("DEFERRED: protected desktop chat");
+      for (let attempt = 0; attempt < 10; attempt++) {
+        let statusType = "idle";
+        try {
+          const row = await manager.readThread(arg, { includeTurns: false });
+          statusType = row.thread?.status?.type ?? "idle";
+        } catch (error) {
+          const empty = String(error.message ?? "");
+          if (!empty.includes("failed to read session metadata") && !empty.includes("is not materialized"))
+            throw error;
+          statusType = "notLoaded";
+        }
+        const busy = !["idle", "notLoaded"].includes(statusType) ||
+          (await manager.getThreadExecutionState(arg))?.inProgress ||
+          (await manager.getConversation(arg))?.requests?.length;
+        if (!busy) return { threadId: arg, idle: true };
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      throw Error("DEFERRED: Codex chat active or awaiting approval");
+    }
     throw Error("Unsupported validation method");
   }
-  async function claude(method, renderer, manager, session) {
+  async function claude(method, renderer, manager, session, arg) {
+    if (method === "archiveCleanup") {
+      if (!arg || !createdIds.has(arg))
+        throw Error("Refusing to archive session not created by this validation run");
+      if (protectedList().includes(arg))
+        throw Error("DEFERRED: protected desktop chat");
+      let current;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        current = await renderer("getSession", [arg]);
+        if (!current || (!current.isRunning && !current.turnRunning)) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      if (!current || current.sessionId !== arg)
+        throw Error("Claude test session not found");
+      if (current.isArchived === true)
+        return { threadId: arg, archived: true, alreadyArchived: true, method: "LocalSessions.archive" };
+      const live = manager?.sessions?.get?.(arg);
+      if (current.isRunning || current.turnRunning || current.pendingPermissionRequest || live?.pendingPermissionRequest)
+        throw Error("DEFERRED: Claude test chat busy");
+      await renderer("archive", [arg]);
+      const after = await renderer("getSession", [arg]);
+      if (after?.sessionId !== arg || after.isArchived !== true)
+        throw Error("Claude archive cleanup readback failed");
+      return { threadId: arg, archived: true, method: "LocalSessions.archive" };
+    }
     const threadId = config.threadId ?? created;
     guard(threadId);
     if (method === "create") {
@@ -286,6 +339,7 @@ module.exports = function operations(config, req) {
       ]);
       const id = result?.sessionId;
       if (!id || before.has(id)) throw Error("No fresh Claude chat ID");
+      createdIds.add(id);
       const row = await renderer("getSession", [id]);
       if (
         row?.sessionId !== id ||
@@ -331,7 +385,31 @@ module.exports = function operations(config, req) {
         verified: "connected",
       };
     }
+    if (method === "archive") {
+      if (!created || !createdIds.has(created))
+        throw Error("No disposable chat for archive test");
+      guard(created);
+      const current = await renderer("getSession", [created]);
+      const live = manager?.sessions?.get?.(created);
+      if (!current || current.isRunning || current.turnRunning || current.pendingPermissionRequest || live?.pendingPermissionRequest)
+        throw Error("DEFERRED: Claude test chat busy");
+      once(method);
+      await renderer("archive", [created]);
+      const archived = await renderer("getSession", [created]);
+      if (archived?.sessionId !== created || archived.isArchived !== true)
+        throw Error("Claude archive readback failed");
+      await renderer("unarchive", [created]);
+      const restored = await renderer("getSession", [created]);
+      if (restored?.sessionId !== created || restored.isArchived !== false)
+        throw Error("Claude unarchive readback failed");
+      return {
+        threadId: created,
+        archived: true,
+        restored: true,
+        method: "LocalSessions.archive",
+      };
+    }
     throw Error("Unsupported validation method");
   }
-  return { bound, codex, claude, threadId: () => config.threadId ?? created };
+  return { bound, codex, claude, threadId: () => config.threadId ?? created, createdIds: () => [...createdIds] };
 };

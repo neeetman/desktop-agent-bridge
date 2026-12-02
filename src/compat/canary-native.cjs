@@ -23,7 +23,7 @@ function attach(config, operations) {
   const sock = net.connect(config.port, "127.0.0.1");
   const write = (value) => sock.write(JSON.stringify(value) + "\n");
   sock.on("error", () => sock.destroy());
-  const expiry = setTimeout(() => sock.destroy(), config.duration);
+  const expiry = setTimeout(() => sock.destroy(), config.duration + 60000);
   expiry.unref();
   sock.on("close", () => clearTimeout(expiry));
   // The validation channel is bound to the desktop main process; a helper in the
@@ -34,8 +34,9 @@ function attach(config, operations) {
   );
   let buffer = "";
   async function call({ method, text }) {
+    if (method === "createdIds") return advanced.createdIds();
     if (config.app === "codex") {
-      if (method !== "probe") return advanced.codex(method);
+      if (method !== "probe") return advanced.codex(method, text);
       const manifest = config.manifest;
       const connection = await runtime.resolveConnection(manifest);
       const manager = await runtime.resolveManager(manifest, connection);
@@ -69,6 +70,7 @@ function attach(config, operations) {
           ")",
       );
     }
+    if (method === "archiveCleanup") return advanced.claude(method, renderer, manager, null, text);
     const id = advanced.threadId();
     const s = id ? await renderer("getSession", [id]) : null;
     if (id && (s?.sessionId !== id || s.isArchived))

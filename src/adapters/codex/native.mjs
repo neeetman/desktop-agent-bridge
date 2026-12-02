@@ -216,16 +216,28 @@ export class DesktopTools {
     if(tool==='send_message_to_thread'&&policy.loadState().threads[args.threadId]){await this.checkExecutionReady();await this.executionRuntime.executionRpc('prepare',{threadId:args.threadId});}
     return this.rawCall(tool,args,timeoutMs);
   }
+  async archiveThread(threadId, archived = true, hostId = 'local') {
+    return this.rawCall('set_thread_archived', {source: 'codex', threadId, hostId, archived});
+  }
   async rawCall(tool,args,timeoutMs=45000){
-    if(!['list_projects','list_threads','list_archived_threads','read_thread','create_thread','send_message_to_thread'].includes(tool))throw compatError('CAPABILITY_UNSUPPORTED','Unknown native tool is not allowed by the bridge contract');
-    const capability=['create_thread','send_message_to_thread'].includes(tool)?'send':'read';
+    if(!['list_projects','list_threads','list_archived_threads','read_thread','create_thread','send_message_to_thread','set_thread_archived'].includes(tool))throw compatError('CAPABILITY_UNSUPPORTED','Unknown native tool is not allowed by the bridge contract');
+    const capability=tool==='set_thread_archived'?'archive':['create_thread','send_message_to_thread'].includes(tool)?'send':'read';
     return this.guardRuntime('codex',capability,async selection=>{
     if(tool==='create_thread' && (selection.profile?.coreApiVersion===2||selection.profile?.evidence?.stage==='messaging-verified'))throw compatError('CAPABILITY_UNSUPPORTED','Generated profiles require validated managed creation');
-    if(this.nativeGeneration&&this.nativeGeneration!==selection.binding?.generation){this.rpc.close();this.settingsRpc?.close();this.nativeSchema=null;}
+    if(this.nativeGeneration&&this.nativeGeneration!==selection.binding?.generation){this.rpc.close();this.settingsRpc?.close();this.nativeSchema=null;this.nativeSchemas=null;}
     this.nativeGeneration=selection.binding?.generation;
-    // Codex completes chat tools only while its window is open: reads fail fast, sends reopen it.
+    // Codex completes chat tools only while its window is open: reads and archives fail fast, sends reopen it.
     await this.windowGuard(selection.runningBuild,{reopen:capability==='send'});
-    if(capability==='send'&&this.nativeSchema!==selection.binding?.activationEpoch){const declaration=await this.rpc.request('tools/list',{threadStartKind:'all'});if(!Array.isArray(declaration.tools)||!declaration.tools.some(item=>item.name===tool&&item.inputSchema?.type==='object'))throw compatError('CONTRACT_MISMATCH','Native write-tool schema is unavailable');this.nativeSchema=selection.binding?.activationEpoch;}
+    if(['send','archive'].includes(capability)){
+      this.nativeSchemas??=new Set();
+      const schemaKey=`${selection.binding?.activationEpoch}:${tool}`;
+      if(!this.nativeSchemas.has(schemaKey)){
+        const declaration=await this.rpc.request('tools/list',{threadStartKind:'all'});
+        if(!Array.isArray(declaration.tools)||!declaration.tools.some(item=>item.name===tool&&item.inputSchema?.type==='object'))throw compatError('CONTRACT_MISMATCH','Native write-tool schema is unavailable');
+        this.nativeSchemas.add(schemaKey);
+        this.nativeSchema=selection.binding?.activationEpoch;
+      }
+    }
     let result;
     try {
       result = await this.rpc.request('tools/call', {

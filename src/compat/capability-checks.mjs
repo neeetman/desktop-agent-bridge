@@ -1,6 +1,6 @@
 export function certifiedCapabilities(app, checks) {
   const result = ["read", "send"];
-  for (const name of ["create", "permissions", "fullAccess", "mcp"]) {
+  for (const name of ["create", "permissions", "fullAccess", "mcp", "archive"]) {
     const row = checks?.[name];
     if (row?.status !== "passed") continue;
     const e = row.evidence;
@@ -24,6 +24,16 @@ export function certifiedCapabilities(app, checks) {
         e.verified !== (app === "codex" ? "tool-call" : "connected"))
     )
       throw Error("Missing MCP reload readback");
+    if (
+      name === "archive" &&
+      (!result.includes("create") ||
+        e.threadId !== checks.create.evidence.threadId ||
+        e.archived !== true ||
+        e.restored !== true ||
+        typeof e.method !== "string" ||
+        !e.method)
+    )
+      throw Error("Missing archive readback evidence");
     result.push(name);
   }
   return result;
@@ -79,16 +89,17 @@ export async function probeCapabilities(app, call, checkBuild, save, creationEvi
     certifiedCapabilities(app, checks);
     save(checks);
   }
-  for (const capability of ["create", "permissions", "fullAccess", "mcp"]) {
+  for (const capability of ["create", "permissions", "fullAccess", "mcp", "archive"]) {
     if (capability === "create" && creationEvidence) continue;
     if (
-      ["permissions", "fullAccess"].includes(capability) &&
-      (app === "claude" || checks.create.status !== "passed")
+      (["permissions", "fullAccess"].includes(capability) &&
+        (app === "claude" || checks.create.status !== "passed")) ||
+      (capability === "archive" && checks.create.status !== "passed")
     ) {
       checks[capability] = {
-        status: app === "claude" ? "unsupported" : "skipped",
+        status: capability !== "archive" && app === "claude" ? "unsupported" : "skipped",
         reason:
-          app === "claude"
+          capability !== "archive" && app === "claude"
             ? "Bridge permission changes require a managed Codex chat"
             : "No verified disposable chat",
       };

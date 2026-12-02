@@ -129,7 +129,7 @@ test("an automatically prepared validation chat supplies creation evidence witho
     if (method === "mcp") throw Error("DEFERRED: protected desktop chat");
     return { threadId: fixture.threadId, changed: "workspace-write", restored: "read-only" };
   }, async () => {}, () => {}, fixture);
-  assert.deepEqual(calls, ["permissions", "fullAccess", "mcp"]);
+  assert.deepEqual(calls, ["permissions", "fullAccess", "mcp", "archive"]);
   assert.deepEqual(checks.create.evidence, fixture);
   assert.deepEqual(certifiedCapabilities("codex", checks), ["read", "send", "create", "permissions"]);
 });
@@ -265,4 +265,165 @@ test("Claude queued reconnect and an unconfirmed connection never grant the capa
   await assert.rejects(go({ queued: true }, "connected"), /DEFERRED/);
   await assert.rejects(go({}, "failed"), /not confirmed/);
   assert.equal((await go({}, "connected")).verified, "connected");
+});
+
+test("Claude archive capability verifies round-trip LocalSessions.archive/unarchive and archiveCleanup only touches run-created idle unprotected chats", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cap-claude-archive-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const routerDir = path.join(root, "runtime/router");
+  fs.mkdirSync(routerDir, { recursive: true });
+  const protectionFile = path.join(routerDir, "protected-threads.json");
+  fs.writeFileSync(protectionFile, JSON.stringify({ threadIds: ["local_protected"] }));
+
+  const ops = operations(
+    { root, app: "claude", runId: "archrun1234", threadId: "local_user_supplied", expiresAt: Date.now() + 60_000 },
+    createRequire(import.meta.url),
+  );
+  const cwd = path.join(root, "runtime/canary-workspaces/archrun1234/claude");
+  const state = { isArchived: false, isRunning: false, turnRunning: false };
+  const calls = [];
+  const renderer = async (method, args) => {
+    calls.push([method, args]);
+    if (method === "getSessionList") return { sessions: [{ sessionId: "local_user_supplied", model: "claude-haiku-5-5" }] };
+    if (method === "start") return { sessionId: "local_disposable" };
+    if (method === "getSession") {
+      if (args[0] !== "local_disposable") return { sessionId: args[0], isArchived: false };
+      return { sessionId: "local_disposable", cwd, model: "claude-haiku-5-5", ...state };
+    }
+    if (method === "archive") {
+      assert.equal(args[0], "local_disposable");
+      state.isArchived = true;
+      return {};
+    }
+    if (method === "unarchive") {
+      assert.equal(args[0], "local_disposable");
+      state.isArchived = false;
+      return {};
+    }
+    throw Error("Unexpected method " + method);
+  };
+
+  const created = await ops.claude("create", renderer, { sessions: new Map() }, null);
+  assert.deepEqual(ops.createdIds(), ["local_disposable"]);
+  const archEvidence = await ops.claude("archive", renderer, { sessions: new Map() }, null);
+  assert.deepEqual(archEvidence, {
+    threadId: "local_disposable",
+    archived: true,
+    restored: true,
+    method: "LocalSessions.archive",
+  });
+  assert.equal(state.isArchived, false);
+  assert.deepEqual(
+    certifiedCapabilities("claude", {
+      create: { status: "passed", evidence: created },
+      archive: { status: "passed", evidence: archEvidence },
+    }),
+    ["read", "send", "create", "archive"],
+  );
+
+  // Never archives a caller-supplied or unrelated chat ID.
+  await assert.rejects(
+    ops.claude("archiveCleanup", renderer, { sessions: new Map() }, null, "local_user_supplied"),
+    /not created by this validation run/,
+  );
+
+  // Refuses when protected or busy.
+  fs.writeFileSync(protectionFile, JSON.stringify({ threadIds: ["local_disposable"] }));
+  await assert.rejects(
+    ops.claude("archiveCleanup", renderer, { sessions: new Map() }, null, "local_disposable"),
+    /protected/,
+  );
+  fs.writeFileSync(protectionFile, JSON.stringify({ threadIds: [] }));
+  state.isRunning = true;
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => origSetTimeout(fn, 1);
+  try {
+    await assert.rejects(
+      ops.claude("archiveCleanup", renderer, { sessions: new Map() }, null, "local_disposable"),
+      /busy/,
+    );
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+
+  // Archives cleanly when idle, even after validation window expiry, and is idempotent.
+  state.isRunning = false;
+  const cleaned = await ops.claude("archiveCleanup", renderer, { sessions: new Map() }, null, "local_disposable");
+  assert.equal(cleaned.archived, true);
+  assert.equal(state.isArchived, true);
+  const again = await ops.claude("archiveCleanup", renderer, { sessions: new Map() }, null, "local_disposable");
+  assert.equal(again.alreadyArchived, true);
+});
+
+test("Codex DesktopTools gates set_thread_archived on archive capability and probeCodexArchive verifies readback", async () => {
+  const { DesktopTools } = await import("../../src/adapters/codex/native.mjs");
+  const { probeCodexArchive } = await import("../../src/compat/certify.mjs");
+
+  const guardedCaps = [];
+  let archivedSet = new Set();
+  const tools = new DesktopTools("\\\\.\\pipe\\unused", "caller-thread", {
+    guardRuntime: async (_app, capability, fn) => {
+      guardedCaps.push(capability);
+      return fn({ binding: { activationEpoch: 1, generation: "gen-1" } });
+    },
+    windowGuard: async () => ({ checked: true, visible: true }),
+  });
+  tools.rpc = {
+    close() {},
+    request: async (method, params) => {
+      if (method === "tools/list") {
+        return {
+          tools: [{ name: "set_thread_archived", inputSchema: { type: "object" } }],
+        };
+      }
+      assert.equal(method, "tools/call");
+      const { tool, arguments: args } = params;
+      if (tool === "set_thread_archived") {
+        if (args.archived) archivedSet.add(args.threadId);
+        else archivedSet.delete(args.threadId);
+        return { content: [{ text: JSON.stringify({ ok: true }) }] };
+      }
+      if (tool === "list_archived_threads") {
+        return { content: [{ text: JSON.stringify({ threads: [...archivedSet].map((id) => ({ id, kind: "codex", hostId: "local" })) }) }] };
+      }
+      if (tool === "read_thread") {
+        return { content: [{ text: JSON.stringify({ thread: { id: args.threadId, status: { type: "idle" } }, turns: [] }) }] };
+      }
+      throw Error("Unexpected tool " + tool);
+    },
+  };
+
+  const id = "11111111-2222-3333-4444-555555555555";
+  const channel = {
+    call: async (method, arg) => {
+      if (method === "createdIds") return [id];
+      if (method === "idleCheck") {
+        assert.equal(arg, id);
+        return { threadId: id, idle: true };
+      }
+      throw Error("Unexpected channel method " + method);
+    },
+  };
+  const evidence = await probeCodexArchive({
+    threadId: id,
+    channel,
+    tools,
+    protectedIds: () => [],
+    sleepFn: async () => {},
+  });
+  assert.deepEqual(evidence, {
+    threadId: id,
+    archived: true,
+    restored: true,
+    method: "set_thread_archived",
+  });
+  assert.ok(guardedCaps.includes("archive"));
+  assert.equal(archivedSet.has(id), false);
+  assert.deepEqual(
+    certifiedCapabilities("codex", {
+      create: { status: "passed", evidence: { threadId: id, cwd: "D:/tmp" } },
+      archive: { status: "passed", evidence },
+    }),
+    ["read", "send", "create", "archive"],
+  );
 });
