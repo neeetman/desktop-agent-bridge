@@ -81,14 +81,276 @@ async function assertBuild(candidate) {
     throw Error("Desktop changed during validation");
 }
 
+export function hasValidatedArchiveCapability(app, buildHashes, reportApp, profiles = []) {
+  if (reportApp?.checks?.archive?.status === "passed") return true;
+  if (!buildHashes || typeof buildHashes !== "object") return false;
+  return profiles.some(({ profile }) =>
+    profile &&
+    !profile.revoked &&
+    profile.app === app &&
+    Array.isArray(profile.capabilities) &&
+    profile.capabilities.includes("archive") &&
+    Object.entries(buildHashes).every(([k, v]) => profile.hashes?.[k] === v),
+  );
+}
+
+export async function probeCodexArchive({
+  threadId,
+  channel,
+  tools,
+  protectedIds,
+  sleepFn = sleep,
+}) {
+  if (typeof threadId !== "string" || !threadId)
+    throw Error("No disposable chat for archive test");
+  const createdByRun = await channel.call("createdIds");
+  if (!Array.isArray(createdByRun) || !createdByRun.includes(threadId))
+    throw Error("Refusing to archive Codex chat not created by this validation run");
+  if (protectedIds().includes(threadId))
+    throw Error("DEFERRED: protected desktop chat");
+  await channel.call("idleCheck", threadId);
+  await tools.archiveThread(threadId, true, "local");
+  let confirmedArchived = false;
+  for (let i = 0; i < 12; i++) {
+    const archived = await tools.rawCall("list_archived_threads", {
+      source: "codex",
+      hostId: "local",
+      limit: 50,
+    });
+    if ((archived.threads ?? []).some((t) => t.id === threadId)) {
+      confirmedArchived = true;
+      break;
+    }
+    await sleepFn(400);
+  }
+  if (!confirmedArchived) {
+    await tools.archiveThread(threadId, false, "local").catch(() => {});
+    throw Error("Codex archive readback failed");
+  }
+  await tools.archiveThread(threadId, false, "local");
+  let confirmedRestored = false;
+  for (let i = 0; i < 12; i++) {
+    const archived = await tools.rawCall("list_archived_threads", {
+      source: "codex",
+      hostId: "local",
+      limit: 50,
+    });
+    if (!(archived.threads ?? []).some((t) => t.id === threadId)) {
+      const readback = await tools.rawCall("read_thread", {
+        threadId,
+        hostId: "local",
+        turnLimit: 1,
+        maxOutputCharsPerItem: 256,
+      });
+      if (readback.thread?.id === threadId) {
+        confirmedRestored = true;
+        break;
+      }
+    }
+    await sleepFn(400);
+  }
+  if (!confirmedRestored)
+    throw Error("Codex unarchive readback failed");
+  return {
+    threadId,
+    archived: true,
+    restored: true,
+    method: "set_thread_archived",
+  };
+}
+
+export async function cleanupValidationChats({
+  report,
+  candidates = {},
+  channels = {},
+  tools,
+  initialThreads = {},
+  getProtectedIds,
+  getProfiles,
+  assertBuildFn = assertBuild,
+  save = () => {},
+  sleepFn = sleep,
+}) {
+  report.createdThreads ??= { codex: [], claude: [] };
+  const validPattern = {
+    codex: new RegExp("^" + uuid + "$", "i"),
+    claude: new RegExp("^local_" + uuid + "$", "i"),
+  };
+  for (const name of ["codex", "claude"]) {
+    report.createdThreads[name] ??= [];
+    try {
+      const helperIds = await channels[name]?.call("createdIds");
+      if (Array.isArray(helperIds)) {
+        for (const id of helperIds) {
+          if (
+            typeof id === "string" &&
+            validPattern[name].test(id) &&
+            id !== initialThreads[name] &&
+            !report.createdThreads[name].includes(id)
+          ) {
+            report.createdThreads[name].push(id);
+          }
+        }
+      }
+    } catch {}
+  }
+  try { save(); } catch {}
+
+  let profiles = [];
+  try { profiles = getProfiles ? getProfiles() : []; } catch {}
+  const cleanup = {};
+  for (const name of ["codex", "claude"]) {
+    const ids = [...(report.createdThreads[name] ?? [])].filter(
+      (id) => validPattern[name].test(id) && id !== initialThreads[name],
+    );
+    if (!ids.length) {
+      cleanup[name] = {
+        status: "none",
+        threadIds: [],
+        archivedThreadIds: [],
+        manualCleanupRequired: false,
+      };
+      continue;
+    }
+    const validated = hasValidatedArchiveCapability(
+      name,
+      candidates[name]?.build?.hashes,
+      report[name],
+      profiles,
+    );
+    if (!validated) {
+      cleanup[name] = {
+        status: "skipped_unvalidated",
+        threadIds: ids,
+        archivedThreadIds: [],
+        skipped: ids.map((threadId) => ({
+          threadId,
+          reason: "archive capability is not validated for this build",
+        })),
+        manualCleanupRequired: true,
+        hint: "当前构建尚未验证 archive 能力，已跳过自动归档，请手动归档测试会话。",
+      };
+      continue;
+    }
+    if (candidates[name]) {
+      try {
+        await assertBuildFn(candidates[name]);
+      } catch (error) {
+        cleanup[name] = {
+          status: "failed",
+          threadIds: ids,
+          archivedThreadIds: [],
+          failed: ids.map((threadId) => ({ threadId, error: error.message })),
+          manualCleanupRequired: true,
+          hint: "桌面进程在清理前发生变化，已跳过自动归档，请手动清理测试会话。",
+        };
+        continue;
+      }
+    }
+    const archivedThreadIds = [],
+      skipped = [],
+      failed = [];
+    for (const threadId of ids) {
+      let protectedIds = [];
+      try { protectedIds = getProtectedIds ? getProtectedIds() : []; } catch {
+        skipped.push({ threadId, reason: "could not read protected-threads.json" });
+        continue;
+      }
+      if (protectedIds.includes(threadId)) {
+        skipped.push({ threadId, reason: "protected desktop chat" });
+        continue;
+      }
+      try {
+        if (name === "claude") {
+          if (!channels.claude)
+            throw Error("Claude validation channel unavailable");
+          await channels.claude.call("archiveCleanup", threadId);
+          archivedThreadIds.push(threadId);
+        } else {
+          if (!tools)
+            throw Error("Codex desktop tools unavailable");
+          if (channels.codex) {
+            const createdByRun = await channels.codex.call("createdIds");
+            if (!Array.isArray(createdByRun) || !createdByRun.includes(threadId))
+              throw Error("Refusing to archive Codex chat not created by this validation run");
+            await channels.codex.call("idleCheck", threadId);
+          } else {
+            const snap = await tools.rawCall("read_thread", {
+              threadId,
+              hostId: "local",
+              turnLimit: 1,
+              maxOutputCharsPerItem: 256,
+            });
+            if (
+              snap.thread?.status?.type === "active" ||
+              snap.turns?.[0]?.status === "inProgress"
+            )
+              throw Error("DEFERRED: Codex test chat busy");
+          }
+          await tools.archiveThread(threadId, true, "local");
+          let confirmed = false;
+          for (let i = 0; i < 12; i++) {
+            const [archived, active] = await Promise.all([
+              tools.rawCall("list_archived_threads", {
+                source: "codex",
+                hostId: "local",
+                limit: 50,
+              }).catch(() => ({ threads: [] })),
+              tools.rawCall("list_threads", { limit: 50 }).catch(() => null),
+            ]);
+            const inArchived = (archived.threads ?? []).some((t) => t.id === threadId);
+            const inActive = active
+              ? [...(active.pinnedThreads ?? []), ...(active.threads ?? [])].some((t) => t.id === threadId)
+              : true;
+            if (inArchived || !inActive) {
+              confirmed = true;
+              break;
+            }
+            await sleepFn(400);
+          }
+          if (!confirmed)
+            throw Error("Codex archive cleanup readback failed");
+          archivedThreadIds.push(threadId);
+        }
+      } catch (error) {
+        failed.push({ threadId, error: error.message });
+      }
+    }
+    const manual = archivedThreadIds.length < ids.length;
+    cleanup[name] = {
+      status: !manual
+        ? "archived"
+        : archivedThreadIds.length > 0
+          ? "partial"
+          : skipped.length && !failed.length
+            ? "skipped"
+            : "failed",
+      threadIds: ids,
+      archivedThreadIds,
+      ...(skipped.length ? { skipped } : {}),
+      ...(failed.length ? { failed } : {}),
+      manualCleanupRequired: manual,
+      ...(manual
+        ? { hint: "部分一次性验收测试会话未能自动归档，请手动清理。" }
+        : {}),
+    };
+  }
+  report.cleanup = cleanup;
+  try { save(); } catch {}
+  return cleanup;
+}
+
 export async function certify(app, threads = {}) {
   const automaticThreads = threads.codex === undefined && threads.claude === undefined;
+  const initialThreads = { codex: threads.codex, claude: threads.claude };
   threads = { ...threads };
+  const getProtectedIds = () =>
+    readJson(path.join(router, "protected-threads.json"), { threadIds: [] })
+      .threadIds ?? [];
   const protection = () =>
     checkThreads(
       threads,
-      readJson(path.join(router, "protected-threads.json"), { threadIds: [] })
-        .threadIds,
+      getProtectedIds(),
     );
   if (!automaticThreads) protection();
   const conn = readJson(path.join(router, "connection.json"));
@@ -107,8 +369,10 @@ export async function certify(app, threads = {}) {
     expiresAt = Date.now() + duration;
   const lock = path.join(router, "canary", "runner.json");
   const channels = {},
+    candidates = {},
     receipts = [];
-  let tools;
+  let tools,
+    cleanupDone = false;
   await coordinator.locked(() => {
     const owner = readJson(lock, null);
     if (owner && owner.expiresAt > Date.now() && coordinator.alive(owner.pid))
@@ -116,11 +380,58 @@ export async function certify(app, threads = {}) {
     atomicJson(lock, { runId, expiresAt, pid: process.pid });
   });
   fs.mkdirSync(folder, { recursive: true });
-  const report = { runId, app, stage: "discovery", receipts, automaticThreads };
+  const report = {
+    runId,
+    app,
+    stage: "discovery",
+    receipts,
+    automaticThreads,
+    createdThreads: { codex: [], claude: [] },
+  };
   const save = () => atomicJson(path.join(folder, "report.json"), report);
+  const recordCreated = (name, id) => {
+    if (
+      typeof id === "string" &&
+      id &&
+      id !== initialThreads[name] &&
+      !report.createdThreads[name].includes(id)
+    ) {
+      report.createdThreads[name].push(id);
+    }
+  };
+  const ensureTools = () => {
+    if (tools) return tools;
+    const callerThread = readJson(path.join(ROOT, "runtime/connection.json"), null)?.callerThread;
+    if (!callerThread) throw Error("Codex connection.json callerThread unavailable");
+    tools = new DesktopTools(undefined, callerThread, {
+      guardRuntime: (_app, _cap, op) =>
+        op({
+          runningBuild: candidates.codex?.build,
+          binding: { activationEpoch: 1, generation: runId },
+        }),
+    });
+    return tools;
+  };
+  const runCleanup = async () => {
+    if (cleanupDone) return report.cleanup;
+    cleanupDone = true;
+    let cleanupTools = tools;
+    if (!cleanupTools && report.createdThreads.codex.length) {
+      try { cleanupTools = ensureTools(); } catch {}
+    }
+    return cleanupValidationChats({
+      report,
+      candidates,
+      channels,
+      tools: cleanupTools,
+      initialThreads,
+      getProtectedIds,
+      getProfiles: () => coordinator.profiles(),
+      save,
+    });
+  };
   try {
     save();
-    const candidates = {};
     for (const name of ["claude", "codex"]) {
       candidates[name] = await discover(name);
       report[name] = {
@@ -155,6 +466,7 @@ export async function certify(app, threads = {}) {
         await assertBuild(candidates[name]);
         if (Date.now() >= expiresAt) throw Error("Validation window expired before creating a chat");
         const fixture = await channels[name].call("create");
+        recordCreated(name, fixture.threadId);
         certifiedCapabilities(name, { create: { status: "passed", evidence: fixture } });
         fixtures[name] = fixture;
         threads[name] = fixture.threadId;
@@ -162,14 +474,7 @@ export async function certify(app, threads = {}) {
       }
       protection();
     }
-    tools = new DesktopTools(
-      undefined,
-      readJson(path.join(ROOT, "runtime/connection.json")).callerThread,
-      {
-        guardRuntime: (_app, _cap, op) =>
-          op({ binding: { activationEpoch: 1, generation: runId } }),
-      },
-    );
+    ensureTools();
     if (tools.isExecutionManaged(threads.codex))
       throw Error(
         "Choose a dedicated Codex test chat without managed execution settings",
@@ -330,7 +635,23 @@ export async function certify(app, threads = {}) {
     const packages = {};
     for (const [name, c] of Object.entries(candidates)) {
       report.stage='capabilities-'+name;
-      const checks=await probeCapabilities(name,method=>channels[name].call(method),async()=>{
+      const checks=await probeCapabilities(name,async method=>{
+        if(name==='codex'&&method==='archive'){
+          const createId=fixtures.codex?.threadId??report.codex?.checks?.create?.evidence?.threadId;
+          return probeCodexArchive({
+            threadId:createId,
+            channel:channels.codex,
+            tools:ensureTools(),
+            protectedIds:getProtectedIds,
+          });
+        }
+        const value=await channels[name].call(method);
+        if(['create','fullAccess'].includes(method)&&value?.threadId){
+          recordCreated(name,value.threadId);
+          save();
+        }
+        return value;
+      },async()=>{
         protection();await assertBuild(c);
         if(Date.now()>=expiresAt)throw Error('Validation window expired');
       },checks=>{report[name].checks=checks;save();},fixtures[name]);
@@ -359,6 +680,7 @@ export async function certify(app, threads = {}) {
     report.stage = "passed";
     report.packages = packages;
     save();
+    const cleanup = await runCleanup();
     return {
       passed: true,
       package: c.folder,
@@ -366,6 +688,7 @@ export async function certify(app, threads = {}) {
       packages,
       report: path.join(folder, "report.json"),
       receipts,
+      cleanup,
     };
   } catch (error) {
     report.failedAt = report.stage;
@@ -376,6 +699,7 @@ export async function certify(app, threads = {}) {
       error.message + " (report: " + path.join(folder, "report.json") + ")",
     );
   } finally {
+    await runCleanup().catch(() => {});
     fs.rmSync(path.join(folder, "open"), { force: true });
     for (const ch of Object.values(channels)) ch.close();
     tools?.close();

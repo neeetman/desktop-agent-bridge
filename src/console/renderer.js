@@ -34,7 +34,7 @@ const meta = (id) => APP_META[id] ?? { name: id.charAt(0).toUpperCase() + id.sli
 const appName = (id) => meta(id).name;
 
 const CAPS = [
-  ["read", "读取"], ["send", "发送"], ["create", "创建会话"], ["permissions", "权限切换"], ["fullAccess", "完全访问"], ["mcp", "MCP"],
+  ["read", "读取"], ["send", "发送"], ["create", "创建会话"], ["permissions", "权限切换"], ["fullAccess", "完全访问"], ["mcp", "MCP"], ["archive", "归档"],
 ];
 const CODEX_ONLY = ["permissions", "fullAccess"];
 const capLabel = (name) => CAPS.find(([key]) => key === name)?.[1] ?? name;
@@ -399,6 +399,8 @@ function renderCompat() {
       '<div class="field"><span>最近验收</span><b>' + (cert ? esc(cert.runId.slice(0, 8)) + " · " + esc(cert.stage === "passed" ? "通过" : cert.stage) : "—") + "</b></div>" +
       '<div class="field"><span>附着阶段</span><b>' + esc({ attached: "已附着", ready: "已就绪", selected: "已匹配", notAttached: "未附着", blocked: "已阻止" }[row.phase] ?? row.phase ?? "—") + "</b></div></div>" +
       issueHtml(id, d.issue) + workerSummary(id) + capsHtml(id) +
+      (cert?.cleanup?.manualCleanupRequired ? '<p class="workers">最近验收的测试会话未自动归档（' + esc(cert.cleanup.hint || "当前构建未验证归档能力或归档跳过") + "），请手动归档清理：<code>" + esc((cert.cleanup.threadIds ?? []).join(", ")) + "</code></p>" :
+        row.profileId && !(row.capabilities ?? []).includes("archive") ? '<p class="workers">当前适配包尚未验证「归档」能力；若运行验收中断将跳过自动归档，需手动清理测试会话。</p>' : "") +
       '<div class="compat-actions">' + button("probe", "检查连接") + button("upstream", "检查 GitHub") + button("local", "导入本机包") + button("discover", "生成候选") +
       '<span class="spacer"></span><label>激活<select data-app="' + esc(id) + '"><option value="">自动匹配</option>' +
       profiles.map((p) => '<option value="' + esc(p.id) + '"' + (p.id === selected ? " selected" : "") + ">" + esc(p.id) + "</option>").join("") + "</select></label>" + button("activate", "空闲时激活", true) + "</div></article>";
@@ -786,7 +788,7 @@ async function watchStatus(change = false) {
     toggle.checked = prefs.enabled;
     const last = prefs.attempts?.[prefs.latest];
     $("canary-watch-status").textContent = last
-      ? "最近一次：" + [last.status, time(last.at), last.error, ...Object.entries(last.packages || {}).map(([app, p]) => appName(app) + " " + (p.capabilities || []).map(capLabel).join("、"))].filter(Boolean).join(" · ")
+      ? "最近一次：" + [last.status, time(last.at), last.error, last.cleanupHint, ...Object.entries(last.packages || {}).map(([app, p]) => appName(app) + " " + (p.capabilities || []).map(capLabel).join("、"))].filter(Boolean).join(" · ")
       : "尚未自动验收过构建";
   } catch (e) { if (change) toggle.checked = !toggle.checked; $("canary-watch-status").textContent = e.message; }
   finally { watching = false; syncMaintenanceControls(); }

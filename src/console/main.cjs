@@ -135,7 +135,8 @@ async function certification(profileId) {
   const app = profileId.split("-")[0];
   const checks = Object.fromEntries(Object.entries(report[app]?.checks ?? {}).map(([name, check]) =>
     [name, {status: check.status, reason: check.reason ?? null}]));
-  return {runId: report.runId, stage: report.stage, checks};
+  const cleanup = report.cleanup?.[app] ?? null;
+  return {runId: report.runId, stage: report.stage, checks, ...(cleanup ? {cleanup} : {})};
 }
 async function supervisorStatus() {
   const status = await local("runtime/supervisor/connection.json", "/status").catch(() => null);
@@ -394,12 +395,14 @@ if (!app.requestSingleInstanceLock()) {
       checkedApp(app);
       beginMaintenance("验收桌面能力（最长约 17 分钟）");
       try {
-        if(!await confirm("运行桌面能力验收？","会在隔离目录自动创建 Codex 和 Claude 测试会话，检查消息回执，并在保护规则允许时测试权限与 MCP 重载。"))return "";
+        if(!await confirm("运行桌面能力验收？","会在隔离目录自动创建一次性 Codex 和 Claude 测试会话，检查消息回执、权限、MCP 重载与会话归档能力，并在结束后自动归档测试会话。"))return "";
         const result=await runCertification(app,await config());
         const summary=result.packages[app].capabilities.join(" · ");
-        if(!await confirm("导入按能力验收的适配包？",summary+"\n"+result.profileId+"\n"+result.package))return "已验证 "+summary+"。适配包 "+result.package;
+        const manualApps=Object.entries(result.cleanup??{}).filter(([,c])=>c?.manualCleanupRequired).map(([name,c])=>name+"("+(c.threadIds?.length??0)+")");
+        const cleanupNote=manualApps.length?"注意："+manualApps.join("、")+" 的测试会话未自动归档（未验证 archive 能力或归档跳过），请手动清理。":"本次创建的测试会话已自动归档。";
+        if(!await confirm("导入按能力验收的适配包？",summary+"\n"+result.profileId+"\n"+result.package+"\n"+cleanupNote))return "已验证 "+summary+"。"+cleanupNote+"适配包 "+result.package;
         await cli("compat","import",result.package);
-        return "已导入 "+result.profileId+"（"+summary+"）。请选择“空闲时激活”以附着并检查就绪状态。报告 "+result.report;
+        return "已导入 "+result.profileId+"（"+summary+"）。"+cleanupNote+"请选择“空闲时激活”以附着并检查就绪状态。报告 "+result.report;
       } finally {updating=null;}
     });
     // MCP + skill setup. Every config write happens in scripts/install/setup-apps.py, run

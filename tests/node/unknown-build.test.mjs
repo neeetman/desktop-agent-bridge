@@ -11,7 +11,12 @@ import {
   validateProfile,
 } from "../../src/compat/compatibility.mjs";
 import { canaryReceipt } from "../../src/compat/canary-receipts.mjs";
-import { checkThreads, confirmedTurn } from "../../src/compat/certify.mjs";
+import {
+  checkThreads,
+  confirmedTurn,
+  cleanupValidationChats,
+  hasValidatedArchiveCapability,
+} from "../../src/compat/certify.mjs";
 import { unknownPair } from "../../src/compat/canary-watch.mjs";
 
 const webpack =
@@ -252,4 +257,133 @@ test("automatic validation only runs with two available builds and at least one 
   assert.deepEqual(unknownPair({ codex: unknown, claude: ready }).unknown, [
     "codex",
   ]);
+});
+
+test("cleanupValidationChats archives only run-created chats, skips unvalidated builds with manual cleanup hint, and never fails certification", async () => {
+  const codexMain = randomUUID(),
+    codexFullAccess = randomUUID(),
+    codexCaller = randomUUID(),
+    claudeMain = "local_" + randomUUID(),
+    claudeCaller = "local_" + randomUUID();
+  const hashes = {
+    codex: { executableSha256: "a".repeat(64), chromeSha256: "b".repeat(64), asarSha256: "c".repeat(64) },
+    claude: { executableSha256: "d".repeat(64), asarSha256: "e".repeat(64) },
+  };
+
+  // 1. Unvalidated build (failed before archive check, no matching profile with archive): skips without writing.
+  let archiveWrites = 0;
+  const unvalidatedReport = {
+    stage: "failed",
+    createdThreads: { codex: [codexMain], claude: [claudeMain] },
+    codex: { checks: {} },
+    claude: { checks: {} },
+  };
+  await cleanupValidationChats({
+    report: unvalidatedReport,
+    candidates: { codex: { build: { hashes: hashes.codex } }, claude: { build: { hashes: hashes.claude } } },
+    channels: {
+      codex: { call: async () => [codexMain] },
+      claude: { call: async (m) => { if (m === "archiveCleanup") archiveWrites++; return [claudeMain]; } },
+    },
+    tools: { archiveThread: async () => { archiveWrites++; } },
+    getProtectedIds: () => [],
+    getProfiles: () => [],
+    assertBuildFn: async () => {},
+    sleepFn: async () => {},
+  });
+  assert.equal(archiveWrites, 0);
+  assert.equal(unvalidatedReport.cleanup.codex.status, "skipped_unvalidated");
+  assert.equal(unvalidatedReport.cleanup.codex.manualCleanupRequired, true);
+  assert.equal(unvalidatedReport.cleanup.claude.status, "skipped_unvalidated");
+  assert.equal(unvalidatedReport.cleanup.claude.manualCleanupRequired, true);
+
+  // 2. Validated build (Codex validated in this run + fullAccess helper chat; Claude validated via existing profile on early failure).
+  assert.equal(
+    hasValidatedArchiveCapability("claude", hashes.claude, {}, [
+      { profile: { app: "claude", revoked: false, capabilities: ["read", "send", "archive"], hashes: hashes.claude } },
+    ]),
+    true,
+  );
+  const archivedCodex = [],
+    archivedClaude = [];
+  const validatedReport = {
+    stage: "passed",
+    createdThreads: { codex: [codexMain, codexCaller], claude: [claudeMain, claudeCaller] },
+    codex: { checks: { archive: { status: "passed" } } },
+    claude: { checks: {} },
+  };
+  await cleanupValidationChats({
+    report: validatedReport,
+    candidates: { codex: { build: { hashes: hashes.codex } }, claude: { build: { hashes: hashes.claude } } },
+    initialThreads: { codex: codexCaller, claude: claudeCaller },
+    channels: {
+      codex: {
+        call: async (method, arg) => {
+          if (method === "createdIds") return [codexMain, codexFullAccess];
+          if (method === "idleCheck") return { threadId: arg, idle: true };
+          throw Error("Unexpected " + method);
+        },
+      },
+      claude: {
+        call: async (method, arg) => {
+          if (method === "createdIds") return [claudeMain];
+          if (method === "archiveCleanup") {
+            archivedClaude.push(arg);
+            return { threadId: arg, archived: true };
+          }
+          throw Error("Unexpected " + method);
+        },
+      },
+    },
+    tools: {
+      archiveThread: async (id) => { archivedCodex.push(id); return { ok: true }; },
+      rawCall: async (tool) =>
+        tool === "list_archived_threads"
+          ? { threads: archivedCodex.map((id) => ({ id })) }
+          : { threads: [], pinnedThreads: [] },
+    },
+    getProtectedIds: () => [],
+    getProfiles: () => [
+      { profile: { app: "claude", revoked: false, capabilities: ["read", "send", "archive"], hashes: hashes.claude } },
+    ],
+    assertBuildFn: async () => {},
+    sleepFn: async () => {},
+  });
+  // Both disposable Codex chats (create + fullAccess) archived; caller-supplied IDs untouched!
+  assert.deepEqual(archivedCodex, [codexMain, codexFullAccess]);
+  assert.deepEqual(archivedClaude, [claudeMain]);
+  assert.equal(validatedReport.cleanup.codex.status, "archived");
+  assert.equal(validatedReport.cleanup.codex.manualCleanupRequired, false);
+  assert.equal(validatedReport.cleanup.claude.status, "archived");
+
+  // 3. Protected chat and archive error do not throw; recorded in report.cleanup.
+  const partialReport = {
+    stage: "passed",
+    createdThreads: { codex: [codexMain], claude: [claudeMain] },
+    codex: { checks: { archive: { status: "passed" } } },
+    claude: { checks: { archive: { status: "passed" } } },
+  };
+  await cleanupValidationChats({
+    report: partialReport,
+    candidates: { codex: { build: { hashes: hashes.codex } }, claude: { build: { hashes: hashes.claude } } },
+    channels: {
+      codex: { call: async () => [codexMain] },
+      claude: {
+        call: async (method) => {
+          if (method === "createdIds") return [claudeMain];
+          throw Error("DEFERRED: Claude test chat busy");
+        },
+      },
+    },
+    tools: { archiveThread: async () => { throw Error("should not be called for protected"); } },
+    getProtectedIds: () => [codexMain],
+    getProfiles: () => [],
+    assertBuildFn: async () => {},
+    sleepFn: async () => {},
+  });
+  assert.equal(partialReport.stage, "passed");
+  assert.equal(partialReport.cleanup.codex.status, "skipped");
+  assert.equal(partialReport.cleanup.codex.manualCleanupRequired, true);
+  assert.equal(partialReport.cleanup.claude.status, "failed");
+  assert.equal(partialReport.cleanup.claude.manualCleanupRequired, true);
 });

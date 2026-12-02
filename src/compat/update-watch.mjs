@@ -96,7 +96,14 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
     return { action: "failed", attempt };
   }
   attempt.packages = result.packages;
+  if (result.cleanup) attempt.cleanup = result.cleanup;
   attempt.activation = {};
+  const manualCleanup = Object.entries(result.cleanup ?? {})
+    .filter(([, row]) => row?.manualCleanupRequired)
+    .map(([name]) => name);
+  const cleanupNotice = manualCleanup.length
+    ? ` ${manualCleanup.join("、")} 测试会话未自动归档（未验证归档能力或归档跳过），请手动清理。`
+    : "";
   // Only the desktops that were unknown get a new profile. The partner's package
   // was certified alongside but its running profile stays untouched.
   try {
@@ -108,16 +115,16 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
       attempt.activation[name] = { profileId: pkg.profileId, phase: activated?.phase ?? activated?.status ?? "requested" };
     }
   } catch (e) {
-    Object.assign(attempt, { status: "激活失败", kind: "activation", error: e.message, hint: "验收已通过但导入或激活失败，需要人工检查；不会自动恢复。" });
+    Object.assign(attempt, { status: "激活失败", kind: "activation", error: e.message, hint: "验收已通过但导入或激活失败，需要人工检查；不会自动恢复。" + cleanupNotice });
     deps.save(prefs);
-    deps.notify(`新构建已验收，但激活失败`, e.message.slice(0, 200));
+    deps.notify(`新构建已验收，但激活失败`, e.message.slice(0, 200) + cleanupNotice);
     return { action: "activation-failed", attempt };
   }
-  Object.assign(attempt, { status: "已验收并激活", done: true });
+  Object.assign(attempt, { status: "已验收并激活", done: true, ...(cleanupNotice ? { cleanupHint: cleanupNotice.trim() } : {}) });
   delete attempt.nextAt;
   deps.save(prefs);
   deps.notify(`${pair.unknown.join("、")} 新构建已自动适配`,
-    Object.entries(attempt.activation).map(([n, a]) => `${n}: ${a.phase}`).join("；") + "。空闲时生效。");
+    Object.entries(attempt.activation).map(([n, a]) => `${n}: ${a.phase}`).join("；") + "。空闲时生效。" + cleanupNotice);
   return { action: "activated", attempt };
 }
 

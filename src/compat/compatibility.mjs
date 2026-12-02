@@ -20,13 +20,14 @@ export function validateProfile(profile){
   if(profile.evidence?.stage==='candidate')throw compatError('INVALID_PROFILE','Structural candidates require live validation before import');
   if(profile.evidence?.stage==='messaging-verified' && (!Array.isArray(profile.capabilities)||profile.capabilities.length!==2||!['read','send'].every(cap=>profile.capabilities.includes(cap))))throw compatError('INVALID_PROFILE','Messaging evidence only covers read and send');
   const expanded=profile.evidence?.stage==='capability-verified';
-  if(expanded && (!/^[a-f0-9-]{36}$/i.test(profile.evidence.runId)||!['create','permissions','mcp'].every(k=>['passed','deferred','failed','skipped','unsupported'].includes(profile.evidence.checks?.[k]?.status))))throw compatError('INVALID_PROFILE','Incomplete capability report');
+  const checkStatuses=['passed','deferred','failed','skipped','unsupported'];
+  if(expanded && (!/^[a-f0-9-]{36}$/i.test(profile.evidence.runId)||!['create','permissions','mcp'].every(k=>checkStatuses.includes(profile.evidence.checks?.[k]?.status))||(profile.evidence.checks?.archive!==undefined&&!checkStatuses.includes(profile.evidence.checks.archive?.status))))throw compatError('INVALID_PROFILE','Incomplete capability report');
   if(expanded && canonical(certifiedCapabilities(profile.app,profile.evidence.checks))!==canonical(profile.capabilities))throw compatError('INVALID_PROFILE','Profile capabilities disagree with native evidence');
   if(profile.schemaVersion!==1||profile.coreApiVersion!==(expanded?2:1)||!['codex','claude'].includes(profile.app)||!/^[a-z0-9][a-z0-9._-]{0,95}$/.test(profile.id??'')||profile.platform!=='win32'||profile.arch!=='x64')throw compatError('INVALID_PROFILE','Unsupported profile identity or schema');
   if(!Array.isArray(profile.adapterFiles)||!profile.adapterFiles.length||!Array.isArray(profile.capabilities)||!profile.capabilities.length||!profile.manifests||!profile.evidence?.baseline)throw compatError('INVALID_PROFILE','Profile lacks adapter, capabilities, manifests or evidence');
   if(!/^[a-f0-9]{64}$/.test(profile.adapterDigest??''))throw compatError('INVALID_PROFILE','Invalid adapter digest');
   for(const key of profile.app==='codex'?['executableSha256','chromeSha256','asarSha256']:['executableSha256','asarSha256'])if(!/^[a-f0-9]{64}$/.test(profile.hashes?.[key]??''))throw compatError('INVALID_PROFILE','Invalid desktop hash');
-  const allowed=expanded?['read','send','create','permissions','fullAccess','mcp']:profile.app==='codex'?['read','send','settings','execution','mcp']:['read','send','identity'];
+  const allowed=expanded?['read','send','create','permissions','fullAccess','mcp','archive']:profile.app==='codex'?['read','send','settings','execution','mcp']:['read','send','identity'];
   if(profile.capabilities.some(item=>!allowed.includes(item))||new Set(profile.capabilities).size!==profile.capabilities.length)throw compatError('INVALID_PROFILE','Unknown or duplicate capability');
   for(const file of profile.adapterFiles)safeFile(ROOT,file);
   for(const manifest of Object.values(profile.manifests))for(const [key,value] of Object.entries(profile.hashes))if(manifest[key]!==value)throw compatError('INVALID_PROFILE','Manifest/profile desktop hashes disagree');

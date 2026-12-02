@@ -42,6 +42,19 @@ test('a passing run imports and activates only the unknown desktop', async () =>
   // Already handled: nothing runs again for the same pair.
   assert.equal((await watchUnknownBuilds(prefs, deps)).action, 'skip');
   assert.equal(log.certified.length, 1);
+
+  // When cleanup reports manualCleanupRequired, the notification and attempt surface it.
+  const m = harness({
+    certify: async () => ({
+      packages: {claude: {folder: 'F-claude', profileId: 'claude-new'}, codex: {folder: 'F-codex', profileId: 'codex-old'}},
+      cleanup: {claude: {status: 'skipped_unvalidated', manualCleanupRequired: true, threadIds: ['local_1']}},
+    }),
+  });
+  const prefs2 = {enabled: true, attempts: {}};
+  const res2 = await watchUnknownBuilds(prefs2, m.deps);
+  assert.equal(res2.action, 'activated');
+  assert.match(res2.attempt.cleanupHint, /手动清理/);
+  assert.match(m.log.notes.at(-1), /手动清理/);
 });
 
 test('a missed Codex click is retried after the backoff and then gives up', async () => {
