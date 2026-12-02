@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PeerRouter } from '../../src/mcp/peer-router.mjs';
+import { PeerRouter, startRouter } from '../../src/mcp/peer-router.mjs';
 
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'peer-router-'));
@@ -317,4 +317,127 @@ test('same-app messages and decision requests are rejected; cross-app traffic is
   assert.equal(Object.keys(f.router.state.messages).length,0);assert.equal(Object.keys(f.router.state.decisions).length,0);
   const m=await f.router.send({from,to,text:'cross-app'});assert.equal(m.to.app,'claude');
  }finally{f.close();}
+});
+
+test('app-prefixed threadIds, nonexistent threads and remote/non-desktop Codex threads are rejected before enqueue with dispatchNotStarted=true', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'peer-router-recipient-'));
+  const remoteId = '01a21268-b0a5-74f0-aa57-e3ae9c50239a';
+  let senderMissing = false;
+  const backendRequest = async (app, route, method) => {
+    if (method === 'POST') return {id: 'task-ok', status: 'completed', completionEvidence: 'native-input-accepted'};
+    if (route === `/v1/threads/${remoteId}`) {
+      return {thread: {id: remoteId, kind: 'codex', hostId: 'remote-control:env_e_6a42b6930fa88324b6aca9e7e9072c33', status: {type: 'idle'}}};
+    }
+    if (route === '/v1/threads/durable-1') {
+      return {thread: {id: 'durable-1', kind: 'codex', hostId: 'durable', status: {type: 'idle'}}};
+    }
+    if (route === '/v1/threads/web-chat-1') {
+      return {thread: {id: 'web-chat-1', kind: 'chatgpt', status: {type: 'idle'}}};
+    }
+    if (route === '/v1/threads/unloaded-local') {
+      return {thread: {id: 'unloaded-local', kind: 'codex', hostId: 'local', status: {type: 'notLoaded'}}};
+    }
+    if (route === '/v1/threads/unmaterialized-local') {
+      throw Object.assign(new Error('Thread unmaterialized-local is not materialized yet; thread/turns/list is unavailable before first user message'), {status: 502});
+    }
+    if (route === '/v1/threads/window-closed-local') {
+      throw Object.assign(new Error('Codex is running without its window'), {status: 503, code: 'CODEX_WINDOW_CLOSED', dispatchNotStarted: true});
+    }
+    if (route === '/v1/threads/missing-codex') {
+      throw Object.assign(new Error('No Codex thread found for threadId: missing-codex. Hosts without a readable match: local'), {status: 502});
+    }
+    if (route === '/v1/threads/missing-claude') {
+      throw Object.assign(new Error('Claude session not found'), {status: 502});
+    }
+    if (route === '/v1/threads/missing-deepseek') {
+      throw Object.assign(new Error('session "missing-deepseek" not found'), {status: 502});
+    }
+    if (route === '/v1/threads/missing-agy') {
+      throw Object.assign(new Error('Antigravity conversation missing-agy not found'), {status: 404, code: 'THREAD_NOT_FOUND'});
+    }
+    if (senderMissing && route === '/v1/threads/ephemeral-sender') {
+      throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND'});
+    }
+    return {thread: {id: route.split('/').at(-1), kind: app, hostId: 'local', status: {type: 'idle'}}, turns: []};
+  };
+  const running = await startRouter({directory, port: 0, backendRequest});
+  running.router.tick = async () => {};
+  const router = running.router;
+  try {
+    // 1. <app>: prefixed threadIds rejected explicitly before enqueue (matching & mismatched).
+    await assert.rejects(
+      router.requestDecision({
+        from: {app: 'codex', threadId: '01a21379'},
+        to: {app: 'claude', threadId: 'claude:local_47a2ef72-6b98-4ebd-a455-98def5311beb'},
+        question: 'Continue?',
+        options: ['Yes', 'No'],
+      }),
+      error => error.code === 'INVALID_THREAD_ID' && error.status === 400 && error.dispatchNotStarted === true && /local_47a2ef72/.test(error.message),
+    );
+    await assert.rejects(
+      router.send({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: 'claude:local_2'}, text: 'wrong prefix'}),
+      {code: 'INVALID_THREAD_ID', status: 400, dispatchNotStarted: true},
+    );
+
+    // 2. Remote / durable / non-desktop Codex threads rejected before enqueue.
+    await assert.rejects(
+      router.send({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: remoteId}, text: 'remote msi'}),
+      error => error.code === 'REMOTE_THREAD_READ_ONLY' && error.status === 400 && error.dispatchNotStarted === true && /remote-control:/.test(error.message),
+    );
+    await assert.rejects(
+      router.requestDecision({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: 'durable-1'}, question: 'Q', options: ['A', 'B']}),
+      {code: 'REMOTE_THREAD_READ_ONLY', status: 400, dispatchNotStarted: true},
+    );
+    await assert.rejects(
+      router.send({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: 'web-chat-1'}, text: 'web'}),
+      {code: 'RECIPIENT_NOT_DELIVERABLE', status: 400, dispatchNotStarted: true},
+    );
+
+    // 3. Nonexistent threads across all 4 adapters rejected before enqueue.
+    for (const [app, threadId] of [['codex', 'missing-codex'], ['claude', 'missing-claude'], ['deepseek', 'missing-deepseek'], ['antigravity', 'missing-agy']]) {
+      const sender = app === 'claude' ? {app: 'codex', threadId: 'local-c'} : {app: 'claude', threadId: 'local_1'};
+      await assert.rejects(
+        router.send({from: sender, to: {app, threadId}, text: 'hello'}),
+        {code: 'RECIPIENT_NOT_DELIVERABLE', status: 404, dispatchNotStarted: true},
+      );
+    }
+
+    // HTTP /v1/send surfaces dispatchNotStarted=true and code in JSON response, with empty queue.
+    const httpRes = await fetch(`http://127.0.0.1:${running.server.address().port}/v1/send`, {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${router.state.token}`, 'Content-Type': 'application/json'},
+      body: JSON.stringify({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: remoteId}, text: 'via http'}),
+    });
+    assert.equal(httpRes.status, 400);
+    const httpBody = await httpRes.json();
+    assert.equal(httpBody.code, 'REMOTE_THREAD_READ_ONLY');
+    assert.equal(httpBody.dispatchNotStarted, true);
+    assert.equal(httpBody.dispatchStage, 'notStarted');
+    assert.equal(Object.keys(router.state.messages).length, 0);
+    assert.equal(Object.keys(router.state.decisions).length, 0);
+
+    // 4. reply and answerDecision also validate their target before mutating state or enqueueing.
+    const inbound = await router.send({from: {app: 'claude', threadId: 'ephemeral-sender'}, to: {app: 'codex', threadId: 'local-c'}, text: 'ask'});
+    const dec = await router.requestDecision({from: {app: 'claude', threadId: 'ephemeral-sender'}, to: {app: 'codex', threadId: 'local-c'}, question: 'pick', options: ['X', 'Y']});
+    senderMissing = true;
+    await assert.rejects(
+      router.reply({from: {app: 'codex', threadId: 'local-c'}, messageId: inbound.id, text: 'answer'}),
+      {code: 'RECIPIENT_NOT_DELIVERABLE', status: 404, dispatchNotStarted: true},
+    );
+    assert.equal(inbound.replyMessageId, undefined);
+    await assert.rejects(
+      router.answerDecision({from: {app: 'codex', threadId: 'local-c'}, decisionId: dec.id, answer: 'X'}),
+      {code: 'RECIPIENT_NOT_DELIVERABLE', status: 404, dispatchNotStarted: true},
+    );
+    assert.equal(router.state.decisions[dec.id].status, 'pending');
+
+    // 5. Valid queueable states (unloaded local, unmaterialized local, closed window) still enqueue cleanly.
+    for (const threadId of ['unloaded-local', 'unmaterialized-local', 'window-closed-local']) {
+      const queued = await router.send({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId}, text: `to ${threadId}`});
+      assert.equal(queued.status, 'queued');
+    }
+  } finally {
+    await running.close();
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
 });

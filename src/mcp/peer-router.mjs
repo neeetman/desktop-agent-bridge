@@ -18,15 +18,28 @@ import {skillGuide,skillLookup} from './bridge-skill.mjs';
 
 const ROOT = fileURLToPath(projectURL(''));
 const bad = (status, message) => Object.assign(new Error(message), { status });
+const notStartedBad = (status, code, message) => Object.assign(bad(status, message), { code, dispatchNotStarted: true, dispatchStage: 'notStarted' });
 // The bridge connects different harnesses. Same-app chats use the harness's own
 // session messaging (Claude SendMessage/start_session, Codex's own channel).
 // Replies and decision answers to existing items are still allowed to finish.
 export function crossApp(from, to) {
   if (from?.app && to?.app && from.app === to.app)
-    throw Object.assign(bad(400, `Same-app bridge traffic is rejected (${from.app} to ${to.app}); use ${from.app}'s own session messaging instead`), { code: 'SAME_APP_FORBIDDEN' });
+    throw Object.assign(bad(400, `Same-app bridge traffic is rejected (${from.app} to ${to.app}); use ${from.app}'s own session messaging instead`), { code: 'SAME_APP_FORBIDDEN', dispatchNotStarted: true, dispatchStage: 'notStarted' });
 }
 const text = (value, field) => { if (typeof value !== 'string' || !value.trim()) throw bad(400, `${field} is required`); return value; };
-const address = value => { if (!value || !['codex', 'claude', 'deepseek', 'antigravity'].includes(value.app)) throw bad(400, 'Address requires app=codex|claude|deepseek|antigravity'); text(value.threadId, 'threadId'); return { app: value.app, threadId: value.threadId }; };
+const address = value => {
+  if (!value || !['codex', 'claude', 'deepseek', 'antigravity'].includes(value.app)) throw bad(400, 'Address requires app=codex|claude|deepseek|antigravity');
+  text(value.threadId, 'threadId');
+  const prefixed = /^(codex|claude|deepseek|antigravity):(.*)$/i.exec(value.threadId.trim());
+  if (prefixed) {
+    const [, prefixApp, bare] = prefixed;
+    const hint = bare.trim() && prefixApp.toLowerCase() === value.app
+      ? `; pass bare threadId="${bare.trim()}" with app="${value.app}"`
+      : ` (target app is "${value.app}")`;
+    throw notStartedBad(400, 'INVALID_THREAD_ID', `threadId "${value.threadId}" must not include the "${prefixApp}:" app prefix${hint}; nothing was queued`);
+  }
+  return { app: value.app, threadId: value.threadId };
+};
 const equal = (a, b) => a.app === b.app && a.threadId === b.threadId;
 const atomic = (file, value) => writeJson(file, value);
 
@@ -84,6 +97,36 @@ export class PeerRouter {
     const result = await response.json(); if (!response.ok) throw Object.assign(bad(response.status,typeof result.error==='string'?result.error:JSON.stringify(result)),{code:result.code,dispatchNotStarted:result.dispatchNotStarted,dispatchStage:result.dispatchStage}); return result;
   }
   async validate(who) { address(who);try{await this.backendRequest(who.app, `/v1/threads/${encodeURIComponent(who.threadId)}/settings`);}catch{await this.backendRequest(who.app,`/v1/threads/${encodeURIComponent(who.threadId)}`);} }
+  async validateRecipient(who) {
+    address(who);
+    let snapshot;
+    try {
+      snapshot = await this.backendRequest(who.app, `/v1/threads/${encodeURIComponent(who.threadId)}`);
+    } catch (error) {
+      const message = error.message ?? String(error);
+      if (/is not materialized yet; thread\/turns\/list is unavailable before first user message/i.test(message)) return;
+      if (error.status === 404 || ['THREAD_NOT_FOUND', 'RECIPIENT_NOT_DELIVERABLE'].includes(error.code) ||
+          /No Codex thread found for threadId:|Claude session not found|\bsession\b.*not found|Antigravity conversation .* not found|Antigravity conversation IDs are UUIDs/i.test(message)) {
+        throw notStartedBad(error.status === 400 ? 400 : 404, 'RECIPIENT_NOT_DELIVERABLE',
+          `Recipient thread "${who.threadId}" on ${who.app} does not exist or is not deliverable (${message}); nothing was queued. Verify threadId with bridge_list_threads or use an authorized creation path.`);
+      }
+      if (error.status === 503) return;
+      throw Object.assign(bad(error.status ?? 502, message), {
+        code: error.code ?? 'NATIVE_UNAVAILABLE',
+        dispatchNotStarted: true,
+        dispatchStage: 'notStarted',
+      });
+    }
+    const thread = snapshot?.thread;
+    if (who.app === 'codex' && thread?.kind && thread.kind !== 'codex') {
+      throw notStartedBad(400, 'RECIPIENT_NOT_DELIVERABLE',
+        `Codex thread "${who.threadId}" has kind="${thread.kind}" and cannot receive desktop bridge messages; nothing was queued. Use a local desktop Codex thread (kind="codex", hostId="local").`);
+    }
+    if (thread?.hostId && thread.hostId !== 'local') {
+      throw notStartedBad(400, 'REMOTE_THREAD_READ_ONLY',
+        `Recipient thread "${who.threadId}" on ${who.app} belongs to non-local host "${thread.hostId}" and is read-only through this machine's desktop bridge; nothing was queued. Target a local thread (hostId="local") or use cross-machine session tools for remote hosts.`);
+    }
+  }
   async currentTurn(who){
     try{const snapshot=await this.backendRequest(who.app,`/v1/threads/${encodeURIComponent(who.threadId)}`),latest=snapshot.turns?.[0];return snapshot.thread?.status?.type==='active'&&latest?.status==='inProgress'?latest.id:null;}catch{return null;}
   }
@@ -106,6 +149,16 @@ export class PeerRouter {
   }
   async send(input, kind = 'message') {
     crossApp(input.from, input.to);
+    const from = address(input.from), to = address(input.to);
+    if (equal(from, to)) throw bad(400, 'Use a different recipient');
+    text(input.text, 'text'); if (input.text.length > 65536) throw bad(400, 'Message exceeds 64 KiB');
+    if(input.taskVersion!==undefined&&(typeof input.taskVersion!=='string'||!input.taskVersion.trim()||input.taskVersion.length>1024))throw bad(400,'taskVersion must be a nonempty string up to 1024 characters');
+    const key = input.messageId ? `${from.app}:${from.threadId}:${input.messageId}` : null;
+    const fingerprint = canonicalJson({ ...input, from, to, kind });
+    if (key && this.state.keys[key]) {
+      const existing = this.state.keys[key]; if (existing.fingerprint !== fingerprint) throw bad(409, 'messageId reused with different content'); return this.state.messages[existing.id];
+    }
+    await this.validateRecipient(to);
     const message = this.prepareMessage(input, kind);
     this.commitQueue();
     return message;
@@ -210,6 +263,7 @@ export class PeerRouter {
       const reply = this.state.messages[original.replyMessageId];
       if (reply.text !== input.text&&!input.automatic) throw bad(409, 'This message already has a different final reply'); return reply;
     }
+    if (!input.automatic) await this.validateRecipient(original.from);
     if (!input.automatic) {
       original.responseMode = 'explicit';
       if (!original.consumption?.acknowledgedAt) {
@@ -231,6 +285,8 @@ export class PeerRouter {
     const key = input.messageId ? `decision:${from.app}:${from.threadId}:${input.messageId}` : null;
     const fingerprint = canonicalJson({ ...input, from, to });
     if (key && this.state.keys[key]) { const old = this.state.keys[key]; if (old.fingerprint !== fingerprint) throw bad(409, 'Decision messageId conflict'); return this.state.decisions[old.id]; }
+    await this.validateRecipient(to);
+    if (key && this.state.keys[key]) { const old = this.state.keys[key]; if (old.fingerprint !== fingerprint) throw bad(409, 'Decision messageId conflict'); return this.state.decisions[old.id]; }
     const id = crypto.randomUUID();
     const decision = { id, from, to, question: input.question, options: input.options, recommendation: input.recommendation ?? null, context: input.context ?? null, status: 'pending', createdAt: new Date().toISOString() };
     this.state.decisions[id] = decision;
@@ -246,6 +302,8 @@ export class PeerRouter {
     if (!decision) throw bad(404, 'Decision not found');
     if (!equal(address(input.from), decision.to)) throw bad(403, 'Only the designated recipient can answer');
     if (!decision.options.includes(input.answer)) throw bad(400, 'Answer must be one of the offered options');
+    if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
+    await this.validateRecipient(decision.from);
     if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
     const message = this.prepareMessage({ from: input.from, to: decision.from, text: `已选择「${input.answer}」。${input.context ? ` ${input.context}` : ''}\n请继续原任务。`, decisionId: decision.id, messageId: `decision-answer:${decision.id}`, expectReply: false }, 'decision_answer');
     decision.answer = input.answer; decision.answerMessageId = message.id; decision.status = 'answered'; decision.answeredAt = new Date().toISOString(); this.commitQueue(); return decision;
@@ -349,6 +407,7 @@ export class PeerRouter {
         }
         if (error.status === 409) { job.status = 'queued';job.lastError=error.message;job.lastErrorCode=error.code;delete job.faultSince; this.save(); return; }
         if(error.status===503&&error.dispatchNotStarted){job.status='queued';delete job.faultSince;job.blockedByUpdate=error.code;job.lastError=error.message;job.lastErrorCode=error.code;this.save();return;}
+        if(error.dispatchNotStarted&&[400,404].includes(error.status)){job.status=message.status='failed';job.error=error.message;job.lastErrorCode=error.code;this.save();return;}
         job.status = message.status = 'unknown'; job.error = error.message;
         if (!job.resumeDecisionId) job.needsLookup = true;
         this.save(); return;
@@ -449,7 +508,7 @@ export class PeerRouter {
     const file={codex:'codex-mcp-compatibility.json',claude:'claude-attach-compatibility.json'}[result.app];let version=null;try{const m=JSON.parse(fs.readFileSync(sourcePath(ROOT,file)));version=m.version??m.desktopVersion;}catch{}
     result.validatedDesktopVersion=version;
     if(!result.ok||transition||Date.now()-(this.healthLogAt.get(result.app)??0)>=300000){
-      fs.appendFileSync(path.join(this.directory,'health-probes.jsonl'),JSON.stringify({event:'health_probe',...result,transition})+'\n',{mode:0o600});this.healthLogAt.set(result.app,Date.now());
+      try{fs.appendFileSync(path.join(this.directory,'health-probes.jsonl'),JSON.stringify({event:'health_probe',...result,transition})+'\n',{mode:0o600});this.healthLogAt.set(result.app,Date.now());}catch{}
     }
     if(transition){
       for(const subscriber of Object.values(this.state.healthSubscribers)){
@@ -525,7 +584,7 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         case '/v1/native': { if (!['codex', 'claude', 'deepseek', 'antigravity'].includes(data.app) || !/^\/v1\/(threads|projects|models|capabilities|tasks)(?:[/?]|$)/.test(data.route) || (data.method && data.method !== 'GET')) throw bad(400, 'Read-only native route required'); return reply(200, await router.backendRequest(data.app, data.route)); }
         default: throw bad(404, 'Unknown route');
       }
-    } catch (error) { const details=errorData(error,500);reply(details.httpStatus,{error:details.message,code:details.code,httpStatus:details.httpStatus,...(error.retryAfterSeconds?{retryAfterSeconds:error.retryAfterSeconds}:{})}); }
+    } catch (error) { const details=errorData(error,500);reply(details.httpStatus,{...details,error:details.message,...(error.retryAfterSeconds?{retryAfterSeconds:error.retryAfterSeconds}:{})}); }
   };
   writeStartupJson(path.join(router.directory, 'connection.json'), { baseUrl: `http://127.0.0.1:${server.address().port}`, token: router.state.token, pid: process.pid });
   server.removeListener('request',initializing);server.on('request',handleRequest);

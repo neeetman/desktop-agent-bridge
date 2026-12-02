@@ -48,7 +48,7 @@ async function request(route, body, method = 'POST') {
   await ensureRouter();
   const connection = JSON.parse(fs.readFileSync(connectionFile));
   const response = await fetch(connection.baseUrl + route, { method, headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(65000) });
-  const result = await response.json(); if (!response.ok) throw Object.assign(new Error(result.error ?? `Router HTTP ${response.status}`),{status:response.status,code:result.code}); return result;
+  const result = await response.json(); if (!response.ok) throw Object.assign(new Error(result.error ?? `Router HTTP ${response.status}`),{status:response.status,code:result.code,...(result.dispatchNotStarted===undefined?{}:{dispatchNotStarted:result.dispatchNotStarted,dispatchStage:result.dispatchStage})}); return result;
 }
 function metaThread(meta = {}) {
   return meta.thread_id ?? meta.threadId ?? meta['codex/threadId'] ?? meta['openai/threadId'] ?? meta['com.openai/threadId'] ?? meta['antigravity.google/conversation_id'];

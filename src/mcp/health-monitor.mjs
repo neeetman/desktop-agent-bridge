@@ -7,6 +7,7 @@ export const HEALTH_POLICY = Object.freeze({
   failuresBeforeAlert: 3,
   minimumFailureMs: 60000,
   responseWaitMs: 2500,
+  staleAfterMs: 900000,
 });
 
 // Only read-only health requests use these budgets. Native writes are never retried.
@@ -23,20 +24,49 @@ export class HealthMonitor {
     this.closed = false;
   }
 
-  probe(app) {
-    if (this.closed) return Promise.resolve(this.rows[app]);
-    if (this.inFlight.has(app)) return this.inFlight.get(app);
-    const started = this.lastStarted.get(app);
-    if (started !== undefined && this.now() - started < this.policy.intervalMs) return Promise.resolve(this.rows[app]);
-    this.lastStarted.set(app, this.now());
-    const pending = this.run(app).finally(() => this.inFlight.delete(app));
-    this.inFlight.set(app, pending);
-    return pending;
+  maxInFlightMs() {
+    return this.policy.maxInFlightMs ?? (this.policy.serviceTimeoutMs + this.policy.nativeTimeoutMs + 5000);
   }
 
-  async step(app, step, route, timeoutMs, steps) {
+  isRowStale(row, now = this.now()) {
+    if (!row) return false;
+    const checkedMs = row.checkedAt ? Date.parse(row.checkedAt) : NaN;
+    if (!Number.isFinite(checkedMs)) return true;
+    const ageMs = now - checkedMs;
+    return ageMs >= this.policy.staleAfterMs;
+  }
+
+  probe(app) {
+    if (this.closed) return Promise.resolve(this.rows[app]);
+    const now = this.now();
+    const existing = this.inFlight.get(app);
+    if (existing) {
+      const flightElapsed = now - existing.startedAt;
+      if (flightElapsed < 0 || flightElapsed < this.maxInFlightMs()) return existing.promise;
+      existing.evicted = true;
+      const reason = Object.assign(new Error(`Health probe exceeded max in-flight budget (${this.maxInFlightMs()} ms)`), {code: 'HEALTH_PROBE_TIMEOUT'});
+      for (const controller of existing.controllers) controller.abort(reason);
+      this.inFlight.delete(app);
+      this.lastStarted.delete(app);
+    }
+    const started = this.lastStarted.get(app);
+    const elapsed = started === undefined ? Infinity : now - started;
+    if (this.rows[app] && !this.isRowStale(this.rows[app], now) && elapsed >= 0 && elapsed < this.policy.intervalMs) {
+      return Promise.resolve(this.rows[app]);
+    }
+    this.lastStarted.set(app, now);
+    const entry = {startedAt: now, controllers: new Set(), evicted: false, promise: null};
+    entry.promise = this.run(app, entry).finally(() => {
+      if (this.inFlight.get(app) === entry) this.inFlight.delete(app);
+    });
+    this.inFlight.set(app, entry);
+    return entry.promise;
+  }
+
+  async step(app, step, route, timeoutMs, steps, runEntry) {
     const started = performance.now(), controller = new AbortController();
     this.controllers.add(controller);
+    runEntry?.controllers.add(controller);
     let timer, onAbort;
     const timeout = new Promise((_, reject) => {
       onAbort = () => reject(controller.signal.reason ?? new Error('Health probe cancelled'));
@@ -63,19 +93,20 @@ export class HealthMonitor {
     } finally {
       clearTimeout(timer);
       controller.signal.removeEventListener('abort', onAbort);
+      runEntry?.controllers.delete(controller);
       this.controllers.delete(controller);
     }
   }
 
-  async run(app) {
+  async run(app, runEntry) {
     const previous = this.rows[app] ?? {}, startedAt = new Date(this.now()).toISOString(), started = performance.now(), steps = [];
     const oldConfirmed = Object.hasOwn(previous, 'confirmedOk') ? previous.confirmedOk : previous.ok;
     let service, error;
     try {
-      service = await this.step(app, 'service_http', '/health', this.policy.serviceTimeoutMs, steps);
-      await this.step(app, 'native_threads', '/v1/threads?limit=1', this.policy.nativeTimeoutMs, steps);
+      service = await this.step(app, 'service_http', '/health', this.policy.serviceTimeoutMs, steps, runEntry);
+      await this.step(app, 'native_threads', '/v1/threads?limit=1', this.policy.nativeTimeoutMs, steps, runEntry);
     } catch (caught) { error = caught; }
-    if (this.closed) return this.rows[app];
+    if (this.closed || runEntry?.evicted) return this.rows[app];
     const now = this.now(), checkedAt = new Date(now).toISOString(), ok = !error;
     // A desktop paused by the user (Codex running from the tray, window closed) is a known
     // state, not a fault: it neither counts toward the failure alert nor clears an earlier one.
@@ -105,24 +136,54 @@ export class HealthMonitor {
     this.rows[app] = row;
     const transition = confirmedOk === false && oldConfirmed !== false ? 'failure'
       : confirmedOk === true && oldConfirmed === false ? 'recovery' : null;
-    this.onResult(row, transition);
+    try { this.onResult(row, transition); } catch {}
     return row;
   }
 
   snapshot(app) {
     const row = this.rows[app];
-    return {...(row ?? {app, ok: null, confirmedOk: null, status: 'checking', lastSuccessAt: null}),
-      checking: this.inFlight.has(app), ageMs: row?.checkedAt ? Math.max(0, this.now() - Date.parse(row.checkedAt)) : null};
+    const now = this.now();
+    const checking = this.inFlight.has(app);
+    const parsedCheckedAt = row?.checkedAt ? Date.parse(row.checkedAt) : NaN;
+    const ageMs = Number.isFinite(parsedCheckedAt) ? Math.max(0, now - parsedCheckedAt) : null;
+    if (!row) {
+      return {app, ok: null, confirmedOk: null, status: 'checking', stale: false, lastSuccessAt: null, checking, ageMs: null};
+    }
+    const stale = this.isRowStale(row, now);
+    if (!stale) {
+      return {...row, stale: false, checking, ageMs};
+    }
+    return {
+      ...row,
+      ok: null,
+      stale: true,
+      previousStatus: row.status,
+      status: 'stale',
+      checking,
+      ageMs,
+      repair: checking
+        ? 'Cached health sample is stale; a fresh read-only probe is running in the background. Re-check bridge_health shortly.'
+        : 'Cached health sample is stale; run bridge_health to trigger a fresh read-only probe.',
+    };
   }
 
   async check(apps) {
-    const pending = apps.map(app => this.probe(app));
+    const pending = apps.map(app => Promise.resolve().then(() => this.probe(app)));
     let timer;
     try {
-      await Promise.race([Promise.all(pending), new Promise(resolve => {timer = setTimeout(resolve, this.policy.responseWaitMs);})]);
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise(resolve => {timer = setTimeout(resolve, this.policy.responseWaitMs);}),
+      ]);
     } finally { clearTimeout(timer); }
     const results = apps.map(app => this.snapshot(app));
-    return {ok: results.every(row => row.ok === true), checking: results.some(row => row.checking), policy: this.policy, results};
+    return {
+      ok: results.every(row => row.ok === true && !row.stale),
+      stale: results.some(row => row.stale === true),
+      checking: results.some(row => row.checking),
+      policy: this.policy,
+      results,
+    };
   }
 
   close() {

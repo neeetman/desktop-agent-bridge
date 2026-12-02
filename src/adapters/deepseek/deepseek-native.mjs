@@ -10,7 +10,11 @@ export class DeepSeekNative {
     const connection = JSON.parse(fs.readFileSync(this.connectionFile));
     const response = await fetch(connection.baseUrl + '/rpc', { method: 'POST', headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ method, args }), signal: AbortSignal.timeout(65000) });
     const value = await response.json();
-    if (!response.ok) throw new Error(value.error ?? `DeepSeek native HTTP ${response.status}`);
+    if (!response.ok) {
+      const message = value.error ?? `DeepSeek native HTTP ${response.status}`;
+      const missing = /\bsession\b.*not found/i.test(message);
+      throw Object.assign(new Error(message), missing ? {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'} : {status: response.status});
+    }
     return value.result;
   }
 }
