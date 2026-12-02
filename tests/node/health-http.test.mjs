@@ -52,6 +52,18 @@ test('health HTTP remains responsive while a native read times out; confirmed ou
     offline=false;now+=30000;await running.router.healthMonitor.probe('codex');
     assert.equal(Object.keys(running.router.state.messages).length,2);
     assert.ok(Object.values(running.router.state.messages).every(row=>row.to.threadId==='synthetic-only'&&!row.expectReply));
+    // Multi-day idle gap marks slow/unprobed rows as stale instead of healthy over HTTP.
+    now+=2*86400000;slow=true;
+    const afterIdle=await request();
+    assert.equal(afterIdle.checking,true);
+    assert.equal(afterIdle.stale,true);
+    assert.equal(afterIdle.ok,false);
+    const staleCodex=afterIdle.results.find(row=>row.app==='codex');
+    assert.equal(staleCodex.status,'stale');
+    assert.equal(staleCodex.previousStatus,'healthy');
+    assert.equal(staleCodex.ok,null);
+    assert.equal(afterIdle.results.find(row=>row.app==='claude').status,'healthy');
+    slow=false;await running.router.healthMonitor.probe('codex');
   } finally {
     if(running)await running.close();
     await new Promise(resolve=>{mock.close(resolve);mock.closeAllConnections();});

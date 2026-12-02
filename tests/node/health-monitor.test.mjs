@@ -117,3 +117,101 @@ test('a closed Codex window is a paused state: no failure count, no alert, clear
     assert.equal(f.monitor.rows.codex.status, 'healthy'); assert.deepEqual(f.transitions, []);
   } finally { f.monitor.close(); }
 });
+
+test('expired cached samples report status=stale and ok=null instead of healthy while refreshing, without false recovery alerts', async () => {
+  let finishCodex;
+  const codexPending = new Promise(resolve => { finishCodex = resolve; });
+  let slowCodex = false;
+  const f = fixture({
+    policy: {responseWaitMs: 25, staleAfterMs: 900000},
+    request: async (app, route) => {
+      if (slowCodex && app === 'codex' && route.startsWith('/v1/threads')) await codexPending;
+      return {ok: true, transport: app};
+    },
+  });
+  try {
+    await f.monitor.check(['codex', 'claude', 'deepseek', 'antigravity']);
+    assert.equal(f.monitor.snapshot('codex').stale, false);
+    assert.equal(f.monitor.snapshot('codex').status, 'healthy');
+
+    // Advance 30 hours without background probes (simulating 11-25 -> 11-26 idle period).
+    f.advance(30 * 3600 * 1000);
+    const beforeRefresh = f.monitor.snapshot('codex');
+    assert.equal(beforeRefresh.status, 'stale');
+    assert.equal(beforeRefresh.previousStatus, 'healthy');
+    assert.equal(beforeRefresh.stale, true);
+    assert.equal(beforeRefresh.ok, null);
+    assert.equal(beforeRefresh.checking, false);
+
+    // Trigger check(all) while codex native_threads takes longer than responseWaitMs.
+    slowCodex = true;
+    const result = await f.monitor.check(['codex', 'claude', 'deepseek', 'antigravity']);
+    assert.equal(result.checking, true);
+    assert.equal(result.stale, true);
+    assert.equal(result.ok, false);
+
+    const codexSnap = result.results.find(r => r.app === 'codex');
+    assert.equal(codexSnap.status, 'stale');
+    assert.equal(codexSnap.previousStatus, 'healthy');
+    assert.equal(codexSnap.stale, true);
+    assert.equal(codexSnap.ok, null);
+    assert.equal(codexSnap.checking, true);
+
+    // Healthy fast peers updated immediately within the same round.
+    for (const peer of ['claude', 'deepseek', 'antigravity']) {
+      const snap = result.results.find(r => r.app === peer);
+      assert.equal(snap.status, 'healthy');
+      assert.equal(snap.stale, false);
+      assert.equal(snap.ok, true);
+      assert.equal(snap.checking, false);
+    }
+
+    finishCodex();
+    await f.monitor.probe('codex');
+    const refreshed = await f.monitor.check(['codex', 'claude', 'deepseek', 'antigravity']);
+    assert.equal(refreshed.ok, true);
+    assert.equal(refreshed.stale, false);
+    assert.equal(refreshed.checking, false);
+    assert.deepEqual(f.transitions, []);
+  } finally {
+    finishCodex();
+    f.monitor.close();
+  }
+});
+
+test('a wedged in-flight probe or throwing onResult never blocks other apps or subsequent probe rounds', async () => {
+  const hungSignals = [];
+  let hangCodex = true;
+  let now = Date.parse('2026-11-26T16:16:00Z');
+  const monitor = new HealthMonitor({
+    now: () => now,
+    policy: {responseWaitMs: 20, serviceTimeoutMs: 500, nativeTimeoutMs: 500, maxInFlightMs: 1200},
+    request: async (app, route, _method, _body, _key, options) => {
+      if (app === 'codex' && hangCodex) {
+        hungSignals.push(options.signal);
+        return new Promise(() => {});
+      }
+      return {ok: true, transport: app};
+    },
+    onResult: row => {
+      if (row.app === 'claude') throw Object.assign(new Error('EPERM: rename state.json'), {code: 'EPERM'});
+    },
+  });
+  try {
+    const first = await monitor.check(['codex', 'claude', 'deepseek']);
+    assert.equal(first.results.find(r => r.app === 'claude').ok, true);
+    assert.equal(first.results.find(r => r.app === 'deepseek').ok, true);
+    assert.equal(first.results.find(r => r.app === 'codex').checking, true);
+
+    // Simulate wall-clock jump / wedged single-flight exceeding maxInFlightMs, then codex recovers.
+    now += 2000;
+    hangCodex = false;
+    const recovered = await monitor.probe('codex');
+    assert.equal(hungSignals[0].aborted, true);
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.status, 'healthy');
+    assert.equal(monitor.snapshot('codex').checking, false);
+  } finally {
+    monitor.close();
+  }
+});

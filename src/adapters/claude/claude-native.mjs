@@ -73,7 +73,7 @@ export class ClaudeTools {
   }
   async readSettings(threadId) {
     const session = await this.native.request('getSession', [threadId]);
-    if (!session) throw new Error('Claude session not found');
+    if (!session) throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
     return { settings: { model: session.model, reasoningEffort: session.effort ?? null, cwd: session.cwd, environmentId: session.startedFromEnvironmentId ?? null, permissionMode: session.permissionMode, cliVersion: session.processCliVersion ?? null } };
   }
   async call(tool, args) {
@@ -95,7 +95,7 @@ export class ClaudeTools {
       }
       case 'read_thread': {
         const session = await this.native.request('getSession', [args.threadId]);
-        if (!session) throw new Error('Claude session not found');
+        if (!session) throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
         const tail = await this.native.request('getTranscriptTail', [args.threadId, 200]);
         return { thread: { id: session.sessionId, kind: 'claude', hostId: 'local', title: session.title, cwd: session.cwd, archived: session.isArchived===true, status: { type: session.turnRunning || session.isRunning ? 'active' : 'idle' } }, turns: claudeTurns(tail.messages, session).reverse().slice(0, args.turnLimit ?? 10), hasMore: tail.hasMore };
       }
@@ -123,7 +123,14 @@ export class ClaudeTools {
           const accepted = await this.native.request('getSession', [args.threadId]);
           if (accepted.effort !== args.thinking) throw new Error(`Claude did not accept effort ${args.thinking}; read back ${accepted.effort}`);
         }
-        await this.native.request('sendMessage', [args.threadId, args.prompt]);
+        try {
+          await this.native.request('sendMessage', [args.threadId, args.prompt]);
+        } catch (error) {
+          if (/Claude session not found/i.test(error.message ?? '')) {
+            throw Object.assign(error, {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+          }
+          throw error;
+        }
         return { threadId: args.threadId };
       }
       default: throw new Error(`Claude adapter does not implement ${tool}`);

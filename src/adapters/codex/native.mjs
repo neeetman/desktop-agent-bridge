@@ -226,12 +226,34 @@ export class DesktopTools {
     // Codex completes chat tools only while its window is open: reads fail fast, sends reopen it.
     await this.windowGuard(selection.runningBuild,{reopen:capability==='send'});
     if(capability==='send'&&this.nativeSchema!==selection.binding?.activationEpoch){const declaration=await this.rpc.request('tools/list',{threadStartKind:'all'});if(!Array.isArray(declaration.tools)||!declaration.tools.some(item=>item.name===tool&&item.inputSchema?.type==='object'))throw compatError('CONTRACT_MISMATCH','Native write-tool schema is unavailable');this.nativeSchema=selection.binding?.activationEpoch;}
-    const result = await this.rpc.request('tools/call', {
-      callerSource: 'codex', namespace: 'codex_app', hostId: 'local',
-      threadId: this.callerThread, turnId: 'external-gui-bridge', callId: crypto.randomUUID(),
-      tool, arguments: args,
-    }, timeoutMs);
-    const value=unwrapTool(result);
+    let result;
+    try {
+      result = await this.rpc.request('tools/call', {
+        callerSource: 'codex', namespace: 'codex_app', hostId: 'local',
+        threadId: this.callerThread, turnId: 'external-gui-bridge', callId: crypto.randomUUID(),
+        tool, arguments: args,
+      }, timeoutMs);
+    } catch (error) {
+      if (tool === 'send_message_to_thread' && /no rollout found for thread id/i.test(error.message ?? '')) {
+        throw Object.assign(error, {status: 400, code: 'REMOTE_THREAD_READ_ONLY', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+      }
+      if (tool === 'read_thread' && /No Codex thread found for threadId:/i.test(error.message ?? '')) {
+        throw Object.assign(error, {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+      }
+      throw error;
+    }
+    let value;
+    try {
+      value = unwrapTool(result);
+    } catch (error) {
+      if (tool === 'send_message_to_thread' && /no rollout found for thread id/i.test(error.message ?? '')) {
+        throw Object.assign(error, {status: 400, code: 'REMOTE_THREAD_READ_ONLY', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+      }
+      if (tool === 'read_thread' && /No Codex thread found for threadId:/i.test(error.message ?? '')) {
+        throw Object.assign(error, {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+      }
+      throw error;
+    }
     if(tool==='read_thread'&&(!value.thread||!Array.isArray(value.turns)))throw compatError('CONTRACT_MISMATCH','Native read_thread response changed');
     return value;
     },{recoverRead:tool==='read_thread'});
