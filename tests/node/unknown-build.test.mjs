@@ -4,7 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { locate, discover } from "../../src/compat/discover.mjs";
+import {
+  locate,
+  discover,
+  REQUIRED_V8_EXPORTS,
+  verifyV8Exports,
+} from "../../src/compat/discover.mjs";
 import {
   Compatibility,
   adapterDigest,
@@ -94,6 +99,69 @@ test("Codex 26.1117 layout: helpers target main's connection proxy and manager r
     /0 matches for proxy/,
   );
 });
+function buildPe64WithExports(names) {
+  const peOffset = 0x40,
+    optSize = 0xf0,
+    secTableOffset = peOffset + 24 + optSize,
+    rawStart = 0x200,
+    sectionVa = 0x1000;
+  const expDirOff = 0,
+    ptrsOff = 40;
+  let cursor = ptrsOff + names.length * 4;
+  const nameVas = [];
+  const strChunks = [];
+  for (const name of names) {
+    nameVas.push(sectionVa + cursor);
+    const b = Buffer.from(name + "\0", "ascii");
+    strChunks.push(b);
+    cursor += b.length;
+  }
+  const rdata = Buffer.alloc(Math.max(0x200, Math.ceil(cursor / 0x200) * 0x200));
+  rdata.writeUInt32LE(names.length, expDirOff + 24);
+  rdata.writeUInt32LE(sectionVa + ptrsOff, expDirOff + 32);
+  nameVas.forEach((va, idx) => rdata.writeUInt32LE(va, ptrsOff + idx * 4));
+  let writePos = ptrsOff + names.length * 4;
+  for (const b of strChunks) {
+    b.copy(rdata, writePos);
+    writePos += b.length;
+  }
+  const hdr = Buffer.alloc(rawStart);
+  hdr.writeUInt16LE(0x5a4d, 0);
+  hdr.writeUInt32LE(peOffset, 0x3c);
+  hdr.writeUInt32LE(0x00004550, peOffset);
+  hdr.writeUInt16LE(0x8664, peOffset + 4);
+  hdr.writeUInt16LE(1, peOffset + 6);
+  hdr.writeUInt16LE(optSize, peOffset + 20);
+  const opt = peOffset + 24;
+  hdr.writeUInt16LE(0x020b, opt);
+  hdr.writeUInt32LE(16, opt + 108);
+  hdr.writeUInt32LE(sectionVa + expDirOff, opt + 112);
+  hdr.writeUInt32LE(cursor, opt + 116);
+  hdr.write(".rdata", secTableOffset, "ascii");
+  hdr.writeUInt32LE(cursor, secTableOffset + 8);
+  hdr.writeUInt32LE(sectionVa, secTableOffset + 12);
+  hdr.writeUInt32LE(rdata.length, secTableOffset + 16);
+  hdr.writeUInt32LE(rawStart, secTableOffset + 20);
+  return Buffer.concat([hdr, rdata]);
+}
+
+test("verifyV8Exports accepts PE64 binaries with required V8 symbols and rejects missing ones", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v8-pe-exports-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const validPe = path.join(dir, "Claude.exe");
+  fs.writeFileSync(validPe, buildPe64WithExports(REQUIRED_V8_EXPORTS));
+  assert.deepEqual(verifyV8Exports(validPe), {
+    module: "Claude.exe",
+    verifiedExports: REQUIRED_V8_EXPORTS.length,
+  });
+  const missingPe = path.join(dir, "chrome.dll");
+  fs.writeFileSync(
+    missingPe,
+    buildPe64WithExports(REQUIRED_V8_EXPORTS.slice(1)),
+  );
+  assert.throws(() => verifyV8Exports(missingPe), /Missing required V8 exports/);
+});
+
 test("a previously unknown installed build becomes a quarantined candidate without entering the catalog", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "build-candidate-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -126,7 +194,10 @@ test("a previously unknown installed build becomes a quarantined candidate witho
     path.join(resources, "app.asar"),
     Buffer.concat([prefix, header, Buffer.from(source)]),
   );
-  fs.writeFileSync(path.join(resources, "../Claude.exe"), "fixture");
+  fs.writeFileSync(
+    path.join(resources, "../Claude.exe"),
+    buildPe64WithExports(REQUIRED_V8_EXPORTS),
+  );
   fs.mkdirSync(path.join(root, "compat"));
   const bundled=new Compatibility().root;
   const catalog=JSON.parse(fs.readFileSync(path.join(bundled,'compat/catalog.json')));

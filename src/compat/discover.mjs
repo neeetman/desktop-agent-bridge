@@ -49,9 +49,111 @@ function* chunks(file) {
 }
 
 // Codex 26.1117+ forks this bundle as an Electron utility process that owns the
-// app server connection and the conversation manager. Helpers cannot be evaluated
-// there, so they stay in the main process and reach the manager over Codex's own RPC.
+// app server connection and the conversation manager. Main-process profiles reach
+// it via Codex's RPC proxy/registry; host="app-server-host" profiles inject directly.
 const APP_SERVER_HOST_FILE = /^\.vite\/build\/app-server-host\.js$/;
+
+export const REQUIRED_V8_EXPORTS = Object.freeze([
+  "?New@Integer@v8@@SA?AV?$Local@VInteger@v8@@@2@PEAVIsolate@2@H@Z",
+  "?GetCurrentContext@Isolate@v8@@QEAA?AV?$Local@VContext@v8@@@2@XZ",
+  "?NewFromUtf8@String@v8@@SA?AV?$MaybeLocal@VString@v8@@@2@PEAVIsolate@2@PEBDW4NewStringType@2@H@Z",
+  "?Compile@Script@v8@@SA?AV?$MaybeLocal@VScript@v8@@@2@V?$Local@VContext@v8@@@2@V?$Local@VString@v8@@@2@PEAVScriptOrigin@2@@Z",
+  "?Run@Script@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@V?$Local@VContext@v8@@@2@@Z",
+  "?Utf8Length@String@v8@@QEBA_KPEAVIsolate@2@@Z",
+  "?WriteUtf8@String@v8@@QEBA_KPEAVIsolate@2@PEAD_KHPEA_K@Z",
+]);
+
+export function verifyV8Exports(peFile, required = REQUIRED_V8_EXPORTS) {
+  const fd = fs.openSync(peFile, "r");
+  try {
+    const readAt = (position, size) => {
+      const buf = Buffer.alloc(size);
+      if (fs.readSync(fd, buf, 0, size, position) !== size)
+        throw Error("Truncated PE image: " + path.basename(peFile));
+      return buf;
+    };
+    const dos = readAt(0, 64);
+    if (dos.readUInt16LE(0) !== 0x5a4d)
+      throw Error("Invalid PE MZ header in " + path.basename(peFile));
+    const peOffset = dos.readUInt32LE(0x3c);
+    const coff = readAt(peOffset, 24);
+    if (coff.readUInt32LE(0) !== 0x00004550)
+      throw Error("Invalid PE signature in " + path.basename(peFile));
+    const sectionCount = coff.readUInt16LE(6),
+      optSize = coff.readUInt16LE(20);
+    if (optSize < 120 || sectionCount === 0 || sectionCount > 128)
+      throw Error("Unsupported PE64 header in " + path.basename(peFile));
+    const opt = readAt(peOffset + 24, optSize);
+    if (opt.readUInt16LE(0) !== 0x020b)
+      throw Error("Expected x64 PE32+ module: " + path.basename(peFile));
+    const exportRva = opt.readUInt32LE(112),
+      exportSize = opt.readUInt32LE(116);
+    if (!exportRva || !exportSize)
+      throw Error("Missing V8 export table in " + path.basename(peFile));
+    const secBuf = readAt(peOffset + 24 + optSize, sectionCount * 40);
+    const sections = [];
+    for (let i = 0; i < sectionCount; i++) {
+      const base = i * 40;
+      sections.push({
+        vsize: secBuf.readUInt32LE(base + 8),
+        va: secBuf.readUInt32LE(base + 12),
+        rsize: secBuf.readUInt32LE(base + 16),
+        rptr: secBuf.readUInt32LE(base + 20),
+      });
+    }
+    const rvaToOffset = (rva) => {
+      for (const s of sections) {
+        const span = Math.max(s.vsize, s.rsize);
+        if (rva >= s.va && rva < s.va + span) return s.rptr + (rva - s.va);
+      }
+      throw Error("Export RVA outside PE sections in " + path.basename(peFile));
+    };
+    const expDir = readAt(rvaToOffset(exportRva), 40);
+    const numNames = expDir.readUInt32LE(24),
+      namesRva = expDir.readUInt32LE(32);
+    if (!numNames || !namesRva || numNames > 500000)
+      throw Error("Invalid export name directory in " + path.basename(peFile));
+    const namePtrs = readAt(rvaToOffset(namesRva), numNames * 4);
+    const offsets = new Array(numNames);
+    let minOff = Infinity,
+      maxOff = 0;
+    for (let i = 0; i < numNames; i++) {
+      const off = rvaToOffset(namePtrs.readUInt32LE(i * 4));
+      offsets[i] = off;
+      if (off < minOff) minOff = off;
+      if (off > maxOff) maxOff = off;
+    }
+    const fileSize = fs.fstatSync(fd).size;
+    const exported = new Set();
+    if (maxOff >= minOff && maxOff - minOff <= 8 * 1024 * 1024) {
+      const chunkLen = Math.min(fileSize - minOff, maxOff - minOff + 512);
+      const pool = readAt(minOff, chunkLen);
+      for (const off of offsets) {
+        const rel = off - minOff;
+        const nul = pool.indexOf(0, rel);
+        if (nul > rel) exported.add(pool.toString("ascii", rel, nul));
+      }
+    } else {
+      for (const off of offsets) {
+        const buf = readAt(off, Math.min(512, fileSize - off));
+        const nul = buf.indexOf(0);
+        if (nul > 0) exported.add(buf.toString("ascii", 0, nul));
+      }
+    }
+    const missing = required.filter((sym) => !exported.has(sym));
+    if (missing.length) {
+      throw Error(
+        "Missing required V8 exports in " +
+          path.basename(peFile) +
+          ": " +
+          missing.join(", "),
+      );
+    }
+    return { module: path.basename(peFile), verifiedExports: required.length };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 const memberName = (m) =>
   m.key?.type === "PrivateIdentifier" ? null : (m.key?.name ?? m.key?.value);
 
@@ -211,6 +313,11 @@ export async function discover(
       }),
     )[0];
   if (!seed) throw Error("No compatible baseline adapter available");
+  const v8Binary =
+    app === "codex"
+      ? path.join(path.dirname(build.executable), "chrome.dll")
+      : build.executable;
+  verifyV8Exports(v8Binary);
   const asar = path.join(path.dirname(build.executable), "resources/app.asar");
   const contract = locate(app, chunks(asar));
   const p = structuredClone(seed.profile);

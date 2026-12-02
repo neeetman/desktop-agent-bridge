@@ -2,7 +2,7 @@
 
 ## 前提
 
-Windows x64，Node.js 24+，Python 3.11+ 且同目录含 pythonw.exe，Frida 17.9.1。Codex 和 Claude 使用 README 所列已核验的 Windows 桌面包，先完成登录/初始化。至少保持 Codex 运行，并选择本机已有调度会话。使用固定安装目录，避免运行后直接移动。
+Windows x64，Node.js 24+，Python 3.11+ 且同目录含 pythonw.exe，并已构建 `native/v8host`（产出 `v8inject.exe` 与 `v8host.dll`）。Codex 和 Claude 使用 README 所列已核验的 Windows 桌面包，先完成登录/初始化。至少保持 Codex 运行，并选择本机已有调度会话。使用固定安装目录，避免运行后直接移动。
 
 ```powershell
 npm ci

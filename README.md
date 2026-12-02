@@ -68,7 +68,6 @@ The public package provides the same CLI and Windows installer:
 
 ```powershell
 npm install -g @neeetman/desktop-agent-bridge
-python -m pip install frida==17.9.1
 desktop-agent-bridge doctor
 desktop-agent-bridge install -CallerThread "<existing-codex-chat-id>" -WritableRoots "C:\Work"
 ```
@@ -113,7 +112,7 @@ desktop-agent-bridge script create-task --caller uecapture-ops-poller --title "<
 | DeepSeek Harness | `0.2.1-rc.3` | Native Cordis Host plugin contract |
 | Antigravity 2.0 | `44.9.1` (Language Server `2.32.1`) | Contract probes: `agentapi` subcommands, index columns, live hub `/healthz` |
 
-Frida is pinned to **17.9.1**. Unknown Codex/Claude bytes are rejected. Updating a version string or hash alone does not establish compatibility.
+Native attachment uses the in-repo V8 host (`native/v8host`: `v8inject.exe` + `v8host.dll`). Unknown Codex/Claude bytes or missing V8 contract exports are rejected. Updating a version string or hash alone does not establish compatibility.
 
 ## Repository layout
 

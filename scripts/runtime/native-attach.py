@@ -1,55 +1,61 @@
-"""Attach the selected, coordinator-validated helper; no configuration touching."""
+"""Attach the selected, coordinator-validated helper via the native V8 host."""
 import sys as _bridge_sys
 from pathlib import Path as _BridgePath
 _bridge_sys.path.insert(0, str(_BridgePath(__file__).resolve().parents[1] / 'lib'))
-from bridge_paths import ROOT, source_file
+from bridge_paths import ROOT
 import json
 import sys
-import threading
-import frida
-from attachment_runtime import compile_payload, request, AttachmentError
+import time
+from attachment_runtime import (
+    AttachmentError,
+    compile_payload,
+    evaluate_v8_payload,
+    request,
+    resume_process,
+)
 from desktop_inventory import attach_pid
+
+
+def _resolve_target_pid(main_pid, host, resume):
+    if host is None:
+        return main_pid, resume
+    if resume:
+        # The utility host process is forked only after the main process resumes.
+        resume_process(main_pid)
+        deadline = time.monotonic() + 15.0
+        last_error = None
+        while time.monotonic() < deadline:
+            try:
+                return attach_pid(main_pid, host), False
+            except Exception as err:
+                last_error = err
+                time.sleep(0.2)
+        raise AttachmentError('ATTACHMENT_ERROR', str(last_error or f'Timed out waiting for {host} process'))
+    return attach_pid(main_pid, host), False
 
 
 def attach(selected, kind, resume=False):
     request('validate', selected)
     source = compile_payload(selected, kind)
-    device = frida.get_local_device()
-    # A suspended launch is attached in its main process; the app server host
-    # does not exist until the desktop resumes.
+    main_pid = selected['runningBuild']['pid']
     host = selected['profile']['manifests'][kind].get('host')
-    if host is not None:
-        # The Node-API injector needs an addon's napi_env; the Codex app server
-        # host loads no native addon, so an attach there can never evaluate.
-        raise AttachmentError('HOST_INJECTION_UNAVAILABLE', 'Helpers cannot be evaluated in the ' + str(host) + ' process')
-    session = device.attach(attach_pid(selected['runningBuild']['pid'], host))
-    installed, finished = threading.Event(), threading.Event()
-    errors = []
-    script = session.create_script(source)
-    def receive(message, _):
-        payload = message.get('payload', {})
-        if payload.get('event') == 'installed':
-            installed.set()
-            finished.set()
-        elif payload.get('event') in ['evaluation_failed', 'agent_error', 'skipped'] or message.get('type') == 'error':
-            errors.append((payload.get('code') or 'ATTACHMENT_ERROR', payload.get('reason') or 'Native helper evaluation failed'))
-            finished.set()
-    script.on('message', receive)
     try:
-        script.load()
-        if resume:
-            device.resume(selected['runningBuild']['pid'])
-        finished.wait(45)
-        if not installed.is_set():
-            raise AttachmentError(*errors[-1]) if errors else AttachmentError('NATIVE_CALLBACK_PENDING', 'Native callback is pending')
+        target_pid, should_resume = _resolve_target_pid(main_pid, host, resume)
+        evaluate_v8_payload(
+            target_pid,
+            source,
+            selected['app'],
+            timeout_ms=45000,
+            resume=should_resume,
+            root=ROOT,
+        )
     finally:
         if resume:
             try:
-                device.resume(selected['runningBuild']['pid'])
+                resume_process(main_pid)
             except Exception:
                 pass
-        session.detach()
-    return {'installed': True, 'pid': selected['runningBuild']['pid'], 'globalConfigTouched': False}
+    return {'installed': True, 'pid': main_pid, 'globalConfigTouched': False}
 
 
 if __name__ == '__main__':

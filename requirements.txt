@@ -1,1 +1,1 @@
-frida==17.9.1
+# Standard library only; native V8 host binaries are built under native/v8host.

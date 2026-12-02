@@ -40,8 +40,8 @@ if ($attachRunning) { Write-Output "Claude auto-attach already running (PID $($a
 else {
     New-Item -ItemType Directory -Path $attachDirectory -Force | Out-Null
     $pythonPath = (Get-Command python).Source
-    & $pythonPath -c 'import frida' 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'The selected Python needs frida. Install the version in claude-attach-compatibility.json.' }
+    & $pythonPath -c "import sys; assert sys.version_info >= (3,11)" 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'Python 3.11+ is required.' }
     $attachArguments = @((SourceFile 'claude-autoattach.py'))
     $claudePackage = Get-AppxPackage -Name Claude | Sort-Object Version -Descending | Select-Object -First 1
     if ($claudePackage) {

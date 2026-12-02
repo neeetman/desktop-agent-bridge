@@ -58,7 +58,7 @@ Windows 桌面端 Codex、Claude Code、DeepSeek Harness 与 Antigravity 2.0 的
 | DeepSeek Harness | `0.2.1-rc.3` | 原生 Cordis Host 插件；升级后重新验证契约 |
 | Antigravity 2.0 | `44.9.1`（Language Server `2.32.1`） | 契约探针：`agentapi` 子命令、索引列、存活 Hub 的 `/healthz`；`doctor --app antigravity` 查看 |
 
-Frida 固定为 `17.9.1`。未知 Codex/Claude 文件哈希会拒绝附着；不要通过直接更新哈希来声称兼容。当前只支持本机 Windows 桌面环境，HTTP 服务只监听 `127.0.0.1`。
+原生附着使用仓库内的原生 V8 加载器与载荷（`native/v8host`：`v8inject.exe` + `v8host.dll`），不再依赖 Frida 或 Node-API 回调。未知 Codex/Claude 文件哈希或缺少 V8 导出契约时会拒绝附着；不要通过直接更新哈希来声称兼容。当前只支持本机 Windows 桌面环境，HTTP 服务只监听 `127.0.0.1`。
 
 ## 使用与维护
 

@@ -1,0 +1,12 @@
+EXPORTS
+    ?New@Integer@v8@@SA?AV?$Local@VInteger@v8@@@2@PEAVIsolate@2@H@Z=Mock_Integer_New
+    ?InContext@Isolate@v8@@QEAA_NXZ=Mock_Isolate_InContext
+    ?GetCurrentContext@Isolate@v8@@QEAA?AV?$Local@VContext@v8@@@2@XZ=Mock_Isolate_GetCurrentContext
+    ?NewFromUtf8@String@v8@@SA?AV?$MaybeLocal@VString@v8@@@2@PEAVIsolate@2@PEBDW4NewStringType@2@H@Z=Mock_String_NewFromUtf8
+    ?Compile@Script@v8@@SA?AV?$MaybeLocal@VScript@v8@@@2@V?$Local@VContext@v8@@@2@V?$Local@VString@v8@@@2@PEAVScriptOrigin@2@@Z=Mock_Script_Compile
+    ?Run@Script@v8@@QEAA?AV?$MaybeLocal@VValue@v8@@@2@V?$Local@VContext@v8@@@2@@Z=Mock_Script_Run
+    ?Utf8Length@String@v8@@QEBA_KPEAVIsolate@2@@Z=Mock_String_Utf8Length
+    ?WriteUtf8@String@v8@@QEBA_KPEAVIsolate@2@PEAD_KHPEA_K@Z=Mock_String_WriteUtf8
+    ??0TryCatch@v8@@QEAA@PEAVIsolate@1@@Z=Mock_TryCatch_Ctor
+    ??1TryCatch@v8@@QEAA@XZ=Mock_TryCatch_Dtor
+    ?HasCaught@TryCatch@v8@@QEBA_NXZ=Mock_TryCatch_HasCaught

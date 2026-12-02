@@ -12,8 +12,8 @@ $nodePath = (Get-Command node).Source
 $pythonPath = (Get-Command python).Source
 $pythonwPath = Join-Path (Split-Path $pythonPath) 'pythonw.exe'
 if (-not (Test-Path -LiteralPath $pythonwPath)) { throw 'pythonw.exe is required for console-free startup.' }
-& $pythonPath -c 'import frida' 2>$null
-if ($LASTEXITCODE -ne 0) { throw 'Python must have the validated Frida dependency installed.' }
+& $pythonPath -c "import sys; assert sys.version_info >= (3,11)" 2>$null
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.11+ is required.' }
 $powershellPath = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
 $codexPackage = Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
 $claudePackage = Get-AppxPackage -Name Claude | Sort-Object Version -Descending | Select-Object -First 1

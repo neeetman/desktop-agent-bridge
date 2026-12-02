@@ -6,11 +6,17 @@ from bridge_paths import ROOT, source_file
 import ctypes
 import json
 import os
-from pathlib import Path
 import subprocess
 import threading
 import time
-from attachment_runtime import ROOT, selection, report, request
+from attachment_runtime import (
+    ROOT,
+    report,
+    request,
+    resume_process,
+    selection,
+    spawn_suspended,
+)
 from native_attach_loader import attach_selected
 
 
@@ -44,7 +50,6 @@ def monitor(app, launch=None):
         pid = selected['runningBuild']['pid']
         try:
             kind = 'mcp' if app == 'codex' else 'claude'
-            pid = selected['runningBuild']['pid']
             attach_selected(selected, kind, resume=pid in suspended)
             suspended.discard(pid)
             outcome.update(ok=True, key=json.dumps(selected['binding'], sort_keys=True))
@@ -52,9 +57,8 @@ def monitor(app, launch=None):
             outcome.update(ok=False, error=str(error), code=getattr(error, 'code', 'ATTACHMENT_ERROR'), key=json.dumps(selected['binding'], sort_keys=True))
         finally:
             if pid in suspended:
-                import frida
                 try:
-                    frida.get_local_device().resume(pid)
+                    resume_process(pid)
                 except Exception:
                     pass
                 suspended.discard(pid)
@@ -70,13 +74,7 @@ def monitor(app, launch=None):
                     outcome.clear()
                 if worker and worker.is_alive():
                     state.update(state='attaching')
-                elif 'unable to find DLL' in (outcome.get('error') or ''):
-                    # Windows Temp cleanup removed the cached agent DLL of a long-lived
-                    # monitor; exit so the supervisor starts a fresh process.
-                    state.update(state='restarting', error=outcome.get('error'))
-                    write(status_file, {'processes': [state], **state} if app == 'claude' else state)
-                    raise SystemExit(1)
-                elif outcome.get('key') == previous_key and outcome.get('code') in ['IDENTITY_MISMATCH', 'CONTRACT_MISMATCH', 'REFRESH_DEFERRED_BUSY', 'HOST_INJECTION_UNAVAILABLE']:
+                elif outcome.get('key') == previous_key and outcome.get('code') in ['IDENTITY_MISMATCH', 'CONTRACT_MISMATCH', 'REFRESH_DEFERRED_BUSY']:
                     state.update(state='incompatible', code=outcome['code'], error=outcome.get('error'))
                     if time.monotonic() >= retry_at:
                         value = subprocess.run(['node', str(source_file(ROOT, 'compat-helper-status.mjs')), app], input=json.dumps(selected), capture_output=True, text=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -109,15 +107,13 @@ def monitor(app, launch=None):
                     attempted_launch = True
                     try:
                         request('launch-plan', {'app': app, 'executable': str(launch)})
-                        import frida
-                        suspended.add(frida.get_local_device().spawn([str(launch)], stdio='pipe'))
+                        suspended.add(spawn_suspended(launch))
                     except Exception as launch_error:
                         state.update(state='incompatible', error=str(launch_error))
                 elif suspended and not (worker and worker.is_alive()):
-                    import frida
                     for pid in list(suspended):
                         try:
-                            frida.get_local_device().resume(pid)
+                            resume_process(pid)
                         except Exception:
                             pass
                         suspended.discard(pid)
@@ -128,10 +124,9 @@ def monitor(app, launch=None):
             time.sleep(2)
     finally:
         if suspended:
-            import frida
-            for pid in suspended:
+            for pid in list(suspended):
                 try:
-                    frida.get_local_device().resume(pid)
+                    resume_process(pid)
                 except Exception:
                     pass
         kernel.CloseHandle(handle)

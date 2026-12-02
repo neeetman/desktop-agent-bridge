@@ -6,10 +6,9 @@ import { ROOT, readJson } from "./compatibility.mjs";
 import attach from "./canary-native.cjs";
 import operations from "./canary-operations.cjs";
 
-// An idle Codex runs no Node-API callback until its next native work, such as
-// opening or switching a chat, so its attachment waits longer than Claude's.
+// Native V8 Integer::New hooks fire within ~1s even while Codex is idle in tray.
 const CODEX_CALLBACK_WAIT_MS =
-  Number(process.env.DESKTOP_BRIDGE_CODEX_CALLBACK_WAIT_MS) || 10 * 60 * 1000;
+  Number(process.env.DESKTOP_BRIDGE_CODEX_CALLBACK_WAIT_MS) || 45 * 1000;
 
 export async function openChannel(candidate, threadId, runId, duration) {
   const token = randomBytes(24).toString("hex"),

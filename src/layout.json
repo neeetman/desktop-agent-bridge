@@ -14,7 +14,6 @@
     "codex-main-mcp.cjs": "src/adapters/codex/codex-main-mcp.cjs",
     "codex-mcp-control.mjs": "src/adapters/codex/codex-mcp-control.mjs",
     "codex-runtime.cjs": "src/adapters/codex/codex-runtime.cjs",
-    "claude-attach-agent.js": "src/adapters/claude/claude-attach-agent.js",
     "claude-bridge.mjs": "src/adapters/claude/claude-bridge.mjs",
     "claude-file-relay.mjs": "src/adapters/claude/claude-file-relay.mjs",
     "claude-lifecycle.mjs": "src/adapters/claude/claude-lifecycle.mjs",

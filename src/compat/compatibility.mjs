@@ -15,6 +15,8 @@ const canonical=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Arra
 export {readJson,atomicJson};
 export function compatError(code,message,extra={}){return Object.assign(new Error(message),{code,status:503,dispatchNotStarted:true,dispatchStage:'notStarted',...extra});}
 export function adapterDigest(root,files){return digest(canonical(Object.fromEntries([...files].sort().map(file=>[file,digest(fs.readFileSync(safeFile(root,file)))]))));}
+const LEGACY_NAPI_AGENT='claude-attach-agent.js';
+const runtimeAdapterDigest=(root,files)=>adapterDigest(root,files.filter(file=>file!==LEGACY_NAPI_AGENT));
 function safeFile(root,name){if(typeof name!=='string'||path.isAbsolute(name)||name.includes('\\')||name.split('/').some(x=>['..','.',''].includes(x)))throw compatError('INVALID_PROFILE','Unsafe package path');const file=sourcePath(root,name);if(!file.startsWith(path.resolve(root)+path.sep))throw compatError('INVALID_PROFILE','Path escapes package');if(fs.existsSync(file)&&!fs.realpathSync(file).startsWith(fs.realpathSync(root)+path.sep))throw compatError('INVALID_PROFILE','Package symlink escapes its root');return file;}
 export function validateProfile(profile){
   if(profile.evidence?.stage==='candidate')throw compatError('INVALID_PROFILE','Structural candidates require live validation before import');
@@ -78,8 +80,12 @@ export class Compatibility {
     const rows=[...ids.values()];
     for(const row of rows){
       if(!generated(row.profile))continue;
-      const seed=ids.get(row.profile.app+':'+row.profile.evidence.seed);
-      if(!seed||seed.profile.revoked||seed.profile.adapterDigest!==row.profile.adapterDigest)
+      const exactSeed=ids.get(row.profile.app+':'+row.profile.evidence.seed);
+      const rowRuntime=runtimeAdapterDigest(row.adapterRoot,row.profile.adapterFiles);
+      const validSeed=exactSeed
+        ?!exactSeed.profile.revoked&&(exactSeed.profile.adapterDigest===row.profile.adapterDigest||runtimeAdapterDigest(exactSeed.adapterRoot,exactSeed.profile.adapterFiles)===rowRuntime)
+        :rows.some(c=>!generated(c.profile)&&!c.profile.revoked&&c.profile.app===row.profile.app&&runtimeAdapterDigest(c.adapterRoot,c.profile.adapterFiles)===rowRuntime);
+      if(!validSeed)
         row.profile={...row.profile,revoked:true};
     }
     return rows;
@@ -92,7 +98,8 @@ export class Compatibility {
       profile.evidence?.stage==='capability-verified' &&
       canonical(profile.hashes)===canonical(selected.profile.hashes) &&
       canonical(profile.manifests.execution)===canonical(selected.profile.manifests.execution) &&
-      profile.adapterDigest===selected.profile.adapterDigest &&
+      (profile.adapterDigest===selected.profile.adapterDigest||
+        runtimeAdapterDigest(adapterRoot,profile.adapterFiles)===runtimeAdapterDigest(selected.adapterRoot,selected.profile.adapterFiles)) &&
       adapterDigest(adapterRoot,profile.adapterFiles)===profile.adapterDigest);
     if(matching)capabilities.push('fullAccess');
     return capabilities;

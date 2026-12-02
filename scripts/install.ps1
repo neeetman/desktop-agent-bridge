@@ -14,8 +14,15 @@ $node = (Get-Command node -ErrorAction Stop).Source
 $python = (Get-Command python -ErrorAction Stop).Source
 $nodeMajor = & $node -p "Number(process.versions.node.split('.')[0])"
 if ($LASTEXITCODE -ne 0 -or [int]$nodeMajor -lt 24) { throw 'Node.js 24 or later is required.' }
-& $python -c "import sys; assert sys.version_info >= (3,11); import frida; assert frida.__version__ == '17.9.1'"
-if ($LASTEXITCODE -ne 0) { throw 'Python 3.11+ and frida==17.9.1 are required. See README.md.' }
+& $python -c "import sys; assert sys.version_info >= (3,11)"
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.11+ is required. See README.md.' }
+$v8Bins = @(
+    (Join-Path $root 'native/v8host/bin'),
+    (Join-Path $root 'native/v8host/build/release/bin')
+)
+if (-not ($v8Bins | Where-Object { (Test-Path -LiteralPath (Join-Path $_ 'v8inject.exe')) -and (Test-Path -LiteralPath (Join-Path $_ 'v8host.dll')) })) {
+    throw 'Build native/v8host first (cpp-build -Repo native/v8host -Preset release -Arch x64 -Config Release).'
+}
 if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $python) 'pythonw.exe'))) { throw 'pythonw.exe must exist beside the selected Python interpreter.' }
 & $node -e "require.resolve('ws',{paths:[process.argv[1]]})" $root
 if ($LASTEXITCODE -ne 0) { throw 'Run npm ci in the checkout first.' }
