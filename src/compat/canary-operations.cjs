@@ -31,11 +31,14 @@ module.exports = function operations(config, req) {
       return [];
     }
   }
+  // A global operation (the Codex MCP reload) touches every loaded chat. By default
+  // any protected chat defers it; with the local idle-maintenance opt-in the caller
+  // must instead confirm that every loaded chat, protected ones included, is idle.
   function guard(id, global = false) {
     if (Date.now() >= config.expiresAt)
       throw Error("Validation window expired");
     const protectedIds = protectedList();
-    if (global ? protectedIds.length : protectedIds.includes(id))
+    if (global ? protectedIds.length && !config.idleProtectedMaintenance : protectedIds.includes(id))
       throw Error("DEFERRED: protected desktop chat");
   }
   function once(op) {
@@ -59,8 +62,11 @@ module.exports = function operations(config, req) {
       writableRoots: [],
     });
     const permissions = (mode) => policy.nativePermissions(sandbox(mode), cwd);
-    const idle = async (id) => {
-      guard(id);
+    // observeOnly reads a loaded chat's state without acting on it, so a protected
+    // chat may be observed; it still blocks unless it is idle.
+    const idle = async (id, observeOnly = false) => {
+      if (!observeOnly) guard(id);
+      else guard(null, true);
       const row = await manager.readThread(id, { includeTurns: false });
       if (
         row.thread?.status?.type !== "idle" ||
@@ -219,7 +225,7 @@ module.exports = function operations(config, req) {
       const loaded = await req(
         path.join(config.adapterRoot, "helper-binding.cjs"),
       ).loadedThreadIds(connection);
-      for (const id of loaded) await idle(id);
+      for (const id of loaded) await idle(id, true);
       const request = (name, args) =>
         connection.sendAppServerRequest(name, args);
       guard(null, true);

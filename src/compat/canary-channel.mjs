@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { ROOT, readJson } from "./compatibility.mjs";
 import attach from "./canary-native.cjs";
 import operations from "./canary-operations.cjs";
+import { idleProtectedMaintenance } from "../core/maintenance-settings.mjs";
 
 // Native V8 Integer::New hooks fire within ~1s even while Codex is idle in tray.
 const CODEX_CALLBACK_WAIT_MS =
@@ -67,6 +68,7 @@ export async function openChannel(candidate, threadId, runId, duration) {
     runId,
     duration,
     root:ROOT,
+    idleProtectedMaintenance:app === "codex" && idleProtectedMaintenance(),
     expiresAt:Date.now()+duration,
     port: server.address().port,
     adapterRoot: candidate.adapterRoot,

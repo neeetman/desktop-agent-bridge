@@ -48,6 +48,14 @@ recover 只能取消尚未开始附着的 waitingIdle。附着开始后失败或
 
 切换日志与选用结果原子保存在 `runtime/updates/state.json`；日志保留最近 1000 个协调事件。只回退适配代码/选用，不回退消息、决策、回执或线程权限。
 
+### 受保护会话与空闲维护
+
+默认情况下，存在任何受保护会话时，Codex 验收中的全局 MCP 重载检查会被推迟，Codex helper 切换（activate）返回 REFRESH_DEFERRED_PROTECTED。新构建因此会以不含 `mcp` 的适配包选用，codex-mcp 显示 incompatible。
+
+本机操作者可在 `%USERPROFILE%.desktop-session-bridgesettings.json` 中设置 `"allowIdleProtectedMaintenance": true`（默认关闭，对端请求不能修改）。开启后，受保护会话不再仅因存在而阻断这两项操作；但仍需原生探测确认所有已加载的 Codex 会话（含受保护会话）空闲且没有待审批，否则推迟。仅适用于 Codex；Claude 切换和运行时的 MCP 刷新（helper 内的 reload 门禁）不变。
+
+控制台自动验收开启时，若当前 Codex 构建已选用但缺少 `mcp`，并且允许全局重载（没有受保护会话，或已开启上述设置），会对该构建补验最多 3 次（间隔 30 分钟），导入通过 `mcp` 的适配包，并在空闲时切换（忙碌时每 5 分钟重试）。
+
 ## MCP 刷新
 
 ```powershell

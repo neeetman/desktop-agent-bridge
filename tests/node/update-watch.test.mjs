@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {classify, blockedUnknown, watchUnknownBuilds, deepseekSelfTest, stalledDeliveries, WATCH_POLICY} from '../../src/compat/update-watch.mjs';
+import {classify, blockedUnknown, watchUnknownBuilds, watchMcpGap, MCP_GAP_POLICY, deepseekSelfTest, stalledDeliveries, WATCH_POLICY} from '../../src/compat/update-watch.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {idleProtectedMaintenance, settingsFile} from '../../src/core/maintenance-settings.mjs';
 
 const build = h => ({runningBuild: {hashes: {asarSha256: h}}});
 const apps = (codex, claude) => ({codex, claude});
@@ -158,4 +162,77 @@ test('stalled deliveries alert once per route and error, ignore expected waits, 
   assert.equal(stalledDeliveries([], alerts, deps).changed, true);
   assert.match(notes.at(-1), /已恢复/);
   assert.deepEqual(alerts, {});
+});
+
+function gapHarness({capabilities = ['read', 'send'], canReload = true, certify, activate} = {}) {
+  const log = {notes: [], certified: 0, imported: [], activated: []};
+  let clock = 5_000_000, caps = capabilities;
+  const deps = {
+    doctor: async () => ({apps: {codex: {runningBuild: {hashes: {asarSha256: 'b1'}}, profileId: 'codex-90', capabilities: caps}}}),
+    canReload: () => canReload,
+    certify: async () => { log.certified++; return certify(); },
+    importPackage: async folder => { log.imported.push(folder); },
+    activate: async (app, id) => { log.activated.push([app, id]); if (activate) return activate(); caps = [...caps, 'mcp']; return {activated: true}; },
+    notify: (title, body) => log.notes.push(title + ' | ' + body),
+    save: () => {},
+    now: () => clock,
+  };
+  return {deps, log, advance: ms => { clock += ms; }, setReload: v => { canReload = v; }};
+}
+const mcpPkg = {packages: {codex: {folder: 'F-mcp', profileId: 'codex-mcp', capabilities: ['read', 'send', 'mcp'], checks: {mcp: {status: 'passed'}}}}};
+const deferredPkg = {packages: {codex: {folder: 'F-no', profileId: 'codex-no', capabilities: ['read', 'send'], checks: {mcp: {status: 'deferred', reason: 'DEFERRED: protected desktop chat'}}}}};
+
+test('a Codex build without mcp is re-certified only when a reload is allowed, then imported and switched', async () => {
+  const h = gapHarness({canReload: false, certify: () => mcpPkg});
+  const prefs = {};
+  assert.equal((await watchMcpGap(prefs, h.deps)).action, 'skip');
+  assert.equal(h.log.certified, 0);
+  h.setReload(true);
+  const result = await watchMcpGap(prefs, h.deps);
+  assert.equal(result.action, 'activated');
+  assert.deepEqual(h.log.imported, ['F-mcp']);
+  assert.deepEqual(h.log.activated, [['codex', 'codex-mcp']]);
+  assert.equal((await watchMcpGap(prefs, h.deps)).action, 'none');
+  assert.equal(h.log.certified, 1);
+});
+
+test('a deferred mcp check backs off and stops after the policy attempts', async () => {
+  const h = gapHarness({certify: () => deferredPkg});
+  const prefs = {};
+  for (let i = 0; i < MCP_GAP_POLICY.maxAttempts; i++) {
+    assert.equal((await watchMcpGap(prefs, h.deps)).action, 'deferred');
+    assert.equal((await watchMcpGap(prefs, h.deps)).action, 'skip');
+    h.advance(MCP_GAP_POLICY.retryAfterMs);
+  }
+  assert.equal((await watchMcpGap(prefs, h.deps)).action, 'skip');
+  assert.equal(h.log.certified, MCP_GAP_POLICY.maxAttempts);
+  assert.deepEqual(h.log.imported, []);
+  assert.match(h.log.notes.at(-1), /补验已停止/);
+});
+
+test('a busy switch keeps the imported package and retries activation without re-certifying', async () => {
+  let busy = true;
+  const h = gapHarness({certify: () => mcpPkg, activate: () => { if (busy) throw Error('REFRESH_DEFERRED_BUSY'); return {activated: true}; }});
+  const prefs = {};
+  assert.equal((await watchMcpGap(prefs, h.deps)).action, 'activation-deferred');
+  h.advance(MCP_GAP_POLICY.activationRetryMs);
+  busy = false;
+  assert.equal((await watchMcpGap(prefs, h.deps)).action, 'activated');
+  assert.equal(h.log.certified, 1);
+  assert.deepEqual(h.log.imported, ['F-mcp']);
+  assert.equal(h.log.activated.length, 2);
+});
+
+test('the idle-maintenance opt-in is off unless the local settings file says true', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-settings-'));
+  t.after(() => fs.rmSync(home, {recursive: true, force: true}));
+  const file = settingsFile(home);
+  assert.equal(idleProtectedMaintenance(file), false);
+  fs.mkdirSync(path.dirname(file), {recursive: true});
+  fs.writeFileSync(file, '{not json');
+  assert.equal(idleProtectedMaintenance(file), false);
+  fs.writeFileSync(file, JSON.stringify({allowIdleProtectedMaintenance: 'yes'}));
+  assert.equal(idleProtectedMaintenance(file), false);
+  fs.writeFileSync(file, JSON.stringify({allowIdleProtectedMaintenance: true}));
+  assert.equal(idleProtectedMaintenance(file), true);
 });

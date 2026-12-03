@@ -427,3 +427,39 @@ test("Codex DesktopTools gates set_thread_archived on archive capability and pro
     ["read", "send", "create", "archive"],
   );
 });
+test("idle-maintenance opt-in lets the Codex reload check observe protected chats but never reload while one is busy", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cap-reload-optin-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const adapterRoot = path.join(root, "adapter");
+  fs.mkdirSync(adapterRoot);
+  fs.writeFileSync(path.join(adapterRoot, "helper-binding.cjs"), "exports.loadedThreadIds=async()=>['dedicated','protected']");
+  fs.writeFileSync(path.join(adapterRoot, "execution-policy.cjs"), "module.exports={}");
+  fs.mkdirSync(path.join(root, "runtime/router"), { recursive: true });
+  fs.writeFileSync(path.join(root, "runtime/router/protected-threads.json"), JSON.stringify({ threadIds: ["protected"] }));
+  let reloads = 0, protectedBusy = true;
+  const connection = {
+    sendAppServerRequest: async (name) => {
+      if (name === "config/mcpServer/reload") { reloads++; return {}; }
+      if (name === "mcpServerStatus/list") return { data: [{ name: "desktop-bridge", tools: { bridge_self: {} } }] };
+      return { content: [{ text: JSON.stringify({ app: "codex", threadId: "dedicated", worker: { status: "current" } }) }] };
+    },
+  };
+  const run = (idleProtectedMaintenance) => {
+    const ops = operations({ app: "codex", root, adapterRoot, threadId: "dedicated", runId: "fixture",
+      expiresAt: Date.now() + 60_000, idleProtectedMaintenance }, createRequire(import.meta.url));
+    ops.bound(connection, {
+      readThread: async (id) => ({ thread: { status: { type: id === "protected" && protectedBusy ? "active" : "idle" } } }),
+      getThreadExecutionState: () => ({}),
+      getConversation: () => ({}),
+    });
+    return ops.codex("mcp");
+  };
+  await assert.rejects(run(false), /protected/);
+  await assert.rejects(run(true), /active or awaiting approval/);
+  assert.equal(reloads, 0);
+  protectedBusy = false;
+  await assert.rejects(run(false), /protected/);
+  assert.equal(reloads, 0);
+  assert.equal((await run(true)).verified, "tool-call");
+  assert.equal(reloads, 1);
+});

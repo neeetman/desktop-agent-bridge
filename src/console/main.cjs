@@ -169,15 +169,23 @@ async function checkUnknown() {
   try {
     const prefs=await watchSettings();
     if(!prefs.enabled)return;
-    const {watchUnknownBuilds}=await compatModule("update-watch.mjs");
-    const {atomicJson}=await compatModule("compatibility.mjs");
+    const {watchUnknownBuilds,watchMcpGap}=await compatModule("update-watch.mjs");
+    const {atomicJson,readJson}=await compatModule("compatibility.mjs");
+    const {idleProtectedMaintenance}=await import(pathToFileURL(path.join(root,"src/core/maintenance-settings.mjs")).href);
     const cfg=await config();
-    await watchUnknownBuilds(prefs,{
+    const deps={
       doctor:()=>cli("doctor"),
       certify:app=>{updating.label="自动验收未知构建（最长约 17 分钟）";return runCertification(app,cfg);},
       importPackage:folder=>cli("compat","import",folder),
       activate:(app,profileId)=>cli("compat","activate","--app",app,"--profile",profileId,"--when-idle"),
       notify,save:value=>atomicJson(watchFile,value),now:Date.now,
+    };
+    const result=await watchUnknownBuilds(prefs,deps);
+    if(result.action!=="none")return;
+    // A known Codex build selected without "mcp" is re-certified once a global reload is allowed.
+    await watchMcpGap(prefs,{...deps,
+      certify:app=>{updating.label="补验 Codex MCP 能力（最长约 17 分钟）";return runCertification(app,cfg);},
+      canReload:()=>idleProtectedMaintenance()||!(readJson(path.join(root,"runtime/router/protected-threads.json"),{threadIds:[]}).threadIds??[]).length,
     });
   } finally {updating=null;}
 }

@@ -128,6 +128,87 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
   return { action: "activated", attempt };
 }
 
+export const MCP_GAP_POLICY = Object.freeze({
+  retryAfterMs: 30 * 60000,
+  maxAttempts: 3,
+  activationRetryMs: 5 * 60000,
+  maxActivations: 12,
+});
+
+/**
+ * One tick of the Codex MCP follow-up. A build certified while a chat was busy or
+ * protected is selected without "mcp", so the codex-mcp helper stays detached.
+ * When a global MCP reload is currently permitted (deps.canReload: no protected chats,
+ * or the local idle-maintenance opt-in), re-certify that build once per retry window,
+ * import the package that earned "mcp" and switch to it when idle. Each build is
+ * followed separately and gives up after the policy's attempts.
+ * deps: doctor(), canReload(), certify(app), importPackage(folder), activate(app, id),
+ *       notify(title, body), save(prefs), now()
+ */
+export async function watchMcpGap(prefs, deps, policy = MCP_GAP_POLICY) {
+  const codex = (await deps.doctor()).apps?.codex;
+  const build = codex?.runningBuild?.hashes?.asarSha256;
+  if (!build || !codex.profileId || !Array.isArray(codex.capabilities) ||
+      codex.capabilities.includes("mcp") || codex.transition) return { action: "none" };
+  prefs.mcpGap ??= {};
+  const row = (prefs.mcpGap[build] ??= { count: 0, activations: 0 });
+  const now = deps.now();
+  if (row.done || now < (row.nextAt ?? 0) || !deps.canReload()) return { action: "skip", row };
+  if (!row.pending) {
+    if (row.count >= policy.maxAttempts) return { action: "skip", row };
+    row.count++;
+    row.at = new Date(now).toISOString();
+    // Persist before dispatch so a console restart never repeats the attempt early.
+    row.nextAt = now + policy.retryAfterMs;
+    deps.save(prefs);
+    let pkg;
+    try {
+      pkg = (await deps.certify("codex")).packages?.codex;
+    } catch (e) {
+      Object.assign(row, { status: "验收失败", error: e.message.slice(0, 300) });
+      deps.save(prefs);
+      return { action: "failed", row };
+    }
+    if (!pkg?.capabilities?.includes("mcp")) {
+      Object.assign(row, { status: "MCP 仍被推迟", error: pkg?.checks?.mcp?.reason ?? "MCP capability not certified" });
+      deps.save(prefs);
+      if (row.count >= policy.maxAttempts)
+        deps.notify("Codex MCP 能力补验已停止",
+          `连续 ${row.count} 次没有通过：${row.error}。请在所有 Codex 会话空闲时手动验收。`);
+      return { action: "deferred", row };
+    }
+    try {
+      await deps.importPackage(pkg.folder);
+    } catch (e) {
+      Object.assign(row, { status: "导入失败", error: e.message.slice(0, 300) });
+      deps.save(prefs);
+      return { action: "failed", row };
+    }
+    row.pending = { folder: pkg.folder, profileId: pkg.profileId };
+    deps.save(prefs);
+  }
+  row.activations++;
+  try {
+    await deps.activate("codex", row.pending.profileId);
+  } catch (e) {
+    Object.assign(row, { status: "等待空闲后切换", error: e.message.slice(0, 300) });
+    if (row.activations < policy.maxActivations) row.nextAt = now + policy.activationRetryMs;
+    else {
+      row.done = true;
+      deps.notify("Codex MCP 适配包未能切换",
+        `${row.pending.profileId} 已导入，但 ${row.activations} 次切换都未完成：${row.error}`);
+    }
+    deps.save(prefs);
+    return { action: "activation-deferred", row };
+  }
+  Object.assign(row, { status: "已补验并切换", done: true });
+  delete row.error;
+  delete row.nextAt;
+  deps.save(prefs);
+  deps.notify("Codex MCP 能力已补齐", `已切换到 ${row.pending.profileId}，codex-mcp 将重新附着。`);
+  return { action: "activated", row };
+}
+
 // Expected waits never count: a busy recipient, a closed Codex window, an update gate.
 const EXPECTED_WAIT = /waits for the current turn|CODEX_WINDOW_CLOSED|window is closed/i;
 

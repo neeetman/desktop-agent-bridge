@@ -7,6 +7,7 @@ import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {readJson,writeJson as atomicJson} from '../lib/json-storage.mjs';
+import {idleProtectedMaintenance as readIdleProtectedMaintenance} from '../core/maintenance-settings.mjs';
 
 export const ROOT=fileURLToPath(projectURL(''));
 const run=promisify(execFile);
@@ -60,7 +61,7 @@ export const desktopInventory=coalesceInventory(async()=>{
   return data;
 });
 export class Compatibility {
-  constructor(root=ROOT,{inventory=desktopInventory,now=Date.now,alive}={}){this.root=path.resolve(root);this.directory=path.join(this.root,'runtime/updates');this.file=path.join(this.directory,'state.json');this.inventory=inventory;this.now=now;this.alive=alive??(pid=>{try{process.kill(pid,0);return true;}catch{return false;}});}
+  constructor(root=ROOT,{inventory=desktopInventory,now=Date.now,alive,idleProtectedMaintenance=readIdleProtectedMaintenance}={}){this.root=path.resolve(root);this.idleProtectedMaintenance=idleProtectedMaintenance;this.directory=path.join(this.root,'runtime/updates');this.file=path.join(this.directory,'state.json');this.inventory=inventory;this.now=now;this.alive=alive??(pid=>{try{process.kill(pid,0);return true;}catch{return false;}});}
   state(){const value=readJson(this.file,{schemaVersion:1,apps:{},leases:{},journal:[]});if(value?.schemaVersion!==1||!value.apps||!value.leases||!Array.isArray(value.journal))throw compatError('STATE_SCHEMA_UNSUPPORTED','Compatibility state schema is unsupported; no state was changed');return value;}
   async locked(fn){
     fs.mkdirSync(this.directory,{recursive:true});let python='python';try{python=readJson(path.join(this.root,'runtime/supervisor/config.json')).python??python;}catch{}
@@ -292,13 +293,17 @@ export class Compatibility {
     }
     return {passive:true,attached:false,apps,workers};
   }
-  async plan(app,profileId){const inventory=await this.inventory();const state=this.state(),selected=this.evaluate(app,inventory,state,profileId);return {app,from:state.apps[app]?.profileId??null,to:selected.profile.id,generation:selected.generation,requiresIdle:true,requiresHelperProbe:true,rollbackPossible:!!state.apps[app]?.previousProfileId,protected:readJson(path.join(this.root,'runtime/router/protected-threads.json'),{threadIds:[]}).threadIds.length>0};}
+  async plan(app,profileId){const inventory=await this.inventory();const state=this.state(),selected=this.evaluate(app,inventory,state,profileId);return {app,from:state.apps[app]?.profileId??null,to:selected.profile.id,generation:selected.generation,requiresIdle:true,requiresHelperProbe:true,rollbackPossible:!!state.apps[app]?.previousProfileId,protected:this.protectedThreads().length>0,protectedIdleMaintenance:app==='codex'&&this.idleProtectedMaintenance()};}
+  protectedThreads(){return readJson(path.join(this.root,'runtime/router/protected-threads.json'),{threadIds:[]}).threadIds??[];}
   async activate(app,profileId,{idleProbe,attachProbe}={}){
     const inventory=await this.inventory();let transition;const runner={pid:process.pid,id:crypto.randomUUID(),expiresAt:this.now()+180000};
     await this.locked(()=>{
       const state=this.state(),selected=this.pin(this.evaluate(app,inventory,state,profileId)),old=state.apps[app];
       if(!old)throw compatError('NOT_INITIALIZED','Resolve the running desktop before activation');
-      if(readJson(path.join(this.root,'runtime/router/protected-threads.json'),{threadIds:[]}).threadIds.length)throw compatError('REFRESH_DEFERRED_PROTECTED','Protected chats block helper replacement');
+      // Codex helper replacement touches every chat. Protected chats block it unless the local
+      // operator opted in to idle maintenance; idleProbe below then confirms every loaded chat,
+      // protected ones included, is idle with no pending approval before anything is replaced.
+      if(this.protectedThreads().length&&!(app==='codex'&&this.idleProtectedMaintenance()))throw compatError('REFRESH_DEFERRED_PROTECTED','Protected chats block helper replacement');
       for(const item of Object.values(state.leases))if(item.app===app&&item.expiresAt>this.now()&&this.alive(item.pid))throw compatError('REFRESH_DEFERRED_BUSY','Native requests are still in flight');
       if(old.transition){if(old.transition.phase!=='waitingIdle'||old.transition.to!==profileId)throw compatError('REFRESH_DEFERRED_BUSY','A previous transition must be recovered first');if(old.transition.runner?.expiresAt>this.now()&&this.alive(old.transition.runner.pid))throw compatError('REFRESH_DEFERRED_BUSY','Another activation runner owns this transition');if(old.transition.candidate.profileDigest!==selected.profileDigest||old.transition.generation!==selected.generation)throw compatError('CONFIG_EPOCH_CHANGED','Pending activation candidate changed; cancel or recover it first');transition=old.transition;transition.runner=runner;this.save(state);return;}
       transition={id:crypto.randomUUID(),runner,from:old.profileId,to:profileId,generation:selected.generation,phase:'waitingIdle',candidate:selected,previous:structuredClone({...old,transition:undefined})};
