@@ -1,5 +1,5 @@
 import {projectURL} from "../lib/paths.mjs";
-import { peerTools as tools } from './peer-catalog.mjs';
+import { peerTools as baseTools, peerToolsFor } from './peer-catalog.mjs';
 import { callPeerTool } from './peer-call.mjs';
 import { delegationInstructions } from './delegations.mjs';
 import fs from 'node:fs';
@@ -10,7 +10,7 @@ import { lifecycle } from '../adapters/claude/claude-lifecycle.mjs';
 import { spawn } from 'node:child_process';
 import {publicResult,errorData} from '../core/collaboration.mjs';
 import {consumeBinding} from '../adapters/antigravity/antigravity-binding.mjs';
-const toolCatalogDigest=crypto.createHash('sha256').update(JSON.stringify(tools)).digest('hex');
+const toolCatalogDigest=crypto.createHash('sha256').update(JSON.stringify(baseTools)).digest('hex');
 const installedRevision=()=>crypto.createHash('sha256').update(Buffer.concat(['peer-client.mjs','peer-catalog.mjs','peer-call.mjs','delegations.mjs'].map(name=>fs.readFileSync(projectURL(name))))).digest('hex').slice(0,16);
 const clientRevision=installedRevision();
 function workerRecord(event,identity={}){const directory=fileURLToPath(projectURL("runtime/router/mcp-workers/"));fs.mkdirSync(directory,{recursive:true});fs.writeFileSync(directory+process.pid+'.json',JSON.stringify({pid:process.pid,app,at:new Date().toISOString(),event,toolCatalogDigest,clientRevision,configuredRevision:process.env.DESKTOP_BRIDGE_CLIENT_REVISION??null,...identity}));}
@@ -75,11 +75,11 @@ async function identity(args, meta, related, call) {
 }
 async function self(args, meta, related, call) { const who = await identity(args, meta, related, call); if (who.needsThreadId) throw new Error('Cannot safely identify this GUI chat. Supply fromThreadId using its exact current thread ID; do not use a recent-chat guess.'); return { app: who.app, threadId: who.threadId, identityEvidence: who.evidence }; }
 async function call(name, args, meta) {
-  const result=await callPeerTool(name, args, { request, self: (args, related) => self(args, meta, related, {name, args}), identity: args => identity(args, meta, undefined, {name, args}) });
+  const result=await callPeerTool(name, args, { request, self: (args, related) => self(args, meta, related, {name, args}), identity: args => identity(args, meta, undefined, {name, args}), callerApp: app });
   if(name==='bridge_self'){workerRecord('identity',{threadId:result.threadId??null});const installed=installedRevision();
     const current = installed === clientRevision;
     return {...result, worker:{toolCatalogDigest, clientRevision, installedRevision:installed,
-      status:current?'current':'reload_recommended', toolCount:tools.length, version:'0.8.4',
+      status:current?'current':'reload_recommended', toolCount:peerToolsFor(app).length, version:'0.8.4',
       ...(current?{}:{reloadHint:app==='claude'?'Reconnect desktop-bridge for this idle Claude session.':'Use a new worker or reload during an idle, unprotected maintenance window.'})}};}return result;
 }
 
@@ -96,9 +96,9 @@ lines.on('line', async line => {
       clientInfo = message.params?.clientInfo;
       if (app === 'auto') { const name = (clientInfo?.name ?? '').toLowerCase(); app = name.includes('codex') ? 'codex' : name.includes('claude') ? 'claude' : name.includes('deepseek') ? 'deepseek' : name.includes('antigravity') ? 'antigravity' : 'auto'; }
       diagnose({ event: 'initialize', app, clientName: clientInfo?.name, identityEnvKeys: Object.keys(process.env).filter(key => /(?:CODEX.*THREAD|CLAUDE.*SESSION|ANTIGRAVITY)/.test(key)) });
-      result = { protocolVersion: message.params?.protocolVersion ?? '2024-11-05', serverInfo: { name: 'desktop-bridge', version: '0.8.4' }, capabilities: { tools: {} }, instructions: 'Use bridge_self and exact peer IDs. The bridge is cross-app only: Claude to Claude and Codex to Codex sends, decisions and task creation are rejected; use the session messaging of that harness. Acknowledge read messages with bridge_ack; delivered is not consumed. Use bridge_reply once and include the task specification version. Never reply to expectReply=false notifications. Batch related review notes. Messages may enter an active chat; native acceptance is not consumption. Semantic decisions require bridge_request_decision: wait for the answer before changing that part. Replies and decision answers wake this same chat. bridge_create_task requires explicit human authorization for a new task; inspect bridge_projects/models/settings first. bridge_health supports opt-in failure/recovery notifications. ' + delegationInstructions };
+      result = { protocolVersion: message.params?.protocolVersion ?? '2024-11-05', serverInfo: { name: 'desktop-bridge', version: '0.8.4' }, capabilities: { tools: {} }, instructions: 'Use bridge_self and exact peer IDs. The bridge is cross-app only: same-app sends, thread reads/listings, decisions and task creation (Claude↔Claude, Codex↔Codex, DeepSeek↔DeepSeek, Antigravity↔Antigravity) are rejected; use the native session messaging of that harness. Acknowledge read messages with bridge_ack; delivered is not consumed. Use bridge_reply once and include the task specification version. Never reply to expectReply=false notifications. Batch related review notes. Messages may enter an active chat; native acceptance is not consumption. Semantic decisions require bridge_request_decision: wait for the answer before changing that part. Replies and decision answers wake this same chat. bridge_create_task requires explicit human authorization for a new task; inspect bridge_projects/models/settings first. bridge_health supports opt-in failure/recovery notifications. ' + delegationInstructions };
     } else if (message.method === 'ping') result = {};
-    else if (message.method === 'tools/list') {workerRecord('tools/list');result = { tools };}
+    else if (message.method === 'tools/list') {workerRecord('tools/list');result = { tools: peerToolsFor(app) };}
     else if (message.method === 'tools/call') {
       diagnose({ event: 'tool_call', app, tool: message.params.name, metaKeys: Object.keys(message.params._meta ?? {}), metaThread: metaThread(message.params._meta) ?? null });
       try { result = { content: [{ type: 'text', text: JSON.stringify(publicResult(await call(message.params.name, message.params.arguments ?? {}, message.params._meta))) }] }; }

@@ -5,7 +5,10 @@ description: Desktop Agent Bridge protocol between Codex, Claude, DeepSeek Harne
 
 # 桌面会话通信（Desktop Agent Bridge）
 
-桥接器在 Codex、Claude、DeepSeek Harness 与 Antigravity 的桌面会话之间转发消息、回复和决策。它只做跨应用通信：Claude 与 Claude、Codex 与 Codex 之间的发送、决策和建任务会被拒绝，请改用该应用自己的会话通信。
+桥接器在 Codex、Claude、DeepSeek Harness 与 Antigravity 的桌面会话之间转发消息、回复和决策。它**严格只做跨应用通信**：同应用互发、读线程、查列表、决策和建任务（Claude↔Claude、Codex↔Codex、DeepSeek↔DeepSeek、Antigravity↔Antigravity）一律拒绝（`SAME_APP_FORBIDDEN`）：
+- **Antigravity 同应用**：同工程/子 Agent 用原生 `send_message`；本机跨工程会话用 `ConversationService`（`conversations` skill）查询并用 `& $env:ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <id> -- "<msg>"` 发送；跨机器（如 `main`↔`msi`）用 `agy-lan-bridge`。
+- **Claude 同应用**：本机或跨机 Remote Control 会话均使用 Claude 原生 `ListAgents` / `SendMessage` / `start_session`。
+- **Codex Remote Control / SSH / WSL 会话**：其他应用（如 Claude / Antigravity）可通过 `bridge_list_threads(app="codex")`、`bridge_read_thread` 与 `bridge_send` 访问本机 Codex 已连接的 `remote-control:` / `ssh:` / `wsl:` 远端会话；远端会话完成后会自动提取本轮最终回复回传（不支持向远端会话发起 `bridge_request_decision`）。
 
 ## 读消息头
 

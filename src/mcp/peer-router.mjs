@@ -22,10 +22,15 @@ const notStartedBad = (status, code, message) => Object.assign(bad(status, messa
 // The bridge connects different harnesses. Same-app chats use the harness's own
 // session messaging (Claude SendMessage/start_session, Codex's own channel).
 // Replies and decision answers to existing items are still allowed to finish.
+const sameAppHint = app => app === 'antigravity'
+  ? 'use native send_message for same-project/subagents, ConversationService + "$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <id> -- <msg>" for cross-project local chats, or agy-lan-bridge for remote LAN peers'
+  : `use ${app}'s own session messaging instead`;
 export function crossApp(from, to) {
   if (from?.app && to?.app && from.app === to.app)
-    throw Object.assign(bad(400, `Same-app bridge traffic is rejected (${from.app} to ${to.app}); use ${from.app}'s own session messaging instead`), { code: 'SAME_APP_FORBIDDEN', dispatchNotStarted: true, dispatchStage: 'notStarted' });
+    throw Object.assign(bad(400, `Same-app bridge traffic is rejected (${from.app} to ${to.app}); ${sameAppHint(from.app)}`), { code: 'SAME_APP_FORBIDDEN', dispatchNotStarted: true, dispatchStage: 'notStarted' });
 }
+export const isDeliverableRemoteHost = (app, hostId) =>
+  app === 'codex' && typeof hostId === 'string' && /^(?:remote-control|ssh|wsl):/.test(hostId);
 const text = (value, field) => { if (typeof value !== 'string' || !value.trim()) throw bad(400, `${field} is required`); return value; };
 const address = value => {
   if (!value || !['codex', 'claude', 'deepseek', 'antigravity'].includes(value.app)) throw bad(400, 'Address requires app=codex|claude|deepseek|antigravity');
@@ -97,20 +102,20 @@ export class PeerRouter {
     const result = await response.json(); if (!response.ok) throw Object.assign(bad(response.status,typeof result.error==='string'?result.error:JSON.stringify(result)),{code:result.code,dispatchNotStarted:result.dispatchNotStarted,dispatchStage:result.dispatchStage}); return result;
   }
   async validate(who) { address(who);try{await this.backendRequest(who.app, `/v1/threads/${encodeURIComponent(who.threadId)}/settings`);}catch{await this.backendRequest(who.app,`/v1/threads/${encodeURIComponent(who.threadId)}`);} }
-  async validateRecipient(who) {
+  async validateRecipient(who, { kind = 'message' } = {}) {
     address(who);
     let snapshot;
     try {
       snapshot = await this.backendRequest(who.app, `/v1/threads/${encodeURIComponent(who.threadId)}`);
     } catch (error) {
       const message = error.message ?? String(error);
-      if (/is not materialized yet; thread\/turns\/list is unavailable before first user message/i.test(message)) return;
+      if (/is not materialized yet; thread\/turns\/list is unavailable before first user message/i.test(message)) return { hostId: 'local', remoteControl: false };
       if (error.status === 404 || ['THREAD_NOT_FOUND', 'RECIPIENT_NOT_DELIVERABLE'].includes(error.code) ||
           /No Codex thread found for threadId:|Claude session not found|\bsession\b.*not found|Antigravity conversation .* not found|Antigravity conversation IDs are UUIDs/i.test(message)) {
         throw notStartedBad(error.status === 400 ? 400 : 404, 'RECIPIENT_NOT_DELIVERABLE',
           `Recipient thread "${who.threadId}" on ${who.app} does not exist or is not deliverable (${message}); nothing was queued. Verify threadId with bridge_list_threads or use an authorized creation path.`);
       }
-      if (error.status === 503) return;
+      if (error.status === 503) return { hostId: 'local', remoteControl: false };
       throw Object.assign(bad(error.status ?? 502, message), {
         code: error.code ?? 'NATIVE_UNAVAILABLE',
         dispatchNotStarted: true,
@@ -123,9 +128,17 @@ export class PeerRouter {
         `Codex thread "${who.threadId}" has kind="${thread.kind}" and cannot receive desktop bridge messages; nothing was queued. Use a local desktop Codex thread (kind="codex", hostId="local").`);
     }
     if (thread?.hostId && thread.hostId !== 'local') {
+      if (kind === 'message' && isDeliverableRemoteHost(who.app, thread.hostId)) {
+        return { hostId: thread.hostId, remoteControl: true };
+      }
+      if (kind === 'decision_request' && isDeliverableRemoteHost(who.app, thread.hostId)) {
+        throw notStartedBad(400, 'REMOTE_DECISION_UNSUPPORTED',
+          `Recipient thread "${who.threadId}" on ${who.app} runs on remote host "${thread.hostId}" and cannot invoke local bridge_answer_decision; nothing was queued. Use bridge_send(expectReply=true) instead.`);
+      }
       throw notStartedBad(400, 'REMOTE_THREAD_READ_ONLY',
-        `Recipient thread "${who.threadId}" on ${who.app} belongs to non-local host "${thread.hostId}" and is read-only through this machine's desktop bridge; nothing was queued. Target a local thread (hostId="local") or use cross-machine session tools for remote hosts.`);
+        `Recipient thread "${who.threadId}" on ${who.app} belongs to non-local host "${thread.hostId}" and is read-only through this machine's desktop bridge; nothing was queued. Target a local thread (hostId="local") or a connected Codex remote-control:/ssh:/wsl: session via bridge_send.`);
     }
+    return { hostId: thread?.hostId ?? 'local', remoteControl: false };
   }
   async currentTurn(who){
     try{const snapshot=await this.backendRequest(who.app,`/v1/threads/${encodeURIComponent(who.threadId)}`),latest=snapshot.turns?.[0];return snapshot.thread?.status?.type==='active'&&latest?.status==='inProgress'?latest.id:null;}catch{return null;}
@@ -158,8 +171,8 @@ export class PeerRouter {
     if (key && this.state.keys[key]) {
       const existing = this.state.keys[key]; if (existing.fingerprint !== fingerprint) throw bad(409, 'messageId reused with different content'); return this.state.messages[existing.id];
     }
-    await this.validateRecipient(to);
-    const message = this.prepareMessage(input, kind);
+    const recipientMeta = await this.validateRecipient(to, { kind });
+    const message = this.prepareMessage(input, kind, recipientMeta);
     this.commitQueue();
     return message;
   }
@@ -169,7 +182,7 @@ export class PeerRouter {
     void this.tick();
   }
 
-  prepareMessage(input, kind) {
+  prepareMessage(input, kind, recipientMeta = null) {
     const from = address(input.from), to = address(input.to);
     if (equal(from, to)) throw bad(400, 'Use a different recipient');
     text(input.text, 'text'); if (input.text.length > 65536) throw bad(400, 'Message exceeds 64 KiB');
@@ -181,7 +194,7 @@ export class PeerRouter {
     }
     const id = crypto.randomUUID();
     const sourceTurnId = input.sourceTurnId ?? null;
-    const message = { id, callerId:input.messageId ?? null, explicitTtl:input.ttlMs!==undefined, kind, from, to, text: input.text, expectReply: kind === 'message' && input.expectReply !== false, replyTo: input.replyTo ?? null, decisionId: input.decisionId ?? null, status: 'queued', createdAt: new Date().toISOString(), expiresAt: Date.now() + (input.ttlMs ?? 3600000),taskVersion:input.taskVersion??null,sourceTurnId,receipt:input.receipt??null,consumption:{status:'unconfirmed',turnId:null},protocolVersion:2 };
+    const message = { id, callerId:input.messageId ?? null, explicitTtl:input.ttlMs!==undefined, kind, from, to, text: input.text, expectReply: kind === 'message' && input.expectReply !== false, replyTo: input.replyTo ?? null, decisionId: input.decisionId ?? null, status: 'queued', createdAt: new Date().toISOString(), expiresAt: Date.now() + (input.ttlMs ?? 3600000),taskVersion:input.taskVersion??null,sourceTurnId,receipt:input.receipt??null,consumption:{status:'unconfirmed',turnId:null},protocolVersion:2,...(recipientMeta?.remoteControl?{remoteHostId:recipientMeta.hostId,responseMode:'remote-turn'}:{}) };
     const grant = ownerDelegation(this.delegationPath, from, verifiedPeer(input.from));
     if (grant) message.delegationGrant = grant;
     this.enqueue(message);
@@ -263,7 +276,7 @@ export class PeerRouter {
       const reply = this.state.messages[original.replyMessageId];
       if (reply.text !== input.text&&!input.automatic) throw bad(409, 'This message already has a different final reply'); return reply;
     }
-    if (!input.automatic) await this.validateRecipient(original.from);
+    if (!input.automatic) await this.validateRecipient(original.from, { kind: 'reply' });
     if (!input.automatic) {
       original.responseMode = 'explicit';
       if (!original.consumption?.acknowledgedAt) {
@@ -285,7 +298,7 @@ export class PeerRouter {
     const key = input.messageId ? `decision:${from.app}:${from.threadId}:${input.messageId}` : null;
     const fingerprint = canonicalJson({ ...input, from, to });
     if (key && this.state.keys[key]) { const old = this.state.keys[key]; if (old.fingerprint !== fingerprint) throw bad(409, 'Decision messageId conflict'); return this.state.decisions[old.id]; }
-    await this.validateRecipient(to);
+    await this.validateRecipient(to, { kind: 'decision_request' });
     if (key && this.state.keys[key]) { const old = this.state.keys[key]; if (old.fingerprint !== fingerprint) throw bad(409, 'Decision messageId conflict'); return this.state.decisions[old.id]; }
     const id = crypto.randomUUID();
     const decision = { id, from, to, question: input.question, options: input.options, recommendation: input.recommendation ?? null, context: input.context ?? null, status: 'pending', createdAt: new Date().toISOString() };
@@ -303,7 +316,7 @@ export class PeerRouter {
     if (!equal(address(input.from), decision.to)) throw bad(403, 'Only the designated recipient can answer');
     if (!decision.options.includes(input.answer)) throw bad(400, 'Answer must be one of the offered options');
     if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
-    await this.validateRecipient(decision.from);
+    await this.validateRecipient(decision.from, { kind: 'decision_answer' });
     if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
     const message = this.prepareMessage({ from: input.from, to: decision.from, text: `已选择「${input.answer}」。${input.context ? ` ${input.context}` : ''}\n请继续原任务。`, decisionId: decision.id, messageId: `decision-answer:${decision.id}`, expectReply: false }, 'decision_answer');
     decision.answer = input.answer; decision.answerMessageId = message.id; decision.status = 'answered'; decision.answeredAt = new Date().toISOString(); this.commitQueue(); return decision;
@@ -320,8 +333,11 @@ export class PeerRouter {
   prompt(message) {
     const current = ownerDelegation(this.delegationPath, message.from, !!message.delegationGrant);
     const grant = current && canonicalJson(current) === canonicalJson(message.delegationGrant) ? current : null;
-    const lines = [bridgeHeader(message), delegationNotice(message.from, grant), message.decisionId ? `决策 ID：${message.decisionId}` : '', message.text].filter(Boolean);
-    return lines.join('\n') + this.guideLine(message.to.app);
+    const remoteNote = message.remoteHostId
+      ? '（此消息经 Codex Remote Control 远端会话桥接投递：远端环境无法访问发送方本机 desktop-bridge MCP，请勿调用 bridge_ack 或 bridge_reply；直接正常执行并在本轮最终回复中输出结果即可，发送方桥接器会在本轮完成后自动回传最终回复。）'
+      : '';
+    const lines = [bridgeHeader(message), delegationNotice(message.from, grant), remoteNote, message.decisionId ? `决策 ID：${message.decisionId}` : '', message.text].filter(Boolean);
+    return lines.join('\n') + (message.remoteHostId ? '' : this.guideLine(message.to.app));
   }
   async processJob(job) {
     const message = this.state.messages[job.id];
@@ -399,7 +415,7 @@ export class PeerRouter {
         }
         // Ordinary inputs, replies and decision questions use native delivery.
         // Only an explicitly linked callback answer resumes a tracked task.
-        task??=await this.backendRequest(message.to.app, `/v1/threads/${message.to.threadId}/messages`, 'POST', { prompt: job.prompt,callbackMode:'peer',taskVersion:message.taskVersion??undefined,peerNotification:true }, `peer-router:${message.id}`);
+        task??=await this.backendRequest(message.to.app, `/v1/threads/${message.to.threadId}/messages`, 'POST', { prompt: job.prompt,callbackMode:'peer',taskVersion:message.taskVersion??undefined,peerNotification:true,...(message.remoteHostId?{hostId:message.remoteHostId,trackTurnCompletion:true}:{}) }, `peer-router:${message.id}`);
       } catch (error) {
         if (['CACHED_TASK_OUTCOME_UNKNOWN', 'CACHED_TASK_FAILURE', 'RECOVERED_KEY_RESERVED', 'RECOVERY_KEY_REQUIRED'].includes(error.code)) {
           job.status = message.status = error.code === 'CACHED_TASK_FAILURE' ? 'failed' : 'unknown';
@@ -432,6 +448,20 @@ export class PeerRouter {
         job.status='completed';this.save();return;
       }
       message.completedAt = new Date().toISOString(); message.result = task.result;
+      if (message.remoteHostId) {
+        if (!message.consumption?.acknowledgedAt) {
+          message.consumption = { status: 'acknowledged', acknowledgedAt: message.completedAt, turnId: task.turnId ?? null, evidence: 'remote-control-turn-completed' };
+        }
+        if (message.expectReply && !message.replyMessageId && !message.autoReplySuppressedBy) {
+          const replyText = task.result?.trim() || `（远端会话 ${message.remoteHostId} 已完成本轮 ${task.turnId ?? ''}，未生成最终文本输出）`;
+          await this.reply({ from: message.to, messageId: message.id, text: replyText, automatic: true });
+        } else if (['delivered', 'consumed'].includes(message.status)) {
+          message.status = 'completed';
+        }
+        job.status = 'completed';
+        this.save();
+        return;
+      }
       if (message.expectReply && !message.replyMessageId && !message.autoReplySuppressedBy && message.responseMode!=='explicit' && task.result?.trim()) {
         if(!message.pendingTurnChecks?.length&&message.consumption?.turnId&&message.consumption.turnId===task.turnId)await this.reply({ from: message.to, messageId: message.id, text: task.result,automatic:true });
         else {message.status='awaiting_ack';job.status='awaiting_ack';message.awaiting='Native completion is not matched to an acknowledged input turn; use bridge_reply for an explicit response.';this.save();return;}

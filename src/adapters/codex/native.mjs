@@ -125,6 +125,9 @@ export function unwrapTool(result) {
   return data;
 }
 
+export const isDeliverableCodexRemoteHost = hostId =>
+  typeof hostId === 'string' && /^(?:remote-control|ssh|wsl):/.test(hostId);
+
 export class DesktopTools {
   constructor(pipe, callerThread, {executionRuntime,guardRuntime=withCapability,windowGuard=ensureWindow} = {}) {
     if (!callerThread) throw new Error('Set --caller-thread or CODEX_THREAD_ID to the dispatcher chat ID');
@@ -134,6 +137,19 @@ export class DesktopTools {
     this.executionRuntime = executionRuntime ?? {ensureExecution,executionRpc};
     this.guardRuntime=guardRuntime;
     this.windowGuard=windowGuard;
+    this.threadHosts = new Map();
+  }
+  cacheThreadList(value) {
+    for (const list of [value?.pinnedThreads, value?.threads]) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (item?.id && typeof item.hostId === 'string' && item.hostId) this.threadHosts.set(item.id, item.hostId);
+      }
+    }
+  }
+  resolveThreadHostId(threadId, hostId = 'local') {
+    if ((!hostId || hostId === 'local') && threadId && this.threadHosts.has(threadId)) return this.threadHosts.get(threadId);
+    return hostId || 'local';
   }
   async listTools() { return this.guardRuntime('codex','read',async()=>{const value=await this.rpc.request('tools/list', { threadStartKind: 'all' });if(!Array.isArray(value.tools))throw compatError('CONTRACT_MISMATCH','Native tools/list contract changed');return value.tools;}); }
   async listModels(){
@@ -199,9 +215,10 @@ export class DesktopTools {
       const init = await this.settingsRpc.request('initialize', { clientType: 'external-gui-bridge' }, 5000);
       this.settingsRpc.clientId = init.clientId;
     }
+    const effectiveHostId = this.resolveThreadHostId(threadId, hostId);
     const result=await this.settingsRpc.request('thread-follower-read-model-settings', { conversationId: threadId }, 5000,
-      hostId === 'local' ? { version: 1 } : { version: 2, hostId });
-    try{const snapshot=await this.call('read_thread',{threadId,hostId,turnLimit:1,maxOutputCharsPerItem:128});return {...result,settings:{...result.settings,cwd:snapshot.thread?.cwd??null}};}catch{return result;}
+      effectiveHostId === 'local' ? { version: 1 } : { version: 2, hostId: effectiveHostId });
+    try{const snapshot=await this.call('read_thread',{threadId,hostId:effectiveHostId,turnLimit:1,maxOutputCharsPerItem:128});return {...result,settings:{...result.settings,cwd:snapshot.thread?.cwd??null}};}catch{return result;}
   }
   async call(tool, args, timeoutMs = 45000) {
     if(tool==='create_thread'&&args.executionPolicy){
@@ -238,35 +255,46 @@ export class DesktopTools {
         this.nativeSchema=selection.binding?.activationEpoch;
       }
     }
-    let result;
-    try {
-      result = await this.rpc.request('tools/call', {
-        callerSource: 'codex', namespace: 'codex_app', hostId: 'local',
-        threadId: this.callerThread, turnId: 'external-gui-bridge', callId: crypto.randomUUID(),
-        tool, arguments: args,
-      }, timeoutMs);
-    } catch (error) {
-      if (tool === 'send_message_to_thread' && /no rollout found for thread id/i.test(error.message ?? '')) {
-        throw Object.assign(error, {status: 400, code: 'REMOTE_THREAD_READ_ONLY', dispatchNotStarted: true, dispatchStage: 'notStarted'});
-      }
-      if (tool === 'read_thread' && /No Codex thread found for threadId:/i.test(error.message ?? '')) {
-        throw Object.assign(error, {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
-      }
-      throw error;
+    if (['read_thread', 'send_message_to_thread', 'set_thread_archived'].includes(tool) && args?.threadId) {
+      const resolvedHost = this.resolveThreadHostId(args.threadId, args.hostId);
+      if (resolvedHost !== args.hostId) args = { ...args, hostId: resolvedHost };
     }
+    const invokeTool = async (toolName, toolArgs) => unwrapTool(await this.rpc.request('tools/call', {
+      callerSource: 'codex', namespace: 'codex_app', hostId: 'local',
+      threadId: this.callerThread, turnId: 'external-gui-bridge', callId: crypto.randomUUID(),
+      tool: toolName, arguments: toolArgs,
+    }, timeoutMs));
     let value;
     try {
-      value = unwrapTool(result);
+      value = await invokeTool(tool, args);
     } catch (error) {
-      if (tool === 'send_message_to_thread' && /no rollout found for thread id/i.test(error.message ?? '')) {
-        throw Object.assign(error, {status: 400, code: 'REMOTE_THREAD_READ_ONLY', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+      if (tool === 'read_thread' && (!args?.hostId || args.hostId === 'local') && args?.threadId && /No Codex thread found for threadId:/i.test(error.message ?? '')) {
+        try {
+          const listed = await invokeTool('list_threads', { limit: 50 });
+          this.cacheThreadList(listed);
+        } catch {}
+        const discoveredHost = this.threadHosts.get(args.threadId);
+        if (discoveredHost && discoveredHost !== 'local') {
+          args = { ...args, hostId: discoveredHost };
+          try { value = await invokeTool(tool, args); }
+          catch (retryError) { error = retryError; }
+        }
       }
-      if (tool === 'read_thread' && /No Codex thread found for threadId:/i.test(error.message ?? '')) {
-        throw Object.assign(error, {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+      if (!value) {
+        if (tool === 'send_message_to_thread' && /no rollout found for thread id/i.test(error.message ?? '')) {
+          throw Object.assign(error, {status: 400, code: 'REMOTE_THREAD_READ_ONLY', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+        }
+        if (tool === 'read_thread' && /No Codex thread found for threadId:/i.test(error.message ?? '')) {
+          throw Object.assign(error, {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
+        }
+        throw error;
       }
-      throw error;
     }
-    if(tool==='read_thread'&&(!value.thread||!Array.isArray(value.turns)))throw compatError('CONTRACT_MISMATCH','Native read_thread response changed');
+    if (tool === 'list_threads') this.cacheThreadList(value);
+    if (tool === 'read_thread') {
+      if (!value.thread || !Array.isArray(value.turns)) throw compatError('CONTRACT_MISMATCH', 'Native read_thread response changed');
+      if (value.thread.id && typeof value.thread.hostId === 'string' && value.thread.hostId) this.threadHosts.set(value.thread.id, value.thread.hostId);
+    }
     return value;
     },{recoverRead:tool==='read_thread'});
   }

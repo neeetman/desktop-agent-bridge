@@ -220,6 +220,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
     // Historical peerNotification is now the delivery-only transport for all
     // peer inputs. It must never mutate the conversation's execution settings.
     const notification=input.peerNotification===true&&input.callbackMode==='peer'&&!!input.threadId;
+    const trackNotificationTurn=notification&&input.trackTurnCompletion===true;
     // The intact router owns this namespace and retains its complete set of
     // historical message IDs. Recovery reserved those IDs before restarting.
     const routerInput = notification && /^peer-router:[0-9a-f-]{36}$/.test(idempotencyKey ?? '');
@@ -244,7 +245,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
     save();
     const operation = (async () => {
       try {
-        if (task.threadId && !notification) {
+        if (task.threadId && (!notification || trackNotificationTurn)) {
           const snapshot = await tools.call('read_thread', { threadId: task.threadId, hostId: task.hostId, turnLimit: 10 });
           task.baselineTurnIds = (snapshot.turns ?? []).map(turn => turn.id);
           task.previousStatus = snapshot.thread?.status;
@@ -264,7 +265,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
         }
         if (result.isError || result.error) throw new Error(JSON.stringify(result));
         task.nativeResult = result;
-        if(notification){
+        if(notification && !trackNotificationTurn){
           // A peer message is an input delivery, not a new tracked model turn. The
           // desktop can steer an active turn; never wait for or claim its answer.
           task.status='completed';task.dispatchedAt=task.completedAt=new Date().toISOString();
@@ -275,7 +276,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
         task.status = task.pendingDecisionId ? 'awaiting_decision' : 'running'; task.dispatchedAt = new Date().toISOString();
         signals.bindTask(task);
         watch(task.threadId, task.hostId);
-        if (tools.readSettings) {
+        if (tools.readSettings && !trackNotificationTurn) {
           try { task.effectiveSettings = (await tools.readSettings(task.threadId, task.hostId)).settings;if(task.effectiveSettings.executionSource)for(const key of ['sandboxMode','writableRoots','approvalPolicy'])task[key]=task.effectiveSettings[key]; }
           catch (error) { task.settingsReadError = error.message; }
         }

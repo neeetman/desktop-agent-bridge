@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { peerTools as tools } from '../../mcp/peer-catalog.mjs';
+import { peerToolsFor } from '../../mcp/peer-catalog.mjs';
 import { callPeerTool } from '../../mcp/peer-call.mjs';
+const tools = peerToolsFor('deepseek');
 
 export const name = 'desktop-session-bridge';
 export const inject = ['sessionController', 'workspaceRegistry', 'tools', 'agents'];
@@ -86,7 +87,7 @@ export async function apply(ctx, config) {
       if (!threadId) throw new Error('A desktop session Agent is required for bridge tools');
       const who = { app: 'deepseek', threadId };
       const self = async args => { if (args.fromThreadId && args.fromThreadId !== threadId) throw new Error('fromThreadId disagrees with the current runtime identity'); return { ...who, identityEvidence: 'ToolExecution.agent.session.id' }; };
-      const value = await callPeerTool(tool.name, args, { request, self, identity: async args => ({ ...await self(args), evidence: 'ToolExecution.agent.session.id', needsThreadId: false }) });
+      const value = await callPeerTool(tool.name, args, { request, self, identity: async args => ({ ...await self(args), evidence: 'ToolExecution.agent.session.id', needsThreadId: false }), callerApp: 'deepseek' });
       fs.appendFileSync(path.join(directory, 'tool-calls.jsonl'), JSON.stringify({ time: new Date().toISOString(), tool: tool.name, threadId }) + '\n');
       return { content: [{ type: 'text', text: JSON.stringify(value) }] };
     },

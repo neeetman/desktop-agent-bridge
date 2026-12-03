@@ -307,11 +307,11 @@ test('archiving is atomic and cannot hide active or uncertain work',async()=>{
   }finally{f.close();}
 });
 
-test('same-app messages and decision requests are rejected; cross-app traffic is unaffected',async()=>{
+test('same-app messages and decision requests are rejected across all harnesses; cross-app traffic is unaffected',async()=>{
  const f=fixture();try{
-  for(const app of ['claude','codex']){
+  for(const app of ['claude','codex','deepseek','antigravity']){
    const a={app,threadId:app==='claude'?'local_x':'x'},b={app,threadId:app==='claude'?'local_y':'y'};
-   await assert.rejects(f.router.send({from:a,to:b,text:'hi'}),{code:'SAME_APP_FORBIDDEN',status:400});
+   await assert.rejects(f.router.send({from:a,to:b,text:'hi'}),err=>err.code==='SAME_APP_FORBIDDEN'&&err.status===400&&(app!=='antigravity'||/ANTIGRAVITY_AGENTAPI_EXE/.test(err.message)));
    await assert.rejects(f.router.requestDecision({from:a,to:b,question:'q',options:['x','y']}),{code:'SAME_APP_FORBIDDEN'});
   }
   assert.equal(Object.keys(f.router.state.messages).length,0);assert.equal(Object.keys(f.router.state.decisions).length,0);
@@ -379,10 +379,14 @@ test('app-prefixed threadIds, nonexistent threads and remote/non-desktop Codex t
       {code: 'INVALID_THREAD_ID', status: 400, dispatchNotStarted: true},
     );
 
-    // 2. Remote / durable / non-desktop Codex threads rejected before enqueue.
+    // 2. Durable/non-desktop Codex threads and remote decision requests are rejected before enqueue.
     await assert.rejects(
-      router.send({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: remoteId}, text: 'remote msi'}),
-      error => error.code === 'REMOTE_THREAD_READ_ONLY' && error.status === 400 && error.dispatchNotStarted === true && /remote-control:/.test(error.message),
+      router.send({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: 'durable-1'}, text: 'durable cloud'}),
+      error => error.code === 'REMOTE_THREAD_READ_ONLY' && error.status === 400 && error.dispatchNotStarted === true && /durable/.test(error.message),
+    );
+    await assert.rejects(
+      router.requestDecision({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: remoteId}, question: 'Q', options: ['A', 'B']}),
+      error => error.code === 'REMOTE_DECISION_UNSUPPORTED' && error.status === 400 && error.dispatchNotStarted === true && /remote-control:/.test(error.message),
     );
     await assert.rejects(
       router.requestDecision({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: 'durable-1'}, question: 'Q', options: ['A', 'B']}),
@@ -406,7 +410,7 @@ test('app-prefixed threadIds, nonexistent threads and remote/non-desktop Codex t
     const httpRes = await fetch(`http://127.0.0.1:${running.server.address().port}/v1/send`, {
       method: 'POST',
       headers: {Authorization: `Bearer ${router.state.token}`, 'Content-Type': 'application/json'},
-      body: JSON.stringify({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: remoteId}, text: 'via http'}),
+      body: JSON.stringify({from: {app: 'claude', threadId: 'local_1'}, to: {app: 'codex', threadId: 'durable-1'}, text: 'via http'}),
     });
     assert.equal(httpRes.status, 400);
     const httpBody = await httpRes.json();
@@ -438,6 +442,67 @@ test('app-prefixed threadIds, nonexistent threads and remote/non-desktop Codex t
     }
   } finally {
     await running.close();
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('Codex remote-control/ssh/wsl threads accept bridge_send, track remote turn completion, and auto-forward final reply without local bridge_ack', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'peer-router-rc-'));
+  const remoteId = '01a21268-b0a5-74f0-aa57-e3ae9c50239a';
+  const remoteHost = 'remote-control:env_e_6a42b6930fa88324b6aca9e7e9072c33';
+  const posts = [];
+  let remoteTaskStatus = 'running';
+  const backendRequest = async (app, route, method, body) => {
+    if (route.endsWith('/settings')) return {settings: {}};
+    if (method === 'POST') {
+      posts.push({app, route, body});
+      return app === 'codex'
+        ? {id: 'rc-task-1', status: 'running'}
+        : {id: 'reply-task-1', status: 'completed', completionEvidence: 'native-input-accepted'};
+    }
+    if (route === '/v1/tasks/rc-task-1') {
+      return remoteTaskStatus === 'completed'
+        ? {id: 'rc-task-1', status: 'completed', turnId: 'rc-turn-9', result: 'Remote MSI Codex completed verification.'}
+        : {id: 'rc-task-1', status: 'running'};
+    }
+    if (route === '/v1/tasks/reply-task-1') {
+      return {id: 'reply-task-1', status: 'completed', completionEvidence: 'native-input-accepted'};
+    }
+    if (route === `/v1/threads/${remoteId}`) {
+      return {thread: {id: remoteId, kind: 'codex', hostId: remoteHost, status: {type: 'idle'}}, turns: []};
+    }
+    return {thread: {id: route.split('/').at(-1), kind: app, hostId: 'local', status: {type: 'idle'}}, turns: []};
+  };
+  const router = new PeerRouter({directory, backendRequest, pollMs: 1e9, skillState: () => ({state: 'missing'})});
+  const tick = router.tick.bind(router);
+  router.tick = async () => {};
+  try {
+    const sender = {app: 'antigravity', threadId: '737a3d3d-8950-4646-a94c-10c7fc8222f3'};
+    const msg = await router.send({from: sender, to: {app: 'codex', threadId: remoteId}, text: 'check UE capture', expectReply: true});
+    assert.equal(msg.remoteHostId, remoteHost);
+    assert.equal(msg.responseMode, 'remote-turn');
+
+    await tick();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].app, 'codex');
+    assert.equal(posts[0].body.hostId, remoteHost);
+    assert.equal(posts[0].body.trackTurnCompletion, true);
+    assert.match(posts[0].body.prompt, /"deliveryMode":"remote-control"/);
+    assert.match(posts[0].body.prompt, /请勿调用 bridge_ack 或 bridge_reply/);
+    assert.doesNotMatch(posts[0].body.prompt, /桌面通信指南：/);
+
+    remoteTaskStatus = 'completed';
+    await tick(); // Completes remote task and enqueues automatic reply back to sender
+    await tick(); // Delivers automatic reply to sender
+    assert.equal(msg.consumption.evidence, 'remote-control-turn-completed');
+    assert.equal(msg.consumption.turnId, 'rc-turn-9');
+    assert.equal(msg.status, 'replied');
+    const inbox = router.receive(sender);
+    assert.equal(inbox.messages.length, 1);
+    assert.equal(inbox.messages[0].text, 'Remote MSI Codex completed verification.');
+    assert.equal(inbox.messages[0].expectReply, false);
+  } finally {
+    router.close();
     fs.rmSync(directory, {recursive: true, force: true});
   }
 });

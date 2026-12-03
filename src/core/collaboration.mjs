@@ -45,4 +45,4 @@ export function matchRegisteredCwd(projects,cwd,projectId){
   if(!match)throw Object.assign(new Error(`Requested cwd ${cwd} is not an exactly matching registered desktop project. Register that existing folder in Codex first; creation was refused before dispatch. The main checkout will not be substituted.`),{status:400});
   return {type:'project',projectId:match.projectId,environment:{type:'local'}};
 }
-export function bridgeHeader(message){return `[bridge ${JSON.stringify({from:`${message.from.app}:${message.from.threadId}`,kind:message.kind,messageId:message.id,replyTo:message.replyTo??null,expectReply:message.expectReply,taskVersion:message.taskVersion??null,receipt:message.receipt??null})}]`;}
+export function bridgeHeader(message){return `[bridge ${JSON.stringify({from:`${message.from.app}:${message.from.threadId}`,kind:message.kind,messageId:message.id,replyTo:message.replyTo??null,expectReply:message.expectReply,taskVersion:message.taskVersion??null,receipt:message.receipt??null,...(message.remoteHostId?{deliveryMode:'remote-control',hostId:message.remoteHostId}:{})})}]`;}
