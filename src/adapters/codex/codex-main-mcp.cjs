@@ -46,6 +46,9 @@ function install(root,configBinding={}) {
   const allowedTools = new Set(['bridge_self', 'bridge_list_threads', 'bridge_read_thread', 'bridge_send', 'bridge_reply', 'bridge_receive', 'bridge_request_decision', 'bridge_answer_decision', 'bridge_decisions', 'bridge_message']);
   const server = net.createServer(socket => {
     let data = ''; socket.setTimeout(90000, () => socket.destroy());
+    // A client that gives up (status probes time out after 5s) leaves a broken
+    // pipe; without a listener the EPIPE from socket.end() crashes Codex main.
+    socket.on('error', () => socket.destroy());
     socket.on('data', async chunk => {
       data += chunk.toString('utf8'); if (data.length > 128 * 1024) { socket.destroy(); return; }
       const index = data.indexOf('\n'); if (index < 0) return;

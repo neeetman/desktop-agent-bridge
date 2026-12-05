@@ -4,7 +4,7 @@
   "platform": "win32",
   "arch": "x64",
   "app": "codex",
-  "id": "codex-26.1117.4957.0-24289dc0244817d6-rpc",
+  "id": "codex-26.1117.4957.0-cd08b89b35409491-rpc",
   "packageVersion": "26.1117.4957.0",
   "capabilities": [
     "read",
@@ -42,7 +42,7 @@
       "connectionModuleId": 89694,
       "connectionClass": "RE",
       "reloadOnAttach": false,
-      "helperRevision": "ed3c6f688c3cacd7"
+      "helperRevision": "25a5758e638219e8"
     }
   },
   "hashes": {
@@ -50,7 +50,7 @@
     "chromeSha256": "0db43d9385011630242c68e95c5fe7534e8a71a23e81f06a3be7a83185cc8022",
     "asarSha256": "8a437aad94098770c1bf5fd5385c204e162b62c6d7917f688741d74e05babe90"
   },
-  "adapterDigest": "91179dd14188d45b2ae5faf024635cdb7d8b12efb050b8e37aae2f9a6d209d97",
+  "adapterDigest": "a3e2e84a1764a1baf7fffdbd2d3b043cdc556c7cf47e98907c2cdb2a2382d3d8",
   "revoked": false,
   "evidence": {
     "baseline": "Installed bundle inspection and a live read-only main-process probe, 2026-11-22: helpers stay in the main process and reach the app server host manager over Codex RPC",
