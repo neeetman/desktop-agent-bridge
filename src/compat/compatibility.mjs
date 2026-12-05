@@ -142,7 +142,11 @@ export class Compatibility {
     // A new process takes the most capable validated match, so a re-certified
     // profile (for example one that added mcp) wins over an older import.
     const preferred=matches.filter(row=>!row.profile.revoked).map((row,index)=>({row,index})).sort((a,b)=>b.row.profile.capabilities.length-a.row.profile.capabilities.length||b.index-a.index)[0]?.row;
-    let chosen=matches.find(row=>row.profile.id===(requestedId??(old.generation===generation?old.profileId:undefined)))??(!requestedId?preferred:undefined);
+    // Keep a live selection only for the process it was bound to. A blocked
+    // evaluation records a new generation without a selection, so the binding
+    // (written only on selection) tells a restarted process from the same one.
+    const sticky=old.generation===generation&&old.binding?.generation===generation?old.profileId:undefined;
+    let chosen=matches.find(row=>row.profile.id===(requestedId??sticky))??(!requestedId?preferred:undefined);
     if(!chosen)throw compatError('BUILD_UNSUPPORTED',`No validated ${app} profile matches the running desktop bytes`,{runningBuild:{...processInfo,hashes},fileStamp:stamp,generation});
     const {profile,adapterRoot}=chosen;if(profile.revoked)throw compatError('PROFILE_REVOKED','Selected compatibility profile was revoked');
     if(adapterDigest(adapterRoot,profile.adapterFiles)!==profile.adapterDigest)throw compatError('ADAPTER_STALE','Adapter bytes no longer match the validated profile');
