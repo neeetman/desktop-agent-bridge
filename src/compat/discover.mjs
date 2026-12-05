@@ -293,8 +293,8 @@ export async function discover(
   const profiles = service.profiles().filter((row) => row.profile.app === app);
   if (
     profiles.some(
-      ({ profile: p }) =>
-        p.revoked && p.hashes.asarSha256 === build.hashes.asarSha256,
+      ({ profile: p, staleSeed }) =>
+        p.revoked && !staleSeed && p.hashes.asarSha256 === build.hashes.asarSha256,
     )
   )
     throw Error("Revoked build");

@@ -458,3 +458,17 @@ test("cleanupValidationChats archives only run-created chats, skips unvalidated 
   assert.equal(partialReport.cleanup.claude.status, "failed");
   assert.equal(partialReport.cleanup.claude.manualCleanupRequired, true);
 });
+
+test("discovery refuses explicitly revoked builds but re-derives one revoked only for a stale seed", async () => {
+  const hashes = { executableSha256: "e", asarSha256: "a" };
+  const stub = (row) => ({
+    doctor: async () => ({ apps: { claude: { code: "BUILD_UNSUPPORTED", runningBuild: { executable: "C:/x/Claude_9.8.7.0_x64__abc/app/Claude.exe", hashes } } } }),
+    profiles: () => [row],
+  });
+  const profile = { app: "claude", revoked: true, hashes };
+  await assert.rejects(discover("claude", { service: stub({ profile }) }), { message: "Revoked build" });
+  await assert.rejects(
+    discover("claude", { service: stub({ profile, staleSeed: true }) }),
+    (error) => error.message !== "Revoked build",
+  );
+});

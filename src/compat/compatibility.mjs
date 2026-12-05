@@ -86,8 +86,9 @@ export class Compatibility {
       const validSeed=exactSeed
         ?!exactSeed.profile.revoked&&(exactSeed.profile.adapterDigest===row.profile.adapterDigest||runtimeAdapterDigest(exactSeed.adapterRoot,exactSeed.profile.adapterFiles)===rowRuntime)
         :rows.some(c=>!generated(c.profile)&&!c.profile.revoked&&c.profile.app===row.profile.app&&runtimeAdapterDigest(c.adapterRoot,c.profile.adapterFiles)===rowRuntime);
-      if(!validSeed)
-        row.profile={...row.profile,revoked:true};
+      // Implicit revocation: the build itself is not known bad, only the
+      // adapter it was generated from is gone; discovery may re-derive it.
+      if(!validSeed&&!row.profile.revoked){row.profile={...row.profile,revoked:true};row.staleSeed=true;}
     }
     return rows;
   }
