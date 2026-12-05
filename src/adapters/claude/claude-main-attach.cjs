@@ -52,6 +52,9 @@ function install(config) {
   const server = net.createServer(socket => {
     let data = '';
     socket.setTimeout(65000, () => socket.destroy());
+    // A client that gives up leaves a broken pipe; without a listener the
+    // EPIPE from a late socket.end() crashes Claude's main process.
+    socket.on('error', () => socket.destroy());
     socket.on('data', async chunk => {
       data += chunk.toString('utf8'); if (data.length > 1024 * 1024) { socket.destroy(); return; }
       const index = data.indexOf('\n'); if (index < 0) return;

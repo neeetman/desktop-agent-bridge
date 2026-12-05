@@ -4,7 +4,7 @@
   "platform": "win32",
   "arch": "x64",
   "app": "claude",
-  "id": "claude-4.29.0-60adf9d9a0312f94",
+  "id": "claude-4.29.0-5244db00226d2a62",
   "packageVersion": "4.29.0",
   "capabilities": [
     "read",
@@ -29,7 +29,7 @@
     "executableSha256": "baa1dec1146dc4e11ed1c0456d6817e6eb44b87256fe0e367a9124dedac3f5e6",
     "asarSha256": "bef5dfbee42e64ec683ccfe8aaffd8518e99b7277a165202033d696c99e7d2b2"
   },
-  "adapterDigest": "9ed8ef74c1e3df3b0ee041601595d8a58332ce813c7e7cac4c7ee6ade19c9938",
+  "adapterDigest": "3453b8115985f40d0b0eedc28ba05998a9621b6dfc785287253520f58e500725",
   "revoked": false,
   "evidence": {
     "baseline": "v0.7 desktop contract; v0.8 coordinator offline tests",
