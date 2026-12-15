@@ -175,7 +175,13 @@ def _process_exited(kernel, handle):
 
 
 def _inspect_candidate(pid, parent_pid, exe_name, session_id, kernel,
-                       get_last_error=ctypes.get_last_error, read_command_line=command_line):
+                       get_last_error=ctypes.get_last_error, read_command_line=command_line,
+                       threads=None):
+    if threads == 0:
+        # Every thread has exited but a lingering handle keeps the process
+        # object alive. Its image section is gone, so image queries fail with
+        # ERROR_GEN_FAILURE (31) while the exit code can still read STILL_ACTIVE.
+        return None
     candidate_session = w.DWORD()
     if not kernel.ProcessIdToSessionId(pid, ctypes.byref(candidate_session)):
         err = get_last_error()
@@ -257,7 +263,8 @@ def process_rows(names=('chatgpt.exe', 'claude.exe'), pids=None):
         while found:
             if entry.szExeFile.lower() in names and (pids is None or entry.th32ProcessID in pids):
                 row = _inspect_candidate(entry.th32ProcessID, entry.th32ParentProcessID,
-                                         entry.szExeFile, session.value, kernel)
+                                         entry.szExeFile, session.value, kernel,
+                                         threads=entry.cntThreads)
                 if row is not None:
                     rows.append(row)
             found = kernel.Process32NextW(snapshot, ctypes.byref(entry))

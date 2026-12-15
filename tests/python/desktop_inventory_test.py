@@ -168,3 +168,11 @@ class DesktopInventoryTests(unittest.TestCase):
         # OpenProcess WinError 87 -> skipped as disappeared.
         k, err_fn, _ = make_kernel(open_err=87)
         self.assertIsNone(_inspect_candidate(13, 1, 'ChatGPT.exe', 1, k, err_fn, lambda h: None))
+        # A zero-thread process whose image query would fail with WinError 31 while
+        # its exit code still reads STILL_ACTIVE -> skipped without opening it.
+        k, err_fn, closed = make_kernel(query_err=31, exit_code=259)
+        self.assertIsNone(_inspect_candidate(14, 1, 'Claude.exe', 1, k, err_fn, lambda h: None, threads=0))
+        self.assertEqual(closed, [])
+        # Without the thread count, the same WinError 31 still surfaces.
+        with self.assertRaises(OSError):
+            _inspect_candidate(15, 1, 'Claude.exe', 1, k, err_fn, lambda h: None)
