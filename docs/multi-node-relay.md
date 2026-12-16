@@ -294,13 +294,15 @@ queued → relayed → accepted → delivered → consumed → replied
 {
   "version": 1,
   "rules": [
-    { "peers": ["n_laptop"], "app": "codex", "projects": ["D:/work/api"], "allow": ["list", "message", "decision"] },
+    { "peers": ["n_laptop"], "app": "codex", "projects": ["D:/work/api"], "allow": ["list", "read", "message"] },
     { "peers": ["*"], "app": "claude", "threads": ["<会话 ID>"], "allow": ["message"] }
   ]
 }
 ```
 
 - 不在清单中的会话，对远程节点既不可见也不可投递，返回 `RECIPIENT_NOT_EXPOSED`（不泄露该会话是否存在）。
+- `allow` 可取 `list`（出现在对方的 `bridge_list_threads` 结果里）、`read`（对方可用 `bridge_read_thread` 读取最近的轮次）、`message`（对方可投递消息）。
+- 跨机读取最多返回 20 轮（默认 5 轮）；每个字符串超过 8000 字符会被截断，总大小超过 96 KiB 时从最旧的轮次开始丢弃，结果里用 `truncated`、`truncatedStrings` 和 `hasMore` 标明。没暴露和不存在一律返回 `THREAD_NOT_EXPOSED`。
 - 受保护会话（`runtime/router/protected-threads.json`）永远不暴露，无论清单怎么写。
 - 修改暴露清单可以在本机控制台进行，也可以由控制端以人工授权命令远程修改。
 - 控制端的只读查询不受暴露清单限制，但同样看不到受保护会话的正文，只能看到其状态。

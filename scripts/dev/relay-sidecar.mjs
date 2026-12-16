@@ -8,6 +8,7 @@
 //   node scripts/dev/relay-sidecar.mjs send   --dir D --from-app A --from-thread T --node N --app A --thread T --text X [--message-id M]
 //   node scripts/dev/relay-sidecar.mjs reply  --dir D --app A --thread T --message-id M --text X
 //   node scripts/dev/relay-sidecar.mjs inbox  --dir D --app A --thread T
+//   node scripts/dev/relay-sidecar.mjs read   --dir D --node N --app A --thread T [--turns K]
 //   node scripts/dev/relay-sidecar.mjs message --dir D --id M
 //   node scripts/dev/relay-sidecar.mjs nodes  --dir D
 //   RELAY_MESH_TOKEN=... node scripts/dev/relay-sidecar.mjs controller --relay URL --link L1 --link L2
@@ -121,6 +122,7 @@ try {
     case 'inbox': print(await call()('/v1/receive', { who: { app: required('--app'), threadId: required('--thread') }, summaryOnly: false })); break;
     case 'message': print(await call()('/v1/message', { id: required('--id') })); break;
     case 'nodes': print(await call()('/v1/relay/nodes', {})); break;
+    case 'read': print(await call()('/v1/relay/thread', { node: required('--node'), app: required('--app'), threadId: required('--thread'), turnLimit: option('--turns') ? Number(option('--turns')) : undefined })); break;
     default: throw new Error('unknown command; see the header of this file');
   }
 } catch (error) { console.error(JSON.stringify({ error: error.message, code: error.code ?? null })); process.exitCode = 1; }

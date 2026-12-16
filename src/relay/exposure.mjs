@@ -1,6 +1,6 @@
 // Exposure rules (docs/multi-node-relay.md §10): what remote nodes may list and
 // message on this machine. Default deny; protected threads are never exposed.
-const ACTIONS = new Set(['list', 'message']);
+const ACTIONS = new Set(['list', 'read', 'message']);
 const APPS = new Set(['codex', 'claude', 'deepseek', 'antigravity']);
 
 export function validateExposure(config) {
@@ -10,7 +10,7 @@ export function validateExposure(config) {
     const where = `exposure rule ${index}`;
     if (!Array.isArray(rule.peers) || !rule.peers.length || !rule.peers.every(peer => typeof peer === 'string' && peer)) throw new Error(`${where}: peers must list node ids, names or "*"`);
     if (!APPS.has(rule.app)) throw new Error(`${where}: app must be codex|claude|deepseek|antigravity`);
-    if (!Array.isArray(rule.allow) || !rule.allow.length || !rule.allow.every(action => ACTIONS.has(action))) throw new Error(`${where}: allow must list "list" and/or "message"`);
+    if (!Array.isArray(rule.allow) || !rule.allow.length || !rule.allow.every(action => ACTIONS.has(action))) throw new Error(`${where}: allow must list any of "list", "read", "message"`);
     const threads = rule.threads ?? [], projects = rule.projects ?? [];
     if (!Array.isArray(threads) || !Array.isArray(projects) || !threads.length && !projects.length) throw new Error(`${where}: list threads or projects`);
     if (![...threads, ...projects].every(value => typeof value === 'string' && value)) throw new Error(`${where}: threads and projects must be strings`);

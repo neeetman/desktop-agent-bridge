@@ -35,7 +35,7 @@ function fakeDesktop(threads) {
       const thread = threads.find(t => t.app === app && t.id === decodeURIComponent(match[1]));
       if (!thread) throw Object.assign(new Error('Claude session not found'), { status: 404 });
       if (match[2]) return { settings: {} };
-      return { thread: { id: thread.id, kind: app, hostId: 'local', cwd: thread.cwd, title: thread.title, status: { type: 'idle' } }, turns: [] };
+      return { thread: { id: thread.id, kind: app, hostId: 'local', cwd: thread.cwd, title: thread.title, status: { type: 'idle' } }, turns: thread.turns ?? [] };
     }
     if (route.startsWith('/v1/threads?')) return { threads: threads.filter(t => t.app === app).map(t => ({ id: t.id, kind: app, hostId: 'local', cwd: t.cwd, title: t.title, status: 'idle' })) };
     const send = /^\/v1\/threads\/([^/]+)\/messages$/.exec(route);
@@ -77,10 +77,11 @@ test('two machines exchange a message, receipts and a reply through the relay; e
   try {
     const desk = await machine(root, 'desk', [{ app: 'claude', id: 'a-claude', cwd: 'C:/home' }]);
     const laptop = await machine(root, 'laptop', [
-      { app: 'codex', id: 'b-codex', cwd: 'D:/work/api/service', title: 'API review' },
+      { app: 'codex', id: 'b-codex', cwd: 'D:/work/api/service', title: 'API review',
+        turns: Array.from({ length: 8 }, (_, i) => ({ id: `turn-${i}`, items: [{ type: 'agentMessage', text: i === 0 ? 'x'.repeat(20000) : `第 ${i} 轮` }] })) },
       { app: 'codex', id: 'b-codex-other', cwd: 'D:/private', title: 'Private' },
       { app: 'claude', id: 'b-claude', cwd: 'D:/work/api', title: 'Claude on laptop' },
-    ], { version: 1, rules: [{ peers: ['desk'], app: 'codex', projects: ['D:\\work\\api'], allow: ['list', 'message'] }] });
+    ], { version: 1, rules: [{ peers: ['desk'], app: 'codex', projects: ['D:\\work\\api'], allow: ['list', 'read', 'message'] }, { peers: ['desk'], app: 'claude', threads: ['b-claude'], allow: ['list'] }] });
     for (const m of [desk, laptop]) {
       m.store.writeConfig({ relayUrl: relay.url, relayOrigin: ORIGIN, meshId: null });
       m.public = await m.store.createIdentity(m.name);
@@ -146,7 +147,7 @@ test('two machines exchange a message, receipts and a reply through the relay; e
     assert.equal(again.id, sent.id);
 
     // Not exposed (other project, other app): refused without revealing whether it exists.
-    for (const threadId of ['b-codex-other', 'b-claude-missing']) {
+    for (const threadId of ['b-codex-other', 'b-claude']) {
       const app = threadId.startsWith('b-codex') ? 'codex' : 'claude';
       const refused = await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: laptop.public.nodeId, app, threadId }, text: 'hi', messageId: `x-${threadId}` });
       const final = await waitFor(async () => { const m = await desk.call('/v1/message', { id: refused.id }); return m.job.status === 'failed' && m; }, `refusal of ${threadId}`);
@@ -156,8 +157,18 @@ test('two machines exchange a message, receipts and a reply through the relay; e
 
     // Remote listing shows only exposed chats.
     const listed = await desk.call('/v1/relay/threads', { node: 'laptop' });
-    assert.deepEqual(listed.results.map(r => r.app), ['codex']);
+    assert.deepEqual(listed.results.map(r => r.app), ['codex', 'claude']);
     assert.deepEqual(listed.results[0].threads.map(t => t.id), ['b-codex']);
+    assert.deepEqual(listed.results[1].threads.map(t => t.id), ['b-claude']);
+
+    // Reading another machine's chat: only exposed for 'read', bounded in size.
+    const read = await desk.call('/v1/relay/thread', { node: 'laptop', app: 'codex', threadId: 'b-codex', turnLimit: 3 });
+    assert.equal(read.thread.title, 'API review');
+    assert.deepEqual(read.turns.map(t => t.id), ['turn-0', 'turn-1', 'turn-2']);
+    assert.equal(read.truncatedStrings, 1); assert.ok(read.truncated && read.hasMore);
+    assert.ok(read.turns[0].items[0].text.length < 9000);
+    for (const [app, threadId] of [['codex', 'b-codex-other'], ['claude', 'b-claude'], ['claude', 'nonexistent']])
+      await assert.rejects(desk.call('/v1/relay/thread', { node: 'laptop', app, threadId }), e => e.code === 'THREAD_NOT_EXPOSED', `${threadId} must not be readable`);
 
     // Offline recipient: the envelope waits at the relay and is delivered after reconnecting.
     await laptop.relayLink.stop(); links.splice(links.indexOf(laptop.relayLink), 1);

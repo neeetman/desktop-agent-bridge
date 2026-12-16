@@ -30,6 +30,7 @@ export async function callPeerTool(name, args, { request, self, identity, caller
     }
     case 'bridge_read_thread': {
       if (knownCaller && args.toApp === knownCaller) throw sameAppError(knownCaller, 'bridge_read_thread');
+      if (args.toNode) return request('/v1/relay/thread', { node: args.toNode, app: args.toApp, threadId: args.toThreadId, turnLimit: args.turnLimit });
       return request('/v1/native', { app: args.toApp, route: `/v1/threads/${encodeURIComponent(args.toThreadId)}` });
     }
     case 'bridge_settings':return request('/v1/native',{app:args.toApp,route:`/v1/threads/${encodeURIComponent(args.toThreadId)}/settings`});

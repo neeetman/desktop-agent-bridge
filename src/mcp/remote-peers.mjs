@@ -16,6 +16,27 @@ const RECEIPT_STAGES = new Set(['delivered', 'completed', 'acknowledged', 'unkno
 const TERMINAL = new Set(['completed', 'failed', 'unknown', 'expired', 'interrupted']);
 const RANK = { queued: 0, relayed: 1, accepted: 2, delivered: 3 };
 const SKEW_MS = 5 * 60 * 1000, RECEIPT_TTL_MS = 7 * 24 * 3600 * 1000, QUERY_TTL_MS = 2 * 60 * 1000;
+// A read result must fit one envelope (256 KiB after encryption and base64).
+export const READ_LIMITS = Object.freeze({ maxTurns: 20, defaultTurns: 5, maxStringChars: 8000, maxBytes: 96 * 1024 });
+
+// Shortens every long string and then drops the oldest turns until the result fits.
+export function boundedTurns(turns, { turnLimit = READ_LIMITS.defaultTurns, limits = READ_LIMITS } = {}) {
+  let truncatedStrings = 0;
+  const shorten = value => {
+    if (typeof value === 'string') {
+      if (value.length <= limits.maxStringChars) return value;
+      truncatedStrings++; return `${value.slice(0, limits.maxStringChars)}…[truncated ${value.length - limits.maxStringChars} chars]`;
+    }
+    if (Array.isArray(value)) return value.map(shorten);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, shorten(item)]));
+    return value;
+  };
+  const wanted = Math.min(Math.max(1, Number.isSafeInteger(turnLimit) ? turnLimit : limits.defaultTurns), limits.maxTurns);
+  let kept = (Array.isArray(turns) ? turns : []).slice(0, wanted).map(shorten);
+  const available = Array.isArray(turns) ? turns.length : 0;
+  while (kept.length && Buffer.byteLength(JSON.stringify(kept)) > limits.maxBytes) kept = kept.slice(0, -1);
+  return { turns: kept, returnedTurns: kept.length, availableTurns: available, truncatedStrings, truncated: truncatedStrings > 0 || kept.length < Math.min(wanted, available) };
+}
 const error = (status, code, message) => Object.assign(new Error(message), { status, code, dispatchNotStarted: true, dispatchStage: 'notStarted' });
 const sameThread = (a, b) => a.app === b.app && a.threadId === b.threadId;
 
@@ -198,8 +219,10 @@ export class RemotePeers {
 
   async answerQuery(fromNode, fromName, inner) {
     const body = inner.body ?? {}, results = [];
-    if (body.what !== 'threads') return;
     const peer = { nodeId: fromNode, name: fromName ?? this.nodeEntry(fromNode)?.name }, config = this.exposure(), protectedIds = this.protectedIds();
+    const answer = result => this.queueItem(fromNode, { kind: 'query.result', id: crypto.randomUUID(), from: { node: this.self }, ref: inner.id, body: result }, QUERY_TTL_MS);
+    if (body.what === 'thread') return answer(await this.readForPeer(peer, config, protectedIds, body));
+    if (body.what !== 'threads') return;
     const apps = APPS.includes(body.app) ? [body.app] : APPS;
     const query = new URLSearchParams({ limit: String(Math.min(Number(body.limit) || 50, 50)), ...(typeof body.q === 'string' ? { q: body.q } : {}) });
     for (const app of apps) {
@@ -212,23 +235,53 @@ export class RemotePeers {
         results.push({ app, threads });
       } catch (failure) { results.push({ app, error: failure.code ?? 'UNAVAILABLE' }); }
     }
-    this.queueItem(fromNode, { kind: 'query.result', id: crypto.randomUUID(), from: { node: this.self }, ref: inner.id, body: { results } }, QUERY_TTL_MS);
+    answer({ results });
   }
 
-  // MCP: bridge_list_threads({node}).
-  async queryThreads({ node, app, q, limit }) {
+  // Not exposed and nonexistent give the same answer (§10).
+  async readForPeer(peer, config, protectedIds, { app, threadId, turnLimit }) {
+    const hidden = { error: 'THREAD_NOT_EXPOSED' };
+    if (!APPS.includes(app) || typeof threadId !== 'string' || !threadId) return hidden;
+    if (!config.rules.some(rule => rule.app === app && rule.allow.includes('read'))) return hidden;
+    let snapshot;
+    try { snapshot = await this.router.backendRequest(app, `/v1/threads/${encodeURIComponent(threadId)}`); }
+    catch (failure) { return failure.status === 503 ? { error: 'APP_UNAVAILABLE' } : hidden; }
+    const thread = snapshot?.thread;
+    if (!thread || (thread.hostId && thread.hostId !== 'local') ||
+        !exposed(config, { peer, app, thread: { id: threadId, cwd: thread.cwd, projectId: thread.projectId }, action: 'read', protectedIds })) return hidden;
+    const bounded = boundedTurns(snapshot.turns, { turnLimit });
+    return {
+      thread: { id: threadId, app, title: thread.title ?? null, status: typeof thread.status === 'object' ? thread.status?.type ?? null : thread.status ?? null, archived: thread.archived === true },
+      ...bounded, hasMore: snapshot.hasMore === true || bounded.availableTurns > bounded.returnedTurns,
+    };
+  }
+
+  async ask(node, body) {
     const nodeId = this.resolveNode(node);
-    if (!nodeId) throw error(400, 'LOCAL_NODE', 'This is the local node; omit node to list local threads');
+    if (!nodeId) throw error(400, 'LOCAL_NODE', 'This is the local node; omit node for local threads');
     const id = crypto.randomUUID();
     const answer = new Promise(resolve => {
       this.waiters.set(id, resolve);
       setTimeout(() => { if (this.waiters.delete(id)) resolve(null); }, this.queryTimeoutMs).unref?.();
     });
-    this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body: { what: 'threads', app, q, limit } }, QUERY_TTL_MS);
+    this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body }, QUERY_TTL_MS);
     this.router.save();
-    const body = await answer;
+    return { nodeId, body: await answer };
+  }
+  // MCP: bridge_list_threads({node}).
+  async queryThreads({ node, app, q, limit }) {
+    const { nodeId, body } = await this.ask(node, { what: 'threads', app, q, limit });
     if (!body) return { node: nodeId, pending: true, code: 'NODE_NO_ANSWER', error: 'The node did not answer in time (offline, or nothing is exposed to this machine).' };
     return { node: nodeId, results: body.results };
+  }
+  // MCP: bridge_read_thread({toNode}).
+  async readThread({ node, app, threadId, turnLimit }) {
+    if (!APPS.includes(app) || typeof threadId !== 'string' || !threadId) throw error(400, 'BAD_ADDRESS', 'app and threadId are required');
+    const { nodeId, body } = await this.ask(node, { what: 'thread', app, threadId, turnLimit });
+    if (!body) throw error(504, 'NODE_NO_ANSWER', 'The node did not answer in time (offline or slow); nothing was read.');
+    if (body.error) throw error(body.error === 'THREAD_NOT_EXPOSED' ? 404 : 502, body.error, body.error === 'THREAD_NOT_EXPOSED'
+      ? `Thread ${threadId} on ${node} is not exposed to this machine for reading (or does not exist).` : `The node could not read the thread (${body.error}).`);
+    return { node: nodeId, ...body };
   }
 
   nodes() {

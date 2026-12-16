@@ -41,7 +41,7 @@ Codex、Claude 和 Antigravity 使用 `peer-client.mjs` 的 stdio MCP；DeepSeek
 
 ## 跨机器通信
 
-本机加入中继 mesh 后（见 [多机中继](multi-node-relay.md)），`bridge_nodes` 列出其他机器；`bridge_send` 加 `toNode`（机器名或节点 ID）发给另一台机器上的会话，`bridge_list_threads` 加 `node` 只列对方暴露给本机的会话。对方未在 `runtime/relay/exposure.json` 暴露的会话返回 `RECIPIENT_NOT_EXPOSED`。回执多出 `relayed`（中继已存）和 `accepted`（对方 router 已落盘）两个阶段；收到的远程消息照常用 `bridge_ack`、`bridge_reply`。跨机 decision 与建任务暂不支持。
+本机加入中继 mesh 后（见 [多机中继](multi-node-relay.md)），`bridge_nodes` 列出其他机器；`bridge_send` 加 `toNode`（机器名或节点 ID）发给另一台机器上的会话，`bridge_list_threads` 加 `node` 只列对方暴露给本机的会话，`bridge_read_thread` 加 `toNode` 读取对方允许读取（`read`）的会话的最近几轮（有大小上限）。对方未在 `runtime/relay/exposure.json` 暴露的会话返回 `RECIPIENT_NOT_EXPOSED`。回执多出 `relayed`（中继已存）和 `accepted`（对方 router 已落盘）两个阶段；收到的远程消息照常用 `bridge_ack`、`bridge_reply`。跨机 decision 与建任务暂不支持。
 
 ## 健康通知与超时诊断
 
