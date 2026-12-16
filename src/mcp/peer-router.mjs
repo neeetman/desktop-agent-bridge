@@ -47,11 +47,28 @@ const address = value => {
 };
 const equal = (a, b) => a.app === b.app && a.threadId === b.threadId;
 const atomic = (file, value) => writeJson(file, value);
+const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
+// An idempotency key whose message was deleted keeps only a fingerprint hash, so the
+// same messageId can never be accepted again as a new message (no replay after delete).
+export function idempotentMessage(state, key, fingerprint, conflict) {
+  const existing = state.keys[key];
+  if (!existing) return undefined;
+  const same = existing.fingerprint !== undefined ? existing.fingerprint === fingerprint : existing.fingerprintSha256 === sha256(fingerprint);
+  if (!same) throw bad(409, conflict);
+  if (existing.deletedAt) throw Object.assign(bad(410, 'This messageId was already sent; its record was deleted by the owner and it will not be sent again'), { code: 'MESSAGE_DELETED', dispatchNotStarted: true, dispatchStage: 'notStarted' });
+  return state.messages[existing.id];
+}
+// Only finished messages may be deleted. Unknown native outcomes, queued or in-flight
+// work, and messages a pending decision still points at always stay.
+const DELETABLE_JOB = new Set(['completed', 'failed', 'interrupted', 'expired']);
+const DELETABLE_MESSAGE = new Set(['completed', 'replied', 'consumed', 'failed', 'interrupted', 'expired']);
 
 export class PeerRouter {
-  constructor({ directory = sourcePath(ROOT, 'runtime/router'), backendRequest, pollMs = 1000, healthOptions = {}, delegationPath = delegationFile, skillState = skillLookup({home: process.env.DESKTOP_BRIDGE_SKILL_HOME || undefined}) } = {}) {
+  constructor({ directory = sourcePath(ROOT, 'runtime/router'), backendRequest, pollMs = 1000, healthOptions = {}, delegationPath = delegationFile, skillState = skillLookup({home: process.env.DESKTOP_BRIDGE_SKILL_HOME || undefined}), archiveDirectory } = {}) {
     this.delegationPath = delegationPath; this.skillState = skillState;
     this.directory = directory; fs.mkdirSync(directory, { recursive: true });
+    // <root>/runtime/router -> <root>/archive, next to the protocol-file archives.
+    this.archiveDirectory = archiveDirectory ?? path.resolve(directory, '..', '..', 'archive');
     this.stateFile = path.join(directory, 'state.json');
     this.state = fs.existsSync(this.stateFile) ? JSON.parse(fs.readFileSync(this.stateFile)) : { version: 1, token: crypto.randomBytes(32).toString('hex'), messages: {}, jobs: {}, decisions: {}, keys: {} };
     for (const [key, entry] of Object.entries(this.state.keys)) {
@@ -168,9 +185,7 @@ export class PeerRouter {
     if(input.taskVersion!==undefined&&(typeof input.taskVersion!=='string'||!input.taskVersion.trim()||input.taskVersion.length>1024))throw bad(400,'taskVersion must be a nonempty string up to 1024 characters');
     const key = input.messageId ? `${from.app}:${from.threadId}:${input.messageId}` : null;
     const fingerprint = canonicalJson({ ...input, from, to, kind });
-    if (key && this.state.keys[key]) {
-      const existing = this.state.keys[key]; if (existing.fingerprint !== fingerprint) throw bad(409, 'messageId reused with different content'); return this.state.messages[existing.id];
-    }
+    if (key && this.state.keys[key]) return idempotentMessage(this.state, key, fingerprint, 'messageId reused with different content');
     const recipientMeta = await this.validateRecipient(to, { kind });
     const message = this.prepareMessage(input, kind, recipientMeta);
     this.commitQueue();
@@ -189,9 +204,7 @@ export class PeerRouter {
     if(input.taskVersion!==undefined&&(typeof input.taskVersion!=='string'||!input.taskVersion.trim()||input.taskVersion.length>1024))throw bad(400,'taskVersion must be a nonempty string up to 1024 characters');
     const key = input.messageId ? `${from.app}:${from.threadId}:${input.messageId}` : null;
     const fingerprint = canonicalJson({ ...input, from, to, kind });
-    if (key && this.state.keys[key]) {
-      const existing = this.state.keys[key]; if (existing.fingerprint !== fingerprint) throw bad(409, 'messageId reused with different content'); return this.state.messages[existing.id];
-    }
+    if (key && this.state.keys[key]) return idempotentMessage(this.state, key, fingerprint, 'messageId reused with different content');
     const id = crypto.randomUUID();
     const sourceTurnId = input.sourceTurnId ?? null;
     const message = { id, callerId:input.messageId ?? null, explicitTtl:input.ttlMs!==undefined, kind, from, to, text: input.text, expectReply: kind === 'message' && input.expectReply !== false, replyTo: input.replyTo ?? null, decisionId: input.decisionId ?? null, status: 'queued', createdAt: new Date().toISOString(), expiresAt: Date.now() + (input.ttlMs ?? 3600000),taskVersion:input.taskVersion??null,sourceTurnId,receipt:input.receipt??null,consumption:{status:'unconfirmed',turnId:null},protocolVersion:2,...(recipientMeta?.remoteControl?{remoteHostId:recipientMeta.hostId,responseMode:'remote-turn'}:{}) };
@@ -505,6 +518,60 @@ export class PeerRouter {
     for(const row of rows)if(!row.archivedAt){row.archivedAt=new Date().toISOString();row.archiveReason=input.reason;}
     this.save();return {archivedMessageIds:rows.map(row=>row.id),consumptionUnchanged:true,receipt:this.receipt(who,null)};
   }
+  // Owner-only maintenance (CLI and console, never an MCP tool). Selects finished
+  // messages by exact ID or by age (optionally one chat), previews by default, and on
+  // apply archives the removed records to <root>/archive, verifies the archive, then
+  // deletes them. A message and its reply are removed together or not at all.
+  deleteMessages(input = {}) {
+    const ids = input.messageIds, days = input.olderThanDays, thread = input.thread ? address(input.thread) : null;
+    if ((ids === undefined) === (days === undefined)) throw bad(400, 'Provide either messageIds or olderThanDays');
+    if (ids !== undefined && (!Array.isArray(ids) || ids.length < 1 || ids.length > 1000 || ids.some(id => typeof id !== 'string' || !id))) throw bad(400, 'messageIds must list 1-1000 message IDs');
+    if (days !== undefined && (typeof days !== 'number' || !Number.isFinite(days) || days < 1)) throw bad(400, 'olderThanDays must be a number of at least 1');
+    if (input.reason !== undefined && (typeof input.reason !== 'string' || input.reason.length > 512)) throw bad(400, 'reason must be text up to 512 characters');
+    const messages = this.state.messages, jobs = this.state.jobs, cutoff = days === undefined ? null : Date.now() - days * 86400000;
+    let protectedThreads = [];
+    try { protectedThreads = JSON.parse(fs.readFileSync(path.join(this.directory, 'protected-threads.json'))).threadIds ?? []; } catch {}
+    const pendingDecision = new Set(Object.values(this.state.decisions).filter(row => !['answered', 'cancelled', 'expired'].includes(row.status)).flatMap(row => [row.messageId, row.answerMessageId]).filter(Boolean));
+    const blocker = message => {
+      const job = jobs[message.id];
+      if (!job || !DELETABLE_JOB.has(job.status)) return `job is ${job?.status ?? 'missing'}`;
+      if (!DELETABLE_MESSAGE.has(message.status) && !(message.status === 'delivered' && input.includeUnacknowledged === true)) return message.status === 'delivered' ? 'delivered but never acknowledged (use includeUnacknowledged)' : `message is ${message.status}`;
+      if (message.pendingTurnChecks?.length) return 'reply evidence is still being captured';
+      if (pendingDecision.has(message.id)) return 'a pending decision refers to it';
+      if (protectedThreads.includes(message.from.threadId) || protectedThreads.includes(message.to.threadId)) return 'protected chat';
+      return null;
+    };
+    const selected = ids !== undefined ? [...new Set(ids)] : Object.values(messages).filter(message =>
+      Date.parse(message.createdAt) < cutoff && (!thread || equal(message.from, thread) || equal(message.to, thread))).map(message => message.id);
+    const remove = new Set(), skipped = [], decided = new Set();
+    for (const id of selected) {
+      if (decided.has(id)) continue;
+      const message = messages[id];
+      if (!message) { skipped.push({ id, reason: 'not found' }); decided.add(id); continue; }
+      // A message and its final reply form one unit.
+      const unit = [message, message.replyMessageId && messages[message.replyMessageId], message.replyTo && messages[message.replyTo]?.replyMessageId === id && messages[message.replyTo]].filter(Boolean);
+      const reasons = unit.map(row => [row.id, blocker(row)]).filter(([, reason]) => reason);
+      for (const row of unit) decided.add(row.id);
+      if (reasons.length) for (const row of unit) skipped.push({ id: row.id, reason: row.id === reasons[0][0] ? reasons[0][1] : `linked ${reasons[0][0] === row.replyMessageId ? 'reply' : 'message'} ${reasons[0][0]} is kept: ${reasons[0][1]}` });
+      else for (const row of unit) remove.add(row.id);
+    }
+    const summary = id => { const m = messages[id]; return { id, kind: m.kind, status: m.status, jobStatus: jobs[id]?.status ?? null, from: m.from, to: m.to, createdAt: m.createdAt, textLength: m.text?.length ?? 0 }; };
+    const result = { apply: input.apply === true, deletable: [...remove].map(summary), skipped, deleted: 0, archive: null };
+    if (!result.apply || !remove.size) return result;
+    const keyEntries = Object.entries(this.state.keys).filter(([key, entry]) => !key.startsWith('decision:') && remove.has(entry.id) && !entry.deletedAt);
+    const deletedAt = new Date().toISOString();
+    const record = { schemaVersion: 1, deletedAt, reason: input.reason ?? null,
+      records: [...remove].map(id => ({ message: messages[id], job: jobs[id] ?? null, keys: Object.fromEntries(keyEntries.filter(([, entry]) => entry.id === id)) })) };
+    fs.mkdirSync(this.archiveDirectory, { recursive: true });
+    const archive = path.join(this.archiveDirectory, `desktop-bridge-messages-${deletedAt.replace(/[-:.]/g, '')}-${crypto.randomUUID().slice(0, 8)}.json`);
+    const body = JSON.stringify(record, null, 2) + '\n';
+    writeJson(archive, record);
+    if (fs.readFileSync(archive, 'utf8') !== body) throw bad(500, 'Deleted-message archive readback failed; nothing was deleted');
+    for (const [key, entry] of keyEntries) this.state.keys[key] = { id: entry.id, fingerprintSha256: sha256(entry.fingerprint ?? ''), deletedAt };
+    for (const id of remove) { delete messages[id]; delete jobs[id]; }
+    this.save();
+    return { ...result, deleted: remove.size, archive };
+  }
   async health(app){
     const apps=app&&app!=='all'?[app]:['codex','claude','deepseek','antigravity'];
     return this.healthMonitor.check(apps);
@@ -607,6 +674,8 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         case '/v1/answer-decision': return reply(202, await router.answerDecision(data));
         case '/v1/receive': return reply(200, router.receive(data.who, data.after,data.includeArchived,data.summaryOnly));
         case '/v1/archive-messages':return reply(200,router.archiveMessages(data));
+        // Owner maintenance for the CLI and console; deliberately absent from the MCP tool catalog.
+        case '/v1/admin/delete-messages':return reply(200,router.deleteMessages(data));
         case '/v1/decisions': return reply(200, { decisions: Object.values(router.state.decisions).filter(row => equal(row.to, address(data.who)) && (!data.status || row.status === data.status)) });
         case '/v1/outbox': return reply(200, router.outbox(data));
         case '/v1/queue': return reply(200,{messages:Object.values(router.state.messages).map(m=>router.delivery(m)).reverse()});

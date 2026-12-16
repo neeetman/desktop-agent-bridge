@@ -58,6 +58,22 @@ async function local(file, route, timeoutMs = 5000) {
   if (!res.ok) throw Error("HTTP " + res.status);
   return res.json();
 }
+async function localPost(file, route, body, timeoutMs = 30000) {
+  const c = await read(file);
+  const base = new URL(c.baseUrl);
+  if (base.protocol !== "http:" || base.hostname !== "127.0.0.1")
+    throw Error("Invalid local endpoint");
+  const res = await fetch(new URL(route, base), {
+    method: "POST",
+    headers: { Authorization: "Bearer " + c.token, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Error(data.error || "HTTP " + res.status);
+  return data;
+}
 function run(executable, args, input, timeout = 180000) {
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -353,6 +369,18 @@ if (!app.requestSingleInstanceLock()) {
           path.resolve(item.args[i]).toLowerCase() === arg.toLowerCase()));
     });
     bind("queue",queueWithReviews);
+    // Owner deletion of one finished message (and its linked reply): preview, confirm, then
+    // the router archives the records under archive/ before deleting them.
+    bind("delete-message", async (id) => {
+      if (typeof id !== "string" || !/^[\w:-]{1,128}$/.test(id)) throw Error("Invalid message ID");
+      const route = "/v1/admin/delete-messages", file = "runtime/router/connection.json";
+      const preview = await localPost(file, route, { messageIds: [id] });
+      if (!preview.deletable.length) return { deleted: 0, reason: preview.skipped[0]?.reason ?? "不可删除" };
+      const linked = preview.deletable.length > 1 ? "\n将一并删除关联的回复（共 " + preview.deletable.length + " 条）。" : "";
+      if (!await confirm("删除这条消息？", "消息 " + id + linked + "\n删除前会把原文归档到 archive/ 目录；删除后无法用同一 messageId 重新发送。")) return { deleted: 0, cancelled: true };
+      const result = await localPost(file, route, { messageIds: [id], apply: true, reason: "console delete" });
+      return { deleted: result.deleted, archive: result.archive };
+    });
     bind("maintenance", () => updating && {...updating});
     bind("desktops", async () => {
       const [result, deepseek, profiles, supervisor, health, codexMonitor, claudeMonitor] = await Promise.all([
