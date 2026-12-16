@@ -1,4 +1,5 @@
-"""Archive expired bridge-generated protocol files, verify the archive, then unlink.
+"""Archive expired bridge-generated protocol files, verify the archive, then unlink;
+remove write temps abandoned by a killed writer.
 
 Unknown outcomes, active tasks, pending decisions, protected chats, user files and
 fixed versioned guides are always retained. Default invocation is a dry run.
@@ -51,10 +52,25 @@ def archive(runtime,archive_root,items):
   file=pathlib.Path(item['path']).resolve();file.relative_to(runtime)
   if str(file) in eligible and hashlib.sha256(file.read_bytes()).hexdigest()==item['sha256']:file.unlink();removed+=1
  return {'archive':str(target),'archived':len(items),'removed':removed}
+# writeJson stages `<file>.<uuid>.tmp` and renames it over the target in milliseconds;
+# one older than an hour was left by a killed writer. It is a partial copy of bridge
+# state (possibly with credentials), so it is removed rather than archived.
+TEMP=re.compile(r'.+\.json\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp')
+def orphan_temps(runtime,minutes=60,now=None):
+ now=now or datetime.datetime.now(datetime.timezone.utc).timestamp()
+ return [file for file in runtime.rglob('*.tmp') if file.is_file() and TEMP.fullmatch(file.name) and now-file.stat().st_mtime>=minutes*60]
+def remove_temps(runtime,files):
+ removed=0
+ for file in files:
+  file.resolve().relative_to(runtime.resolve())
+  try:file.unlink();removed+=1
+  except FileNotFoundError:pass
+ return removed
 def main():
  parser=argparse.ArgumentParser();root=ROOT
  parser.add_argument('--runtime',type=pathlib.Path,default=root/'runtime');parser.add_argument('--archive',type=pathlib.Path,default=root/'archive');parser.add_argument('--apply',action='store_true');args=parser.parse_args()
- items=plan(args.runtime)
+ items=plan(args.runtime);temps=orphan_temps(args.runtime)
  result=archive(args.runtime,args.archive,items) if args.apply and items else {'candidates':len(items),'applied':args.apply,'paths':[item['relative'] for item in items]}
+ result['orphanTemps']={'removed':remove_temps(args.runtime,temps)} if args.apply else {'candidates':len(temps)}
  print(json.dumps(result,ensure_ascii=False))
 if __name__=='__main__':main()

@@ -46,6 +46,7 @@
     "supervisor-policy.mjs": "src/supervisor/supervisor-policy.mjs",
     "supervisor-status.mjs": "src/supervisor/supervisor-status.mjs",
     "bridge-cli.mjs": "src/cli/bridge-cli.mjs",
+    "messages.mjs": "src/cli/messages.mjs",
     "app-exit-watch.py": "scripts/runtime/app-exit-watch.py",
     "console_upstream.py": "scripts/runtime/console_upstream.py",
     "desktop_inventory.py": "scripts/runtime/desktop_inventory.py",

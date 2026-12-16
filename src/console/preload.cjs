@@ -13,4 +13,5 @@ contextBridge.exposeInMainWorld("bridge", {
   setup: (action, planId) => ipcRenderer.invoke("bridge:setup", action, planId),
   theme: (value) => ipcRenderer.invoke("bridge:theme", value),
   copy: (value) => ipcRenderer.invoke("bridge:copy", value),
+  deleteMessage: (id) => ipcRenderer.invoke("bridge:delete-message", id),
 });

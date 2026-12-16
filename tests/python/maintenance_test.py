@@ -1,5 +1,5 @@
 import unittest,tempfile,pathlib,json,os,time,zipfile
-from maintenance import plan,archive
+from maintenance import plan,archive,orphan_temps,remove_temps
 class RetentionTest(unittest.TestCase):
  def test_only_old_terminal_generated_files_are_archived(self):
   with tempfile.TemporaryDirectory(prefix='bridge-retention-') as directory:
@@ -16,4 +16,13 @@ class RetentionTest(unittest.TestCase):
    for name in [f'guide-{identifier}.md','guide-v2.md','user-report.md']:
     f=runtime/name;f.write_text('keep');os.utime(f,(time.time()-9*86400,)*2)
    self.assertEqual(plan(runtime),[])
+class OrphanTempTest(unittest.TestCase):
+ def test_only_old_write_temps_are_removed(self):
+  with tempfile.TemporaryDirectory(prefix='bridge-temps-') as directory:
+   runtime=pathlib.Path(directory);(runtime/'router').mkdir()
+   old=runtime/'router/state.json.12345678-1234-1234-1234-123456789012.tmp';old.write_text('{"token":"x"}');os.utime(old,(time.time()-2*3600,)*2)
+   fresh=runtime/'router/state.json.aaaaaaaa-1234-1234-1234-123456789012.tmp';fresh.write_text('{}')
+   other=runtime/'notes.tmp';other.write_text('user file');os.utime(other,(time.time()-2*3600,)*2)
+   found=orphan_temps(runtime);self.assertEqual(found,[old])
+   self.assertEqual(remove_temps(runtime,found),1);self.assertFalse(old.exists());self.assertTrue(fresh.exists());self.assertTrue(other.exists())
 if __name__=='__main__':unittest.main()

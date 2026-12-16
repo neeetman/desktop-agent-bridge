@@ -113,6 +113,8 @@ main > section { max-width: 1240px; margin: 0 auto; display: flex; flex-directio
 .primary:hover:not(:disabled) { filter: brightness(1.08); }
 .secondary { background: var(--surface); border: 1px solid var(--line-strong); }
 .secondary:hover:not(:disabled) { background: var(--surface-2); }
+.secondary.danger { color: var(--bad); }
+.secondary.danger:hover:not(:disabled) { background: var(--bad-soft); }
 .ghost { color: var(--sub); }
 .ghost:hover:not(:disabled) { background: var(--surface-3); color: var(--ink); }
 select { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 7px; padding: 5px 8px; }
