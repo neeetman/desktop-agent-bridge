@@ -63,6 +63,31 @@ test('exposure drafts from the form are trimmed, deduplicated and checked by val
   assert.throws(() => view.normalizeExposureDraft(null, validateExposure), /version:1/);
 });
 
+test('read is an exposure action: kept from the form, ordered and described', () => {
+  const config = view.normalizeExposureDraft({rules: [
+    {peers: ['laptop'], app: 'claude', allow: ['message', 'read', 'read'], threads: ['local_1']},
+    {peers: ['*'], app: 'codex', allow: ['read'], projects: ['D:/work/api']},
+  ]}, validateExposure);
+  assert.deepEqual(config.rules.map(rule => rule.allow), [['message', 'read'], ['read']]);
+  assert.deepEqual(config.rules.map(view.describeRule), ['laptop 可读取、投递 claude 的 1 个会话', '所有节点可读取 codex 的 1 个项目']);
+  assert.deepEqual(view.ACTION_ORDER, ['list', 'read', 'message']);
+  assert.throws(() => view.normalizeExposureDraft({rules: [{peers: ['*'], app: 'codex', allow: ['write'], threads: ['t1']}]}, validateExposure), /allow must list any of "list", "read", "message"/);
+  // A read-only rule round-trips through the summary shown to the renderer.
+  const summary = view.summarizeRelay({identity: {nodeId: SELF, name: 'desk'}, exposure: config, exposureRaw: JSON.stringify(config)});
+  assert.deepEqual(summary.exposure.rules[1], {peers: ['*'], app: 'codex', allow: ['read'], projects: ['D:/work/api']});
+  const change = view.exposureChangeSummary({version: 1, rules: [{peers: ['*'], app: 'codex', allow: ['list'], projects: ['D:/work/api']}]}, config);
+  assert.deepEqual([change.added, change.removed], [2, 1]);
+});
+
+test('the renderer offers exactly the exposure actions validateExposure accepts', () => {
+  const source = fs.readFileSync(path.join(consoleDir, 'renderer.js'), 'utf8');
+  const block = /const EXPOSURE_ACTIONS = \[([\s\S]*?)\n\];/.exec(source)[1];
+  const actions = [...block.matchAll(/\["(\w+)", "([^"]+)", "([^"]+)"\]/g)].map(([, key, label, note]) => ({key, label, note}));
+  assert.deepEqual(actions.map(action => action.key), view.ACTION_ORDER);
+  for (const {key} of actions) assert.doesNotThrow(() => validateExposure({version: 1, rules: [{peers: ['*'], app: 'codex', allow: [key], threads: ['t1']}]}), key);
+  assert.deepEqual(actions.find(action => action.key === 'read'), {key: 'read', label: '读取', note: '对方可读取该会话最近最多 20 轮'});
+});
+
 test('the save confirmation lists added and removed rules in plain words', () => {
   const before = {version: 1, rules: [{peers: ['*'], app: 'claude', allow: ['message'], threads: ['t1']}]};
   const after = {version: 1, rules: [{peers: ['laptop'], app: 'codex', allow: ['list', 'message'], projects: ['D:/work/api']}]};
@@ -147,6 +172,7 @@ function tempRoot() {
 // Values from the vm context come from another realm.
 const plain = value => JSON.parse(JSON.stringify(value));
 const draft = {version: 1, rules: [{peers: ['laptop'], app: 'codex', allow: ['message'], threads: ['t1']}]};
+const readDraft = {version: 1, rules: [{peers: ['laptop'], app: 'claude', allow: ['read'], threads: ['local_1']}]};
 
 test('saving the exposure list validates, confirms and writes atomically', async (t) => {
   const root = tempRoot();
@@ -164,6 +190,13 @@ test('saving the exposure list validates, confirms and writes atomically', async
   assert.equal(saved.relay.exposure.rules.length, 1);
   assert.match(fs.readFileSync(path.join(root, 'runtime/relay/audit.jsonl'), 'utf8'), /"event":"exposure.update","source":"console","rules":1/);
   assert.equal(f.status(), null);
+  // A read-only rule saves and states the new wording in the confirmation.
+  const revision = view.exposureRevision(fs.readFileSync(path.join(root, 'runtime/relay/exposure.json'), 'utf8'));
+  const readSaved = await f.relayExposure('save', readDraft, revision);
+  assert.equal(readSaved.ok, true);
+  assert.match(f.dialogs[1].detail, /\+ laptop 可读取 claude 的 1 个会话/);
+  assert.match(f.dialogs[1].detail, /列出、读取和投递/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'runtime/relay/exposure.json'), 'utf8')), readDraft);
 });
 
 test('a stale base revision, a cancelled dialog or a running operation writes nothing', async (t) => {

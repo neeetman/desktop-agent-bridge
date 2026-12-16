@@ -9,6 +9,9 @@ const APPS = ["codex", "claude", "deepseek", "antigravity"];
 // relay-link writes its heartbeat every 10 s.
 const HEARTBEAT_STALE_MS = 45 * 1000;
 const RELAY_PENDING = ["relayed", "accepted"];
+// Exposure actions (src/relay/exposure.mjs), in the order they are shown.
+const ACTION_ORDER = ["list", "read", "message"];
+const ACTION_LABELS = { list: "列出", read: "读取", message: "投递" };
 const ERROR_CODE = /\(([A-Z][A-Z0-9_]{2,})\)\s*$/;
 
 const text = (value, max = 200) => (typeof value === "string" ? value.slice(0, max) : null);
@@ -99,7 +102,7 @@ function normalizeExposureDraft(draft, validateExposure) {
 function describeRule(rule) {
   const peers = rule.peers.includes("*") ? "所有节点" : rule.peers.join("、");
   const scope = [rule.threads?.length ? rule.threads.length + " 个会话" : "", rule.projects?.length ? rule.projects.length + " 个项目" : ""].filter(Boolean).join("和");
-  const allow = rule.allow.map((action) => ({ list: "列出", message: "投递" })[action] ?? action).join("、");
+  const allow = ACTION_ORDER.filter((action) => rule.allow.includes(action)).map((action) => ACTION_LABELS[action]).join("、");
   // A space between Latin and CJK text, none between CJK characters.
   return peers + (/[\x21-\x7e]$/.test(peers) ? " " : "") + "可" + allow + " " + rule.app + " 的 " + scope;
 }
@@ -181,7 +184,7 @@ function messageDetail(record, relayNodes) {
 const PENDING_STAGES = ["queued", "waiting_for_adapter", "waiting_for_contract", "waiting_for_connection", "dispatching", "awaiting_ack", ...RELAY_PENDING];
 
 module.exports = {
-  APPS, HEARTBEAT_STALE_MS, PENDING_STAGES,
+  APPS, HEARTBEAT_STALE_MS, PENDING_STAGES, ACTION_ORDER,
   relayOriginHost, exposureRevision, relayPhase, summarizeRelay, normalizeExposureDraft,
   exposureChangeSummary, describeRule, annotateQueue, messageDetail,
 };

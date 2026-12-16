@@ -79,6 +79,7 @@ const CODES = {
   BAD_MESSAGE: "对方节点认为消息内容无效",
   REMOTE_KIND_UNSUPPORTED: "这种消息类型暂时不能跨机发送",
   REMOTE_TASK_UNSUPPORTED: "暂不支持在另一台机器上创建会话",
+  THREAD_NOT_EXPOSED: "对方节点没有允许读取这个会话（或会话不存在）",
 };
 const SERVICES = {
   router: "消息路由", codex: "Codex 后端", "codex-mcp": "Codex MCP 附着", claude: "Claude 后端",
@@ -699,7 +700,12 @@ $("setup-reload-codex").onclick = async () => {
 };
 
 /* ---------- Multi-machine view ---------- */
-const ACTIONS_ZH = { list: "列出", message: "投递" };
+// Exposure actions (src/relay/exposure.mjs §10), in display order.
+const EXPOSURE_ACTIONS = [
+  ["list", "列出", "出现在对方的会话列表里"],
+  ["read", "读取", "对方可读取该会话最近最多 20 轮"],
+  ["message", "投递", "对方可向该会话发送消息"],
+];
 function command(text) {
   return '<div class="command"><code>' + esc(text) + '</code><button class="icon-button" data-copy-text="' + esc(text) + '" title="复制命令" aria-label="复制命令">' + icon("copy") + "</button></div>";
 }
@@ -764,15 +770,15 @@ function renderExposureView() {
   }
   $("exposure-view").innerHTML = (exposure.rules.length ? '<div class="rules">' + exposure.rules.map((rule) =>
     '<dl class="rule"><dt>来自</dt><dd>' + rule.peers.map(peerChip).join("") + "</dd><dt>应用</dt><dd>" + tag(rule.app) + "</dd>" +
-    "<dt>允许</dt><dd>" + rule.allow.map((action) => '<span class="chip">' + esc(ACTIONS_ZH[action] ?? action) + "</span>").join("") + "</dd>" +
+    "<dt>允许</dt><dd>" + EXPOSURE_ACTIONS.filter(([key]) => rule.allow.includes(key)).map(([key, label, note]) => '<span class="chip" title="' + esc(note) + '">' + esc(label) + "</span>").join("") + "</dd>" +
     (rule.threads ? "<dt>会话</dt><dd>" + rule.threads.map((id) => "<code>" + esc(id) + "</code>").join("") + "</dd>" : "") +
     (rule.projects ? "<dt>项目目录</dt><dd>" + rule.projects.map((dir) => "<code>" + esc(dir) + "</code>").join("") + "</dd>" : "") + "</dl>").join("") + "</div>"
     : '<p class="empty">暴露清单为空：远程节点看不到，也投递不了这台机器上的任何会话。</p>') + note;
 }
-const toDraft = (rule) => ({ peers: rule.peers.join(", "), app: rule.app, list: rule.allow.includes("list"), message: rule.allow.includes("message"),
+const toDraft = (rule) => ({ peers: rule.peers.join(", "), app: rule.app, ...Object.fromEntries(EXPOSURE_ACTIONS.map(([key]) => [key, rule.allow.includes(key)])),
   threads: (rule.threads ?? []).join("\n"), projects: (rule.projects ?? []).join("\n") });
 const draftConfig = () => ({ version: 1, rules: state.exposureDraft.map((rule) => ({
-  peers: rule.peers.split(/[,，\s]+/), app: rule.app, allow: [rule.list && "list", rule.message && "message"].filter(Boolean),
+  peers: rule.peers.split(/[,，\s]+/), app: rule.app, allow: EXPOSURE_ACTIONS.map(([key]) => key).filter((key) => rule[key]),
   threads: rule.threads.split(/[\n,，]+/), projects: rule.projects.split(/\n+/),
 })) });
 function renderExposureEditor() {
@@ -785,8 +791,8 @@ function renderExposureEditor() {
     '<div class="rule-edit" data-rule="' + i + '">' +
     '<label>来自哪些节点<input type="text" data-field="peers" list="peer-options" value="' + esc(rule.peers) + '" placeholder="节点名称或 ID，用逗号分隔；* 表示所有节点" /></label>' +
     '<label>应用<select data-field="app">' + ORDER.map((id) => '<option value="' + id + '"' + (rule.app === id ? " selected" : "") + ">" + esc(appName(id)) + "</option>").join("") + "</select></label>" +
-    '<div class="wide"><span class="muted small">允许</span><div class="checks"><label><input type="checkbox" data-field="list"' + (rule.list ? " checked" : "") + " />列出会话</label>" +
-    '<label><input type="checkbox" data-field="message"' + (rule.message ? " checked" : "") + " />投递消息</label></div></div>" +
+    '<div class="wide"><span class="muted small">允许</span><div class="checks">' + EXPOSURE_ACTIONS.map(([key, label, note]) =>
+      '<label title="' + esc(note) + '"><input type="checkbox" data-field="' + key + '"' + (rule[key] ? " checked" : "") + " />" + esc(label) + "<small>" + esc(note) + "</small></label>").join("") + "</div></div>" +
     '<label>会话 ID（每行一个）<textarea data-field="threads" rows="3">' + esc(rule.threads) + "</textarea></label>" +
     '<label>项目目录（每行一个，包含子目录）<textarea data-field="projects" rows="3">' + esc(rule.projects) + "</textarea></label>" +
     '<div class="rule-foot"><span class="muted small">规则 ' + (i + 1) + '</span><button class="ghost" data-remove-rule="' + i + '">删除这条规则</button></div></div>').join("") ||
@@ -817,7 +823,7 @@ function stopExposureEdit() {
 $("exposure-edit").onclick = startExposureEdit;
 $("exposure-cancel").onclick = stopExposureEdit;
 $("exposure-add").onclick = () => {
-  state.exposureDraft.push({ peers: "", app: "codex", list: false, message: true, threads: "", projects: "" });
+  state.exposureDraft.push({ peers: "", app: "codex", list: false, read: false, message: true, threads: "", projects: "" });
   renderExposureEditor();
   $("exposure-rules").lastElementChild?.querySelector("input")?.focus();
 };

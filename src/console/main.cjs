@@ -177,7 +177,7 @@ async function relayExposure(action, draft, baseRevision) {
     let before = null;
     try { before = raw == null ? null : validateExposure(JSON.parse(raw)); } catch {}
     const change = relayView.exposureChangeSummary(before, config);
-    if (!(await confirm("保存暴露清单？", change.lines.join("\n") + "\n\n保存后立即生效：远程节点只能列出和投递清单里的会话，受保护会话始终不暴露。")))
+    if (!(await confirm("保存暴露清单？", change.lines.join("\n") + "\n\n保存后立即生效：远程节点只能列出、读取和投递清单里允许的会话，受保护会话始终不暴露。")))
       return { ok: false, cancelled: true };
     const { writeJson } = await import(pathToFileURL(path.join(root, "src/lib/json-storage.mjs")).href);
     writeJson(file, config);
