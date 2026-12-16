@@ -657,13 +657,24 @@ function details(id) {
     timeline.map(([label, t]) => "<li><span>" + label + "</span><time>" + time(t) + "</time></li>").join("") + '</ol><dl class="facts">' +
     fields.map(([k, v]) => "<dt>" + k + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + "</dl>" +
     (r.reason ? '<p class="detail-error">' + esc(r.reason) + "</p>" : "") +
-    '<div class="detail-actions"><button class="secondary" data-copy>复制消息 ID</button>' + (r.replyId ? '<button class="secondary" data-reply="' + esc(r.replyId) + '">查看关联回复 →</button>' : "") + "</div>";
+    '<div class="detail-actions"><button class="secondary" data-copy>复制消息 ID</button>' + (r.replyId ? '<button class="secondary" data-reply="' + esc(r.replyId) + '">查看关联回复 →</button>' : "") +
+    (PENDING.includes(r.stage) || r.stage === "unknown" ? "" : '<button class="secondary danger" data-delete>删除消息</button>') + "</div>" +
+    '<p class="muted" id="delete-result"></p>';
   hydrate();
   if (!$("detail").open) $("detail").showModal();
 }
 $("detail-body").onclick = async (e) => {
   if (e.target.hasAttribute("data-copy")) { await window.bridge.copy(state.selected); e.target.textContent = "已复制"; }
   if (e.target.dataset.reply) details(e.target.dataset.reply);
+  if (e.target.hasAttribute("data-delete")) {
+    e.target.disabled = true;
+    try {
+      const result = await window.bridge.deleteMessage(state.selected);
+      if (result.deleted) { $("detail").close(); await queue(); }
+      else $("delete-result").textContent = result.cancelled ? "" : "未删除：" + result.reason;
+    } catch (error) { $("delete-result").textContent = "删除失败：" + error.message; }
+    finally { e.target.disabled = false; }
+  }
 };
 $("close").onclick = () => $("detail").close();
 $("detail").onclick = (e) => { if (e.target === $("detail")) $("detail").close(); };

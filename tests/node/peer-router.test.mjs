@@ -506,3 +506,71 @@ test('Codex remote-control/ssh/wsl threads accept bridge_send, track remote turn
     fs.rmSync(directory, {recursive: true, force: true});
   }
 });
+
+function deletionFixture(t) {
+  const f = fixture();
+  const archiveDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'peer-router-archive-'));
+  f.router.archiveDirectory = archiveDirectory;
+  t.after(() => { f.close(); fs.rmSync(archiveDirectory, { recursive: true, force: true }); });
+  return { ...f, archiveDirectory };
+}
+test('owner deletion previews first, archives before deleting, and keeps unfinished work', async t => {
+  const f = deletionFixture(t);
+  const done = await f.router.send({ from, to, text: 'finished notice', expectReply: false, messageId: 'notice-1' }); await f.tick();
+  f.setTask('running'); const active = await f.router.send({ from, to, text: 'still running', expectReply: false }); await f.tick();
+  const preview = f.router.deleteMessages({ messageIds: [done.id, active.id, 'missing'] });
+  assert.equal(preview.apply, false); assert.equal(preview.deleted, 0);
+  assert.deepEqual(preview.deletable.map(row => row.id), [done.id]);
+  assert.equal(preview.deletable[0].text, undefined, 'previews never carry message text');
+  assert.deepEqual(preview.skipped.map(row => row.id).sort(), [active.id, 'missing'].sort());
+  assert.ok(f.router.state.messages[done.id], 'a preview changes nothing');
+  const applied = f.router.deleteMessages({ messageIds: [done.id, active.id], apply: true, reason: 'test cleanup' });
+  assert.equal(applied.deleted, 1);
+  const archived = JSON.parse(fs.readFileSync(applied.archive, 'utf8'));
+  assert.equal(path.dirname(applied.archive), f.archiveDirectory);
+  assert.equal(archived.reason, 'test cleanup'); assert.equal(archived.records[0].message.text, 'finished notice');
+  assert.equal(f.router.state.messages[done.id], undefined); assert.equal(f.router.state.jobs[done.id], undefined);
+  assert.ok(f.router.state.messages[active.id], 'unfinished work stays');
+  // The idempotency key survives as a hash-only tombstone: no replay, no content kept.
+  const tombstone = f.router.state.keys[`${from.app}:${from.threadId}:notice-1`];
+  assert.equal(tombstone.fingerprint, undefined); assert.match(tombstone.fingerprintSha256, /^[0-9a-f]{64}$/); assert.ok(tombstone.deletedAt);
+  await assert.rejects(f.router.send({ from, to, text: 'finished notice', expectReply: false, messageId: 'notice-1' }), error => error.code === 'MESSAGE_DELETED' && error.status === 410);
+  await assert.rejects(f.router.send({ from, to, text: 'different text', expectReply: false, messageId: 'notice-1' }), error => error.status === 409);
+  // The router reloads tombstones without tripping over the missing message.
+  assert.doesNotThrow(() => new PeerRouter({ directory: f.directory, backendRequest: f.backendRequest, pollMs: 1e9, skillState: () => ({ state: 'missing' }) }).close());
+});
+test('prune selects by age and chat, skips protected chats, and needs exactly one selector', async t => {
+  const f = deletionFixture(t);
+  const other = { app: 'claude', threadId: 'b' };
+  const old = await f.router.send({ from, to, text: 'old', expectReply: false });
+  const recent = await f.router.send({ from, to, text: 'recent', expectReply: false });
+  const elsewhere = await f.router.send({ from, to: other, text: 'old elsewhere', expectReply: false });
+  await f.tick();
+  for (const m of [old, elsewhere]) m.createdAt = new Date(Date.now() - 40 * 86400000).toISOString();
+  assert.throws(() => f.router.deleteMessages({}), /either messageIds or olderThanDays/);
+  assert.throws(() => f.router.deleteMessages({ messageIds: [old.id], olderThanDays: 30 }), /either messageIds or olderThanDays/);
+  assert.throws(() => f.router.deleteMessages({ olderThanDays: 0 }), /at least 1/);
+  assert.deepEqual(f.router.deleteMessages({ olderThanDays: 30 }).deletable.map(row => row.id).sort(), [old.id, elsewhere.id].sort());
+  assert.deepEqual(f.router.deleteMessages({ olderThanDays: 30, thread: other }).deletable.map(row => row.id), [elsewhere.id]);
+  fs.writeFileSync(path.join(f.directory, 'protected-threads.json'), JSON.stringify({ threadIds: [other.threadId] }));
+  const result = f.router.deleteMessages({ olderThanDays: 30, apply: true });
+  assert.equal(result.deleted, 1); assert.equal(f.router.state.messages[old.id], undefined);
+  assert.ok(f.router.state.messages[elsewhere.id]); assert.ok(f.router.state.messages[recent.id]);
+  assert.equal(result.skipped.find(row => row.id === elsewhere.id).reason, 'protected chat');
+});
+test('a message and its reply are deleted together or not at all', async t => {
+  const f = deletionFixture(t);
+  const question = await f.router.send({ from, to, text: 'question' }); await f.tick();
+  const answer = await f.router.reply({ from: to, messageId: question.id, text: 'answer' });
+  f.setTask('running'); await f.tick();
+  const blocked = f.router.deleteMessages({ messageIds: [question.id] });
+  assert.equal(blocked.deletable.length, 0);
+  assert.deepEqual(blocked.skipped.map(row => row.id).sort(), [question.id, answer.id].sort());
+  f.setTask('completed'); await f.tick();
+  // The question still waits for its turn evidence; once that finishes the pair can go.
+  assert.equal(f.router.deleteMessages({ messageIds: [answer.id] }).skipped.find(row => row.id === question.id).reason, 'job is awaiting_ack');
+  f.router.state.jobs[question.id].status = 'completed';
+  const applied = f.router.deleteMessages({ messageIds: [answer.id], apply: true });
+  assert.equal(applied.deleted, 2);
+  assert.equal(f.router.state.messages[question.id], undefined); assert.equal(f.router.state.messages[answer.id], undefined);
+});

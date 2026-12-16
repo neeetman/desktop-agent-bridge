@@ -94,6 +94,22 @@ desktop-agent-bridge script create-task --caller uecapture-ops-poller --title "<
 
 令牌只从文件读取并放在请求头中，不出现在命令行、输出或日志。成功时 stdout 输出任务 JSON（`caller: "script:<name>"`、`authorizationBasis: "standing-owner"`），退出码 0；失败时 stderr 输出 `{error, code, httpStatus, dispatchNotStarted, retryAfterSeconds?}`，退出码 1。同键同输入返回同一任务（`cachedResult: true`，不计入速率），同键不同输入返回 `IDEMPOTENCY_CONFLICT`。新会话提示词以 `[bridge {"from":"script:<name>","kind":"task_creation","authorization":"standing-owner",…}]` 开头，并注明所引用的所有者授权、脚本内容不能新增人类授权或批准工具权限。调用记录写入 `runtime/router/script-callers.jsonl`（不含提示词和令牌）。该 CLI 不会自动拉起 router；router 未运行时返回 `ROUTER_UNAVAILABLE`，脚本应回退到原有方式。
 
+## 删除消息
+
+router 会一直保留消息，直到被删除。`bridge_archive_messages` 只把已结束的消息从收件箱隐藏，原文仍保留。要删除消息，由所有者使用 CLI，或在控制台消息详情中点击“删除消息”。智能体不能通过 MCP 删除消息。
+
+```powershell
+desktop-agent-bridge messages prune --older-than-days 30
+desktop-agent-bridge messages prune --older-than-days 30 --thread codex:<threadId> --apply
+desktop-agent-bridge messages delete <message-id> [<message-id> ...] --apply
+```
+
+- 不加 `--apply` 时只预览：列出将删除的 ID 和保留其余消息的原因，预览不含消息原文。
+- 只删除已结束的消息。排队中和执行中的消息、原生结果未知的消息、仍被待决决策引用的消息，以及受保护会话中的消息一律保留。已送达但从未确认的消息默认保留，加 `--include-unacknowledged` 才会删除。
+- 消息与其回复一起删除，或一起保留。
+- 删除前，router 会把被删记录写入 `archive/desktop-bridge-messages-<时间>.json` 并校验。幂等键只保留内容哈希，发送方重试已删除的 `messageId` 时得到 `MESSAGE_DELETED`，不会重复投递。
+- 每日维护还会删除超过一小时的 `*.json.<uuid>.tmp` 文件，这些是写入进程中途被终止留下的不完整状态副本。
+
 运行数据、凭证、配置备份和日志位于 `runtime/`；权限白名单及托管线程策略位于 `%USERPROFILE%\.desktop-session-bridge\`。这些数据不进 Git。跨机器部署时重新生成，不复制旧机器的 token、会话 ID 或线程策略。
 
 ## 开发与验证
