@@ -22,6 +22,20 @@ test('read circuit recovers only after a validated read; write circuits are neve
   await assert.rejects(runWithCapability(f.manager,'codex','send',op,{recoverRead:true}),{code:'CONTRACT_MISMATCH'});assert.equal(calls,1);
  }finally{f.close();}
 });
+test('a recovery probe that fails on one chat hands the slot back; a timeout keeps the rate limit',async()=>{
+ const f=fixture();try{
+  const s=await f.manager.resolve('codex','read');await f.manager.trip('codex','read',s.binding);f.tick(60001);
+  const broken=async()=>{throw Object.assign(Error('invalid paginated history lineage'),{code:'NATIVE_TOOL_FAILED'});};
+  await assert.rejects(runWithCapability(f.manager,'codex','read',broken,{recoverRead:true}),{code:'NATIVE_TOOL_FAILED'});
+  assert.ok(f.manager.state().apps.codex.circuits.read,'a failed single-chat read does not close the breaker');
+  // No minute wait: the next read, of a healthy chat, recovers at once.
+  await runWithCapability(f.manager,'codex','read',async()=>({thread:{},turns:[]}),{recoverRead:true});
+  assert.equal(f.manager.state().apps.codex.circuits.read,undefined);
+  await f.manager.trip('codex','read',s.binding);f.tick(60001);
+  await assert.rejects(runWithCapability(f.manager,'codex','read',async()=>{throw Error('Native request timeout: tools/call');},{recoverRead:true}),/timeout/);
+  await assert.rejects(runWithCapability(f.manager,'codex','read',async()=>({thread:{},turns:[]}),{recoverRead:true}),{code:'CONTRACT_MISMATCH'});
+ }finally{f.close();}
+});
 test('read recovery is single-flight, retains a failed circuit and rejects stale evidence',async()=>{
  const f=fixture();try{
   const s=await f.manager.resolve('codex','read');await f.manager.trip('codex','read',s.binding);f.tick(60001);

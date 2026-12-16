@@ -6,7 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
-import { FrameReader, frame, unwrapTool, PipeRpc } from '../../src/adapters/codex/native.mjs';
+import { FrameReader, frame, unwrapTool, PipeRpc, DesktopTools } from '../../src/adapters/codex/native.mjs';
 import { startBridge } from '../../src/core/bridge.mjs';
 import { normalizeExecution } from '../../src/core/contracts.mjs';
 
@@ -146,6 +146,32 @@ test('framing handles fragmented UTF-8 and multiple native messages', () => {
 
 test('native tool errors returned as plain text cannot masquerade as success', () => {
   assert.throws(() => unwrapTool({ contentItems: [{ type: 'inputText', text: 'create_thread received invalid arguments.' }] }), /invalid arguments/);
+});
+
+test('an explicit native failure is a call error even when its text is JSON', () => {
+  const unavailable = 'Could not determine whether Codex thread t1 exists. Unavailable or failed hosts: durable';
+  assert.throws(() => unwrapTool({ success: false, contentItems: [{ type: 'text', text: unavailable }] }),
+    error => error.code === 'NATIVE_TOOL_FAILED' && /failed hosts: durable/.test(error.message));
+  assert.throws(() => unwrapTool({ success: false, contentItems: [{ type: 'text', text: '{"message":"host unavailable"}' }] }),
+    { code: 'NATIVE_TOOL_FAILED' });
+  assert.deepEqual(unwrapTool({ success: true, contentItems: [{ type: 'text', text: '{"ok":1}' }] }), { ok: 1 });
+});
+
+test('a failed read of one Codex chat does not report a contract mismatch', async () => {
+  const replies = [];
+  const tools = new DesktopTools('fixture', 'caller', {
+    guardRuntime: async (_app, _capability, fn) => fn({ binding: { generation: 'g', activationEpoch: 1 }, runningBuild: {} }),
+    windowGuard: async () => {},
+  });
+  tools.rpc.request = async () => ({ success: true, contentItems: [{ type: 'text', text: JSON.stringify(replies.shift()) }] });
+  replies.push({ error: 'Unavailable or failed hosts: durable' });
+  await assert.rejects(tools.rawCall('read_thread', { threadId: 't1', hostId: 'local' }),
+    error => error.code === 'THREAD_READ_FAILED' && /durable/.test(error.message));
+  // An unexplained shape change is still a contract mismatch.
+  replies.push({ schemaVersion: 2, conversation: {} });
+  await assert.rejects(tools.rawCall('read_thread', { threadId: 't1', hostId: 'local' }), { code: 'CONTRACT_MISMATCH' });
+  replies.push({ thread: { id: 't1' }, turns: [] });
+  assert.deepEqual((await tools.rawCall('read_thread', { threadId: 't1', hostId: 'local' })).turns, []);
 });
 
 test('HTTP dispatch, durable idempotency, callbacks, message events and restart', async () => {

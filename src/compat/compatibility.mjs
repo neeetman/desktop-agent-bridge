@@ -252,6 +252,16 @@ export class Compatibility {
     });
   }
   async release(id){if(this.removeLeaseFile(id))return;return this.locked(()=>{const state=this.state();delete state.leases[id];this.save(state);});}
+  // A probe that failed on one chat (a missing thread, an unavailable host) says nothing
+  // about the native contract: hand the probe slot back so the next read, likely of a
+  // healthy chat, can confirm recovery instead of waiting behind a broken chat's poller.
+  async reopenReadProbe(selection){
+    return this.locked(()=>{
+      const state=this.state(),circuit=state.apps[selection.app]?.circuits?.read;
+      if(circuit?.probeLeaseId!==selection.leaseId)return;
+      delete circuit.lastProbeAt;delete circuit.probeLeaseId;circuit.reopenedAt=new Date(this.now()).toISOString();this.save(state);
+    });
+  }
   async confirmReadProbe(selection){
     const inventory=await this.inventory();
     return this.locked(()=>{
@@ -347,10 +357,15 @@ const coordinator=new Compatibility();
 export async function withCapability(app,capability,operation,options){
   return runWithCapability(coordinator,app,capability,operation,options);
 }
+// Explicit per-chat outcomes; timeouts and unknown errors keep the rate limit.
+const SINGLE_CHAT_READ_FAILURES=new Set(['NATIVE_TOOL_FAILED','THREAD_READ_FAILED','THREAD_NOT_FOUND']);
 export async function runWithCapability(manager,app,capability,operation,{recoverRead=false}={}){
   const selection=await manager.resolve(app,capability,{lease:true,probeRead:capability==='read'&&recoverRead});
   try{const result=await operation(selection);if(selection.readProbe)await manager.confirmReadProbe(selection);return result;}
-  catch(error){if(error.code==='CONTRACT_MISMATCH'){try{await manager.trip(app,capability,selection.binding);}catch{}}throw error;}
+  catch(error){
+    if(error.code==='CONTRACT_MISMATCH'){try{await manager.trip(app,capability,selection.binding);}catch{}}
+    else if(selection.readProbe&&SINGLE_CHAT_READ_FAILURES.has(error.code)){try{await manager.reopenReadProbe(selection);}catch{}}
+    throw error;}
   finally{try{await manager.release(selection.leaseId);}catch{/* A stranded lease expires; never replay a write. */}}
 }
 export function sameBinding(a,b){return !!a&&!!b&&canonical(a)===canonical(b);}
