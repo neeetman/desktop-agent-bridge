@@ -1,0 +1,414 @@
+# 多机会话通信：中继与控制端协议
+
+状态：**设计草案（P0 协议），尚未实现**。本文定义多台机器之间的会话通信、公网中继和手机控制端的协议与信任边界。实现时以本文为准；与本文冲突的改动应先修订本文。
+
+本文中的主机名、地址均为示例（`relay.example.net`）。具体部署的服务器地址属于运维配置，不写入仓库。
+
+## 1. 目标与非目标
+
+目标：
+
+- 不同机器上的 Claude、Codex、DeepSeek、Antigravity 会话之间可以发送消息、回复、请求和回答决策，语义与本机桥接一致。
+- 机器之间不需要入站端口、公网 IP 或同一局域网；对方离线时消息暂存，上线后投递。
+- 手机等控制端可以跨机器查看队列与投递时间线，并以“人”的身份回答决策、批准任务和管理消息。
+- 中继服务器不被信任：它被攻破时只能丢弃或延迟消息，不能读取、篡改、伪造或重放。
+
+非目标：
+
+- 同一台机器上的同应用通信（Claude↔Claude、Codex↔Codex）继续使用各自 harness 的原生会话功能，不经过本协议。
+- 不替代任何桌面应用的工具权限弹窗。任何远程路径（包括控制端）都不能批准工具权限。
+- 不自动重放结果未知的原生派发。
+- 不传输文件附件（以后可以扩展，见第 14 节）。
+
+## 2. 角色与信任模型
+
+```text
+ 机器 A                          relay.example.net                         机器 B
+ 会话 ─MCP─ peer-router ─ relay-link ══WSS══▶ 中继（密文邮箱、在线表、推送）◀══WSS══ relay-link ─ peer-router ─MCP─ 会话
+                                                  ▲
+                                                  ║ WSS + Web Push
+                                              控制端（手机 PWA）
+```
+
+| 角色 | 实体 | 信任 | 持有的密钥 |
+|---|---|---|---|
+| 节点（node） | 每台桌面机的 router + relay-link | 名册内的节点互相信任其“作为 peer”的身份，不信任其人工授权 | Ed25519 签名密钥、X25519 加密密钥 |
+| 控制端（controller） | 手机 PWA；建议另登记一个备用控制端 | 代表主人，是名册的签发者，也是人工授权的唯一远程来源 | passkey（WebAuthn，ES256）、设备签名密钥（ECDSA P-256）、设备加密密钥（X25519） |
+| 中继（relay） | 公网服务器 | 不信任；只看到路由元数据 | TLS 证书；不持有任何会话密钥 |
+
+一组由同一份名册联系起来的节点和控制端称为一个 **mesh**，以首版名册的哈希作为 `meshId`。
+
+基本原则：
+
+1. **权威状态在节点。** 每台机器的 router 仍是自己消息、任务、决策的唯一权威；中继只存未取走的密文，控制端只是视图和命令发起方。
+2. **peer 内容不能产生人工授权。** 来自其他节点的消息一律标记来源节点，只有 peer 身份，不能携带或扩展人工授权与委托。
+3. **人工授权逐次签名。** 控制端的每次敏感操作都是一次用户验证（生物识别）后的 WebAuthn 签名，绑定到具体动作，不能挪用或重放。
+
+## 3. 编码约定
+
+- 所有签名和哈希的输入都是 canonical JSON：对象键按字典序排列，省略 `undefined`，与 `src/core/contracts.mjs` 的 `canonicalJson` 一致；数值只使用整数，时间使用毫秒整数或 ISO 8601 字符串。
+- 二进制字段使用无填充 base64url，字段名以 `B64` 结尾以示区分时可省略后缀。
+- `sha256(x)` 指对 canonical JSON 的 UTF-8 字节做 SHA-256。
+- 允许的时钟偏差为 ±5 分钟；超出时节点拒绝带过期时间的命令并报告 `CLOCK_SKEW`。
+
+## 4. 身份与名册
+
+### 4.1 节点身份
+
+节点首次启用多机功能时生成：
+
+```json
+{
+  "nodeId": "n_<base32(sha256(signPub))[0:26]>",
+  "name": "desk",
+  "signPub": "<Ed25519 公钥>",
+  "boxPub": "<X25519 公钥>"
+}
+```
+
+私钥存放在 `runtime/relay/identity.json`，文件只允许当前 Windows 用户访问，并用 DPAPI（当前用户范围）加密私钥字段。私钥不进 Git，不上传中继，不在日志或控制台中打印。
+
+### 4.2 控制端身份
+
+控制端在 PWA 中生成：
+
+- **passkey**：WebAuthn 凭证（ES256），用于人工授权和签发名册。每次使用都要求用户验证（UV）。
+- **设备签名密钥**：WebCrypto 生成的 ECDSA P-256 密钥，`extractable:false`，存于 IndexedDB。用于中继登录和只读查询，不需要每次生物识别。
+- **设备加密密钥**：X25519，`extractable:false`，用于接收节点发来的事件和查询结果。
+
+```json
+{
+  "controllerId": "c_<base32(sha256(devicePub))[0:26]>",
+  "name": "phone",
+  "devicePub": "<P-256 SPKI>",
+  "boxPub": "<X25519 公钥>",
+  "passkey": { "credentialId": "<...>", "publicKeyCose": "<...>", "rpId": "relay.example.net", "origins": ["https://relay.example.net"] }
+}
+```
+
+### 4.3 名册（roster）
+
+名册是 mesh 成员的唯一来源，节点和中继都只认名册里的身份。
+
+```json
+{
+  "type": "dab.roster/1",
+  "meshId": "<首版名册哈希；首版本身此字段为 null>",
+  "version": 7,
+  "prev": "<上一版的 sha256>",
+  "issuedAt": "2026-12-16T08:00:00Z",
+  "nodes": [ { "nodeId": "...", "name": "desk", "signPub": "...", "boxPub": "...", "addedAt": "..." } ],
+  "controllers": [ { "controllerId": "...", "name": "phone", "devicePub": "...", "boxPub": "...", "passkey": { } } ],
+  "revoked": [ { "id": "c_...", "at": "...", "reason": "lost" } ],
+  "policy": { "approvalTtlMs": 600000, "envelopeTtlMs": 604800000 }
+}
+```
+
+签名单独存放：`{ "roster": <上面的对象>, "sig": { "controllerId": "...", "webauthn": <断言，见 9.2，challenge = sha256(roster)> } }`。
+
+节点接受新名册的条件：
+
+1. `version` 等于当前版本 + 1，且 `prev` 等于当前名册的哈希（不允许跳版本或分叉；缺版本时向中继索取整条链）。
+2. 签名者是**当前**名册中未被吊销的控制端，WebAuthn 断言校验通过（见 9.3）。
+3. 新名册仍至少包含一个控制端。
+
+名册链保存在 `runtime/relay/roster/`，每版一个文件。中继也保存一份链，用于登录鉴权和给新成员补链；中继无法伪造新版本，因为它没有控制端的 passkey。
+
+## 5. 入网与吊销
+
+### 5.1 建立 mesh（第一台节点 + 第一个控制端）
+
+1. 节点 A 的控制台显示二维码：`{relayUrl, nodeId, signPub, boxPub, enrollCode}`。`enrollCode` 为 128 位随机数，10 分钟有效，只出现在屏幕上。
+2. 手机打开 `relayUrl` 上的 PWA，扫码，生成 passkey 和设备密钥，构造首版名册（含节点 A 和手机），用 passkey 签名。
+3. 手机经中继把 `{名册, 签名, mac}` 发给节点 A，其中 `mac = HMAC-SHA256(enrollCode, sha256(名册))`。
+4. 节点 A 校验 `mac` 和签名，并核对名册里自己的公钥与二维码一致，然后接受首版名册。中继此时第一次看到该 mesh，记录 `meshId`。
+
+`enrollCode` 只经过屏幕和摄像头传递，中继拿不到，因此无法替换名册（防止首次使用时被中间人攻击）。
+
+### 5.2 新增节点
+
+与 5.1 相同：新节点显示二维码，手机扫码后签发 `version+1` 的名册，附上 `mac` 发给新节点，同时经中继广播给其余节点。新节点除了按 5.1 校验，还要从首版开始逐版验证整条名册链。
+
+### 5.3 新增控制端
+
+新控制端显示一个包含其公钥和一次性码的二维码，由已有控制端扫码，签发新名册。建议至少登记两个控制端（例如手机 + 某台桌面上用 Windows Hello 的浏览器），否则丢失唯一的手机就只能在每个节点本地重置 mesh。
+
+### 5.4 吊销
+
+任一有效控制端签发把目标移入 `revoked` 的新名册。节点收到后立即：断开与被吊销成员的会话密钥、拒绝其未处理的命令、在审计日志记录。中继收到新名册后拒绝被吊销成员登录，并删除发给它的未取信封。
+
+### 5.5 本地重置
+
+在节点本机执行 `desktop-agent-bridge relay reset` 可以退出 mesh，删除名册和身份。此操作需要本机交互确认，不能远程触发。
+
+## 6. 中继协议
+
+### 6.1 连接与登录
+
+客户端经 `wss://relay.example.net/v1/link` 连接，消息为 JSON 文本帧。
+
+```text
+relay  → {"t":"challenge","nonce":"<32 字节>","relayOrigin":"https://relay.example.net"}
+client → {"t":"auth","meshId":"...","id":"n_...|c_...","sig":"<签名>","ts":1765872000000}
+relay  → {"t":"ready","rosterVersion":7,"pending":3}
+```
+
+签名输入为 `canonical({"purpose":"dab.relay-auth/1","relayOrigin","nonce","meshId","id","ts"})`。节点用 Ed25519 签名，控制端用设备签名密钥签名。中继按自己保存的名册校验，拒绝未知、被吊销或时间偏差过大的身份。登录只证明“谁在连接”，不代表任何授权。
+
+### 6.2 帧
+
+| 帧 | 方向 | 作用 |
+|---|---|---|
+| `put {env}` | 客户端 → 中继 | 存入一个信封；中继回 `stored {eid}` 或 `rejected {eid, code}` |
+| `deliver {env}` | 中继 → 客户端 | 推送一个待取信封 |
+| `take {eid}` | 客户端 → 中继 | 客户端已把信封持久化，中继可以删除 |
+| `presence {id, online, at}` | 中继 → 客户端 | 名册成员上下线 |
+| `roster {chain}` | 双向 | 提交新名册，或中继下发缺少的版本 |
+| `push.subscribe {subscription}` | 控制端 → 中继 | 登记 Web Push 订阅 |
+| `ping` / `pong` | 双向 | 30 秒心跳 |
+
+### 6.3 存储与限额
+
+- 中继按接收方建立邮箱，SQLite 持久化。只有接收方 `take` 之后，或信封过期后才删除。
+- 中继对信封做的检查只有：外层签名有效、`from` 等于当前登录身份、`to` 在名册中且未被吊销、大小和过期时间在限额内。
+- 默认限额：单个信封 256 KiB，单个邮箱 64 MiB 或 10,000 个信封，过期时间最长 7 天。邮箱满时 `put` 返回 `MAILBOX_FULL`，发送方的消息保持在本地队列，不丢弃。
+- 中继日志只记录元数据（时间、`eid`、from、to、大小、结果），不记录密文。
+
+## 7. 信封
+
+### 7.1 外层（中继可见）
+
+```json
+{
+  "v": 1,
+  "eid": "<16 字节随机数>",
+  "meshId": "...",
+  "from": "n_...",
+  "to": "n_...|c_...",
+  "createdAt": 1765872000000,
+  "expiresAt": 1766476800000,
+  "epk": "<发送方临时 X25519 公钥>",
+  "iv": "<12 字节>",
+  "ct": "<密文>",
+  "sig": "<发送方签名>"
+}
+```
+
+### 7.2 加密与签名
+
+1. 发送方生成临时 X25519 密钥对，与接收方 `boxPub` 做 ECDH。
+2. `key = HKDF-SHA256(ikm = 共享密钥, salt = eid, info = "dab.envelope/1|" + from + "|" + to)`，派生 32 字节。
+3. 用 AES-256-GCM 加密内层 canonical JSON，AAD 为外层除 `ct` 和 `sig` 之外字段的 canonical JSON。选用 AES-GCM 是因为浏览器的 WebCrypto 原生支持。
+4. `sig` 为发送方对外层除 `sig` 外全部字段的签名（节点用 Ed25519，控制端用设备签名密钥）。中继和接收方都校验，因此中继不能伪造或改写 `from`。
+
+一个信封只发给一个接收方。同一事件要发给多个控制端时，分别加密成多个信封。
+
+### 7.3 内层（只有接收方可见）
+
+```json
+{
+  "kind": "message",
+  "id": "<发送方生成的稳定 ID>",
+  "from": { "node": "n_A", "app": "claude", "threadId": "..." },
+  "to":   { "node": "n_B", "app": "codex",  "threadId": "..." },
+  "body": { }
+}
+```
+
+内层的 `from.node` 必须等于外层 `from`，否则丢弃并记入审计日志。
+
+## 8. 地址、路由与载荷类型
+
+### 8.1 地址
+
+本机地址仍是 `{app, threadId}`；跨机地址增加 `node`：`{node, app, threadId}`。`node` 可以写 `nodeId`，也可以写名册中唯一的 `name`，router 解析为 `nodeId` 后再存储。省略 `node` 或等于本机时按现有本机逻辑处理，现有调用不受影响。
+
+MCP 工具的变化：
+
+- `bridge_send`、`bridge_request_decision`、`bridge_create_task` 接受可选的 `toNode`。
+- `bridge_list_threads({node})` 向对方节点发查询，只返回对方暴露清单中的会话（见第 10 节）。
+- `bridge_self` 增加 `node: {nodeId, name}`。
+- 新增 `bridge_nodes`：列出名册中的节点、在线状态和最近通信时间。
+
+### 8.2 同应用规则
+
+| 情况 | 处理 |
+|---|---|
+| 同节点、同应用 | 与现在一样，拒绝并返回 `SAME_APP_FORBIDDEN` |
+| 跨节点、同应用，且本机原生已能到达目标（例如 Codex 会话列表中，目标显示为 `remote-control:`/`ssh:` 主机） | 拒绝，返回 `NATIVE_CHANNEL_AVAILABLE`，提示改用原生通道 |
+| 跨节点、同应用，原生无法到达 | 允许经中继发送 |
+| 跨节点、跨应用 | 允许经中继发送 |
+
+### 8.3 载荷类型
+
+| `kind` | 发送方 | 作用 |
+|---|---|---|
+| `message` | 节点 | 对应 `bridge_send` |
+| `reply` | 节点 | 对应 `bridge_reply`，引用原消息 `id` |
+| `receipt` | 节点 | 回传状态变化（见第 9 节） |
+| `decision.request` / `decision.answer` | 节点 | 跨机决策；答案只提供方向，不能批准工具权限 |
+| `query` / `query.result` | 节点、控制端 | 只读查询：会话列表、消息状态、队列、健康 |
+| `task.create` | 节点 | 跨机建任务申请；接收节点先挂起，等待人工批准 |
+| `event` | 节点 → 控制端 | 新决策、待批任务、节点故障与恢复、未知结果 |
+| `command` | 控制端 → 节点 | 管理命令；需要人工授权的命令附 WebAuthn 断言（见第 11 节） |
+
+## 9. 投递语义与状态
+
+### 9.1 状态
+
+跨机消息在发送方 router 中的状态：
+
+```text
+queued → relayed → accepted → delivered → consumed → replied
+           │          │           └→ unknown（原生结果未知，不重放）
+           │          └→ rejected（对方校验失败，例如目标不存在、同应用规则）
+           └→ expired（过期仍未被取走）
+```
+
+- `relayed`：中继已存储（收到 `stored`）。
+- `accepted`：对方 router 已把消息持久化，回传 `receipt`。
+- `delivered` 及之后的状态与本机含义相同，由对方 router 回传 `receipt`。
+
+### 9.2 去重与重放
+
+- 中继到 router 之间是至少一次投递。接收方 router 以 `fromNode:fromApp:fromThreadId:messageId` 为幂等键（在现有键的前面加上节点），重复的信封只会触发再次回传当前状态的 `receipt`。
+- 发送方 router 中，处于 `queued` 状态的信封在链路恢复后重发，`eid` 和内层 `id` 都不变。
+- 对方原生派发结果未知时，回传 `unknown`，任何一方都不自动重发。只有控制端以人工授权发出 `message.resend`，才会以新的 `messageId` 重新发送（见第 11 节）。
+- 各节点对已见过的 `eid` 保留到其 `expiresAt` 之后，防止中继重放旧信封。
+
+## 10. 暴露清单
+
+每个节点在 `runtime/relay/exposure.json` 中维护允许远程看到和投递的范围，默认为空：
+
+```json
+{
+  "version": 1,
+  "rules": [
+    { "peers": ["n_laptop"], "app": "codex", "projects": ["D:/work/api"], "allow": ["list", "message", "decision"] },
+    { "peers": ["*"], "app": "claude", "threads": ["<会话 ID>"], "allow": ["message"] }
+  ]
+}
+```
+
+- 不在清单中的会话，对远程节点既不可见也不可投递，返回 `RECIPIENT_NOT_EXPOSED`（不泄露该会话是否存在）。
+- 受保护会话（`runtime/router/protected-threads.json`）永远不暴露，无论清单怎么写。
+- 修改暴露清单可以在本机控制台进行，也可以由控制端以人工授权命令远程修改。
+- 控制端的只读查询不受暴露清单限制，但同样看不到受保护会话的正文，只能看到其状态。
+
+## 11. 控制端命令与人工授权
+
+### 11.1 命令格式
+
+```json
+{
+  "kind": "command",
+  "id": "<命令 ID>",
+  "action": "decision.answer",
+  "target": { "node": "n_B", "object": "<决策 ID>" },
+  "params": { "option": "B", "note": "..." },
+  "nonce": "<16 字节>",
+  "issuedAt": 1765872000000,
+  "expiresAt": 1765872600000,
+  "rosterVersion": 7,
+  "auth": { "type": "webauthn", "credentialId": "...", "authenticatorData": "...", "clientDataJSON": "...", "signature": "..." }
+}
+```
+
+WebAuthn 的 challenge 为：
+
+```text
+sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","paramsSha256":sha256(params),"nonce","issuedAt","expiresAt","rosterVersion"})
+```
+
+控制端在调用 passkey 前，必须把动作、目标和参数的要点完整显示给用户，确认的内容就是被签名的内容。
+
+### 11.2 动作分级
+
+| 动作 | 授权 | 说明 |
+|---|---|---|
+| 查询队列、消息、时间线、健康、会话列表 | 设备签名（登录即可） | 只读 |
+| `decision.answer` | passkey + UV | 只提供方向，不批准工具权限 |
+| `task.approve` / `task.reject` | passkey + UV | 批准或拒绝跨机建任务申请 |
+| `message.send`（以 `human` 身份） | passkey + UV | 来源标记为 `{"human": controllerId}`，不冒充任何会话 |
+| `message.resend` | passkey + UV | 仅用于 `unknown`/`failed`/`expired`；生成新 `messageId`，界面必须先显示“可能重复执行”的提示 |
+| `message.archive` / `message.delete` | passkey + UV | 只能删除已结束的消息，规则与本机一致 |
+| `thread.protect` / `thread.unprotect` | passkey + UV | |
+| `exposure.update` | passkey + UV | |
+| `link.pause` / `link.resume` | passkey + UV | 暂停或恢复该节点的中继链路 |
+| `roster.update` | passkey + UV | 见第 4、5 节 |
+| 批准工具权限、修改 Codex 沙箱或审批策略、建立委托 | **不支持** | 只能在本机操作 |
+
+### 11.3 节点的校验
+
+节点按顺序检查，任一失败都拒绝执行，回传 `command.rejected {code}`，并写入审计日志：
+
+1. `controllerId` 在当前名册中且未被吊销；`rosterVersion` 不低于该控制端被加入的版本。
+2. `clientDataJSON.type == "webauthn.get"`，`challenge` 与按 11.1 重新计算的值一致，`origin` 在该控制端登记的 `origins` 中。
+3. `authenticatorData` 的 `rpIdHash` 匹配，UP 与 UV 标志都已置位；签名计数非零时必须递增。
+4. 用登记的 COSE 公钥验证签名。
+5. `nonce` 未使用过（保留到 `expiresAt` 之后）；当前时间在 `[issuedAt − 偏差, expiresAt]` 之内；`expiresAt − issuedAt` 不超过名册的 `approvalTtlMs`。
+6. 动作本身的业务规则（例如决策仍处于待回答状态、消息已结束才能删除）。
+
+命令 `id` 也是幂等键：同一命令重复到达只返回第一次的结果。
+
+## 12. 推送与事件
+
+- 节点把 `event` 分别加密后发给每个控制端。
+- 控制端离线且登记了 Web Push 订阅时，中继发送**不含内容**的推送（只有 `{"pending": n}`）。用户打开 PWA 后，再从中继取信封并在本地解密。苹果和谷歌的推送服务、以及中继本身，都看不到事件内容。
+- iOS 只有在 PWA 被添加到主屏幕后才支持 Web Push。
+
+## 13. 本地组件与文件
+
+| 组件 | 位置 | 说明 |
+|---|---|---|
+| 中继服务 | `src/relay/relay-server.mjs` | 部署在服务器，Node 24 + SQLite，由 systemd 管理，前面用 Caddy 终止 TLS，只开放 443 |
+| 中继链路 | `src/relay/relay-link.mjs` | 本机独立进程，由 supervisor 管理；只建立出站连接，**不占用新的本机固定端口**；通过 router 现有 HTTP 接口和 token 与 router 通信 |
+| 信封与名册 | `src/relay/envelope.mjs`、`src/relay/roster.mjs`、`src/relay/webauthn.mjs` | Node 与浏览器共用的纯逻辑模块，不依赖 Node 专有 API |
+| 控制端 PWA | `src/controller/` | 由中继服务器作为静态文件提供 |
+| 测试 | `tests/node/relay-*.test.mjs` | 离线测试：加解密、名册链、命令校验、去重、中继存储 |
+
+新增源文件时同步更新 `src/layout.json`。
+
+运行时文件（不进 Git）：
+
+```text
+runtime/relay/identity.json    节点密钥（DPAPI 加密）
+runtime/relay/roster/          名册链
+runtime/relay/exposure.json    暴露清单
+runtime/relay/seen.json        已处理的 eid、nonce、命令 ID
+runtime/relay/link-state.json  链路状态、发件队列游标
+runtime/relay/audit.jsonl      远程命令、拒绝、名册变化的审计日志（不含正文）
+```
+
+relay-link 崩溃或中继不可用时，本机桥接完全不受影响；跨机消息停留在 `queued`。
+
+## 14. 威胁模型
+
+| 威胁 | 后果 | 对策 |
+|---|---|---|
+| 中继服务器被攻破 | 能丢弃、延迟消息，能看到元数据 | 端到端加密与签名；名册由控制端签发；`eid`/nonce 去重防重放 |
+| 中继下发被篡改的 PWA 脚本 | 可能在用户确认界面上做手脚 | Service Worker 锁定版本，子资源完整性校验，可在桌面控制台核对的版本指纹；长期方案是原生 App |
+| 首次入网被中间人攻击 | 被替换名册 | 二维码中的 `enrollCode` 只走屏幕和摄像头，用 HMAC 绑定名册 |
+| 节点被入侵 | 该节点能以 peer 身份发消息、读暴露给它的会话 | 暴露清单默认为空；peer 无人工授权；控制端吊销该节点 |
+| 手机丢失 | 拿到手机的人仍需通过生物识别才能使用 passkey | 用备用控制端吊销；授权有效期短 |
+| 会话被提示注入，诱导发送恶意消息 | 对方收到 peer 消息 | peer 内容不能产生授权；跨机建任务需人工批准；工具权限永远只能在本机批准 |
+| 消息重复执行 | 同一任务做两次 | 幂等键带节点；`unknown` 不自动重发；人工重发需显式确认风险 |
+
+## 15. 实施阶段
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| P0 | 本文；`envelope`/`roster`/`webauthn` 模块；中继服务（登录、存储转发、在线表、名册链）；节点身份；扫码入网与吊销 | 离线测试覆盖加解密、签名、名册链验证、吊销和重放拒绝；在两台测试机之间交换测试信封 |
+| P1 | relay-link；跨机 `send`/`reply`/`ack`/`receipt`；`bridge_list_threads({node})` 与暴露清单；`bridge_nodes`；控制端只读面板 | 两台机器上的专用测试会话互发消息，状态链完整，断网恢复后不重复投递 |
+| P2 | 跨机决策；控制端回答决策、以 `human` 身份发消息；Web Push；跨机健康事件 | 手机回答决策后原会话被唤醒；推送不含正文 |
+| P3 | 跨机 `task.create` 与控制端批准；`message.resend`；控制台的远程节点页 | 未经批准的建任务申请不会产生会话；重发需要二次确认 |
+
+每个阶段遵守项目现有规则：测试使用专用会话，不在未授权时启动应用、发送真实消息或重启桌面；改动通信相关代码时运行 `npm test`、`npm run test:python` 和 `npm run check`。
+
+## 16. 未决问题
+
+1. Claude 是否有可供 router 判断“原生跨机可达”的信号；没有的话，跨节点的 Claude↔Claude 是否一律走中继。
+2. 中继使用域名证书，还是直接用 IP 证书并在客户端固定公钥。
+3. 附件和大段上下文的传输：分块信封，还是另设只存密文的对象存储。
+4. 控制端最终是否需要原生 App，以消除 PWA 脚本由中继下发的风险。
+5. 多个主人或团队共享 mesh 时的权限分级（本文只考虑单一主人）。
