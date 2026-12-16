@@ -139,13 +139,18 @@ test("Claude can create a validation chat without a previous session or touching
   fs.mkdirSync(path.join(root, "runtime/router"), { recursive: true });
   fs.writeFileSync(path.join(root, "runtime/router/protected-threads.json"), JSON.stringify({ threadIds: ["protected"] }));
   const fixture = operations({ root, app: "claude", runId: "new", expiresAt: Date.now() + 10000 }, createRequire(import.meta.url));
-  const cwd = path.join(root, "runtime", "canary-workspaces", "new", "claude");
+  const cwd = path.join(root, "runtime", "canary-workspaces", "claude");
   let starts = 0;
   const renderer = async (method, args) => {
     if (method === "getSessionList") return { sessions: [{ sessionId: "protected", model: "haiku-test" }] };
     if (method === "start") {
       starts++;
       assert.equal(args[0].cwd, cwd);
+      // Pre-approves only the bridge receipt tools; never a permission mode.
+      assert.equal(args[0].permissionMode, undefined);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cwd, ".claude/settings.json"), "utf8")), {
+        permissions: { allow: ["mcp__desktop-bridge__bridge_self", "mcp__desktop-bridge__bridge_ack", "mcp__desktop-bridge__bridge_reply"] },
+      });
       // Never borrows the model of another open chat (here a protected one).
       assert.equal(args[0].model, "claude-haiku-5-5");
       assert.match(args[0].message, /bridge_ack and, when requested, bridge_reply/);
@@ -279,7 +284,7 @@ test("Claude archive capability verifies round-trip LocalSessions.archive/unarch
     { root, app: "claude", runId: "archrun1234", threadId: "local_user_supplied", expiresAt: Date.now() + 60_000 },
     createRequire(import.meta.url),
   );
-  const cwd = path.join(root, "runtime/canary-workspaces/archrun1234/claude");
+  const cwd = path.join(root, "runtime/canary-workspaces/claude");
   const state = { isArchived: false, isRunning: false, turnRunning: false };
   const calls = [];
   const renderer = async (method, args) => {
@@ -446,7 +451,7 @@ test("idle-maintenance opt-in lets the Codex reload check observe protected chat
   };
   const run = (idleProtectedMaintenance) => {
     const ops = operations({ app: "codex", root, adapterRoot, threadId: "dedicated", runId: "fixture",
-      expiresAt: Date.now() + 60_000, idleProtectedMaintenance }, createRequire(import.meta.url));
+      expiresAt: Date.now() + 60_000, idleProtectedMaintenance, idleSettleMs: 0 }, createRequire(import.meta.url));
     ops.bound(connection, {
       readThread: async (id) => ({ thread: { status: { type: id === "protected" && protectedBusy ? "active" : "idle" } } }),
       getThreadExecutionState: () => ({}),
@@ -455,11 +460,43 @@ test("idle-maintenance opt-in lets the Codex reload check observe protected chat
     return ops.codex("mcp");
   };
   await assert.rejects(run(false), /protected/);
-  await assert.rejects(run(true), /active or awaiting approval/);
+  await assert.rejects(run(true), /active or awaiting approval \(protected protected:active\)/);
   assert.equal(reloads, 0);
   protectedBusy = false;
   await assert.rejects(run(false), /protected/);
   assert.equal(reloads, 0);
   assert.equal((await run(true)).verified, "tool-call");
+  assert.equal(reloads, 1);
+});
+test("Codex reload check waits for a validation chat that is still settling before reloading", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cap-reload-settle-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const adapterRoot = path.join(root, "adapter");
+  fs.mkdirSync(adapterRoot);
+  fs.writeFileSync(path.join(adapterRoot, "helper-binding.cjs"), "exports.loadedThreadIds=async()=>['dedicated']");
+  fs.writeFileSync(path.join(adapterRoot, "execution-policy.cjs"), "module.exports={}");
+  let reloads = 0, samples = 0;
+  const connection = {
+    sendAppServerRequest: async (name) => {
+      if (name === "config/mcpServer/reload") { reloads++; return {}; }
+      if (name === "mcpServerStatus/list") return { data: [{ name: "desktop-bridge", tools: { bridge_self: {} } }] };
+      return { content: [{ text: JSON.stringify({ app: "codex", threadId: "dedicated", worker: { status: "current" } }) }] };
+    },
+  };
+  const run = (idleSettleMs) => {
+    const ops = operations({ app: "codex", root, adapterRoot, threadId: "dedicated", runId: "fixture",
+      expiresAt: Date.now() + 60_000, idleSettleMs, idlePollMs: 1 }, createRequire(import.meta.url));
+    ops.bound(connection, {
+      readThread: async () => ({ thread: { status: { type: "idle" } } }),
+      getThreadExecutionState: () => ({ inProgress: ++samples <= 3 }),
+      getConversation: () => ({}),
+    });
+    return ops.codex("mcp");
+  };
+  await assert.rejects(run(0), /\(dedicated validation:inProgress\)/);
+  assert.equal(reloads, 0);
+  samples = 0;
+  assert.equal((await run(5_000)).verified, "tool-call");
+  assert.equal(samples, 4);
   assert.equal(reloads, 1);
 });

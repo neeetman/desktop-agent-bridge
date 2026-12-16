@@ -119,6 +119,10 @@ export class PipeRpc extends EventEmitter {
 export function unwrapTool(result) {
   const blocks = result.contentItems ?? result.content ?? [];
   const text = blocks.filter(block => typeof block.text === 'string').map(block => block.text).join('\n');
+  // An explicit native failure (for example "Could not determine whether Codex thread
+  // ... exists. Unavailable or failed hosts: durable") concerns that one call, never
+  // the tool contract, even when its text happens to be JSON.
+  if (result.success === false) throw Object.assign(new Error(text || 'Native tool reported failure'), {code: 'NATIVE_TOOL_FAILED'});
   let data;
   try { data = JSON.parse(text); } catch { throw new Error(text || 'Native tool returned no JSON result'); }
   if (result.isError === true || result.error) throw new Error(text || JSON.stringify(result.error));
@@ -292,7 +296,13 @@ export class DesktopTools {
     }
     if (tool === 'list_threads') this.cacheThreadList(value);
     if (tool === 'read_thread') {
-      if (!value.thread || !Array.isArray(value.turns)) throw compatError('CONTRACT_MISMATCH', 'Native read_thread response changed');
+      if (!value.thread || !Array.isArray(value.turns)) {
+        // A reply that only reports an error is about this chat; only an unexplained
+        // shape change counts as a contract mismatch that blocks every Codex read.
+        const reported = value?.error ?? value?.message;
+        if (!value?.thread && reported) throw Object.assign(new Error(typeof reported === 'string' ? reported : JSON.stringify(reported)), {code: 'THREAD_READ_FAILED', status: 502});
+        throw compatError('CONTRACT_MISMATCH', 'Native read_thread response changed');
+      }
       if (value.thread.id && typeof value.thread.hostId === 'string' && value.thread.hostId) this.threadHosts.set(value.thread.id, value.thread.hostId);
     }
     return value;

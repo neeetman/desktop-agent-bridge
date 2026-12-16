@@ -2,13 +2,12 @@
 module.exports = function operations(config, req) {
   const fs = req("node:fs"),
     path = req("node:path");
-  const cwd = path.join(
-    config.root,
-    "runtime",
-    "canary-workspaces",
-    config.runId,
-    config.app,
-  );
+  // Claude reads a workspace's .claude/settings.json only once the folder is trusted,
+  // so Claude validation chats share one fixed folder the operator trusts once; a
+  // per-run folder would never be trusted and its tool allowlist would be ignored.
+  const cwd = config.app === "claude"
+    ? path.join(config.root, "runtime", "canary-workspaces", "claude")
+    : path.join(config.root, "runtime", "canary-workspaces", config.runId, config.app);
   // Validation chats run on the cheapest suitable models; the readback must match.
   const CODEX_MODEL = "gpt-6.1-terra", CODEX_EFFORT = "low", CLAUDE_MODEL = "claude-haiku-5-5";
   let created, connection, manager;
@@ -49,6 +48,23 @@ module.exports = function operations(config, req) {
     fs.mkdirSync(cwd, { recursive: true });
     return cwd;
   }
+  // The Claude validation chat must answer receipts without stopping on a permission
+  // prompt, but it reads peer-sent text, so it is never given full access: project
+  // settings in its dedicated workspace pre-approve only the bridge receipt tools.
+  const CLAUDE_ALLOWED_TOOLS = ["bridge_self", "bridge_ack", "bridge_reply"]
+    .map((tool) => "mcp__desktop-bridge__" + tool);
+  function claudeToolAllowlist() {
+    const file = path.join(cwd, ".claude", "settings.json");
+    const body = JSON.stringify({ permissions: { allow: CLAUDE_ALLOWED_TOOLS } }, null, 2) + "\n";
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    try {
+      fs.writeFileSync(file, body, { flag: "wx" });
+    } catch (e) {
+      if (e.code !== "EEXIST" || fs.readFileSync(file, "utf8") !== body)
+        throw Error("Claude validation workspace already has different settings; inspect before retrying");
+    }
+    return file;
+  }
   function bound(c, m) {
     connection = c;
     manager = m;
@@ -64,16 +80,39 @@ module.exports = function operations(config, req) {
     const permissions = (mode) => policy.nativePermissions(sandbox(mode), cwd);
     // observeOnly reads a loaded chat's state without acting on it, so a protected
     // chat may be observed; it still blocks unless it is idle.
+    const busyReason = async (id) => {
+      const status = (await manager.readThread(id, { includeTurns: false })).thread?.status?.type;
+      if (status !== "idle") return String(status ?? "unknown");
+      if ((await manager.getThreadExecutionState(id))?.inProgress) return "inProgress";
+      if ((await manager.getConversation(id))?.requests?.length) return "awaitingApproval";
+      return null;
+    };
     const idle = async (id, observeOnly = false) => {
       if (!observeOnly) guard(id);
       else guard(null, true);
-      const row = await manager.readThread(id, { includeTurns: false });
-      if (
-        row.thread?.status?.type !== "idle" ||
-        (await manager.getThreadExecutionState(id))?.inProgress ||
-        (await manager.getConversation(id))?.requests?.length
-      )
+      if (await busyReason(id))
         throw Error("DEFERRED: Codex chat active or awaiting approval");
+    };
+    // The global reload must see every loaded chat idle at once. Validation chats can
+    // still be settling right after their last receipt or resume, so poll for a short,
+    // bounded window instead of deferring on the first sample, and name what stayed busy.
+    const allLoadedIdle = async () => {
+      const binding = req(path.join(config.adapterRoot, "helper-binding.cjs"));
+      const settleMs = config.idleSettleMs ?? 30_000, pollMs = config.idlePollMs ?? 500;
+      const deadline = Date.now() + settleMs;
+      for (;;) {
+        guard(null, true);
+        const busy = [];
+        for (const id of await binding.loadedThreadIds(connection)) {
+          const reason = await busyReason(id);
+          if (reason) busy.push(id + " " + (createdIds.has(id) || id === config.threadId ? "validation"
+            : protectedList().includes(id) ? "protected" : "other") + ":" + reason);
+        }
+        if (!busy.length) return;
+        if (Date.now() >= deadline)
+          throw Error("DEFERRED: Codex chat active or awaiting approval (" + busy.join(", ") + ")");
+        await new Promise((r) => setTimeout(r, pollMs));
+      }
     };
     if (method === "create") {
       guard(config.threadId);
@@ -222,10 +261,7 @@ module.exports = function operations(config, req) {
     if (method === "mcp") {
       guard(null, true);
       const threadId = config.threadId ?? created;
-      const loaded = await req(
-        path.join(config.adapterRoot, "helper-binding.cjs"),
-      ).loadedThreadIds(connection);
-      for (const id of loaded) await idle(id, true);
+      await allLoadedIdle();
       const request = (name, args) =>
         connection.sendAppServerRequest(name, args);
       guard(null, true);
@@ -329,6 +365,7 @@ module.exports = function operations(config, req) {
     if (method === "create") {
       once(method);
       workspace();
+      claudeToolAllowlist();
       const list = await renderer("getSessionList", []);
       const before = new Set(list.sessions.map((s) => s.sessionId));
       const model = CLAUDE_MODEL;
