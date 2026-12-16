@@ -57,7 +57,7 @@ def archive(runtime,archive_root,items):
 # state (possibly with credentials), so it is removed rather than archived.
 TEMP=re.compile(r'.+\.json\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp')
 def orphan_temps(runtime,minutes=60,now=None):
- runtime=runtime.resolve();now=now or datetime.datetime.now(datetime.timezone.utc).timestamp()
+ now=now or datetime.datetime.now(datetime.timezone.utc).timestamp()
  return [file for file in runtime.rglob('*.tmp') if file.is_file() and TEMP.fullmatch(file.name) and now-file.stat().st_mtime>=minutes*60]
 def remove_temps(runtime,files):
  removed=0
