@@ -12,7 +12,13 @@ test('read results shorten long strings and drop older turns to fit one envelope
   assert.equal(result.turns[0].id, 0, 'newest turns are kept first');
   assert.ok(result.truncated);
   const small = boundedTurns([{ id: 'a', text: 'short' }], {});
-  assert.deepEqual(small, { turns: [{ id: 'a', text: 'short' }], returnedTurns: 1, availableTurns: 1, truncatedStrings: 0, truncated: false });
+  assert.deepEqual(small, { turns: [{ id: 'a', text: 'short' }], returnedTurns: 1, availableTurns: 1, truncatedStrings: 0, droppedItems: 0, truncated: false });
+  // One huge turn keeps its newest items instead of disappearing.
+  const huge = boundedTurns([{ id: 'big', items: Array.from({ length: 40 }, (_, i) => ({ n: i, text: 'z'.repeat(7000) })) }]);
+  assert.equal(huge.returnedTurns, 1);
+  assert.equal(huge.turns[0].items.at(-1).n, 39);
+  assert.ok(huge.droppedItems > 0 && huge.turns[0].droppedEarlierItems === huge.droppedItems && huge.truncated);
+  assert.ok(Buffer.byteLength(JSON.stringify(huge.turns)) <= READ_LIMITS.maxBytes);
   assert.equal(boundedTurns(undefined).returnedTurns, 0);
 });
 

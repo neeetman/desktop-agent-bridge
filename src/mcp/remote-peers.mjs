@@ -34,8 +34,18 @@ export function boundedTurns(turns, { turnLimit = READ_LIMITS.defaultTurns, limi
   const wanted = Math.min(Math.max(1, Number.isSafeInteger(turnLimit) ? turnLimit : limits.defaultTurns), limits.maxTurns);
   let kept = (Array.isArray(turns) ? turns : []).slice(0, wanted).map(shorten);
   const available = Array.isArray(turns) ? turns.length : 0;
-  while (kept.length && Buffer.byteLength(JSON.stringify(kept)) > limits.maxBytes) kept = kept.slice(0, -1);
-  return { turns: kept, returnedTurns: kept.length, availableTurns: available, truncatedStrings, truncated: truncatedStrings > 0 || kept.length < Math.min(wanted, available) };
+  const size = value => Buffer.byteLength(JSON.stringify(value));
+  while (kept.length > 1 && size(kept) > limits.maxBytes) kept = kept.slice(0, -1);
+  // The newest turn alone is too large: keep its latest items so the newest replies stay visible.
+  let droppedItems = 0;
+  if (kept.length === 1 && size(kept) > limits.maxBytes && Array.isArray(kept[0].items)) {
+    const turn = { ...kept[0], items: [...kept[0].items] };
+    while (turn.items.length > 1 && size([turn]) > limits.maxBytes) { turn.items.shift(); droppedItems++; }
+    turn.droppedEarlierItems = droppedItems; kept = [turn];
+  }
+  if (kept.length && size(kept) > limits.maxBytes) kept = [];
+  return { turns: kept, returnedTurns: kept.length, availableTurns: available, truncatedStrings, droppedItems,
+    truncated: truncatedStrings > 0 || droppedItems > 0 || kept.length < Math.min(wanted, available) };
 }
 const error = (status, code, message) => Object.assign(new Error(message), { status, code, dispatchNotStarted: true, dispatchStage: 'notStarted' });
 const sameThread = (a, b) => a.app === b.app && a.threadId === b.threadId;
