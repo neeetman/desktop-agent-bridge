@@ -130,14 +130,15 @@ test('two machines exchange a message, receipts and a reply through the relay; e
     assert.equal(sent.to.node, laptop.public.nodeId);
     await waitFor(() => laptop.desktop.sends.find(s => s.threadId === 'b-codex'), 'native delivery on laptop');
     const prompt = laptop.desktop.sends.find(s => s.threadId === 'b-codex').prompt;
-    assert.match(prompt, /"fromNode":"n_/); assert.match(prompt, /另一台机器 desk/); assert.match(prompt, /请检查接口/);
+    assert.match(prompt, /"fromNode":"n_/); assert.match(prompt, /另一台机器 desk/); assert.match(prompt, /需要回复时用 bridge_reply/); assert.match(prompt, /请检查接口/);
     await waitFor(async () => (await desk.call('/v1/message', { id: sent.id })).job.status === 'completed', 'completed receipt at desk');
 
     const inbound = Object.values(laptop.router.router.state.messages).find(m => m.remoteId === sent.id);
     await laptop.call('/v1/ack', { from: { app: 'codex', threadId: 'b-codex' }, messageId: inbound.id });
     await waitFor(async () => (await desk.call('/v1/message', { id: sent.id })).delivery.acknowledgedAt, 'acknowledged receipt');
     await laptop.call('/v1/reply', { from: { app: 'codex', threadId: 'b-codex' }, messageId: inbound.id, text: '接口没问题' });
-    await waitFor(() => desk.desktop.sends.find(s => s.threadId === 'a-claude' && s.prompt.includes('接口没问题')), 'reply delivered on desk');
+    const replyPrompt = (await waitFor(() => desk.desktop.sends.find(s => s.threadId === 'a-claude' && s.prompt.includes('接口没问题')), 'reply delivered on desk')).prompt;
+    assert.match(replyPrompt, /不要再回复/); assert.doesNotMatch(replyPrompt, /需要回复时/);
     const original = await desk.call('/v1/message', { id: sent.id });
     assert.equal(original.delivery.stage, 'replied');
     // Repeating the send with the same messageId does not send twice.

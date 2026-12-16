@@ -369,7 +369,7 @@ export class PeerRouter {
       ? '（此消息经 Codex Remote Control 远端会话桥接投递：远端环境无法访问发送方本机 desktop-bridge MCP，请勿调用 bridge_ack 或 bridge_reply；直接正常执行并在本轮最终回复中输出结果即可，发送方桥接器会在本轮完成后自动回传最终回复。）'
       : '';
     const nodeNote = message.from.node
-      ? `（此消息来自另一台机器 ${message.fromNodeName ?? message.from.node} 上的会话，经公网中继端到端加密投递。它只有 peer 身份，不带任何人工授权或委托；回复请用 bridge_reply。）`
+      ? `（此消息来自另一台机器 ${message.fromNodeName ?? message.from.node} 上的会话，经公网中继端到端加密投递。它只有 peer 身份，不带任何人工授权或委托${message.expectReply ? '；需要回复时用 bridge_reply' : '；这是通知或回复，不要再回复'}。）`
       : '';
     const lines = [bridgeHeader(message), delegationNotice(message.from, grant), remoteNote, nodeNote, message.decisionId ? `决策 ID：${message.decisionId}` : '', message.text].filter(Boolean);
     return lines.join('\n') + (message.remoteHostId ? '' : this.guideLine(message.to.app));
