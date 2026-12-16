@@ -1,6 +1,6 @@
 # 多机会话通信：中继与控制端协议
 
-状态：**P0 协议模块与中继服务已实现并有离线测试；relay-link、router 接入与控制端 PWA 尚未实现**。本文定义多台机器之间的会话通信、公网中继和手机控制端的协议与信任边界。实现时以本文为准；与本文冲突的改动应先修订本文。
+状态：**P0 已实现；P1 的 relay-link、router 跨机收发、暴露清单、`bridge_nodes` 与 CLI 已实现并有离线端到端测试；控制端 PWA 与服务器部署尚未完成**。本文定义多台机器之间的会话通信、公网中继和手机控制端的协议与信任边界。实现时以本文为准；与本文冲突的改动应先修订本文。
 
 本文中的主机名、地址均为示例（`relay.example.net`）。具体部署的服务器地址属于运维配置，不写入仓库。
 
@@ -255,6 +255,13 @@ MCP 工具的变化：
 | `event` | 节点 → 控制端 | 新决策、待批任务、节点故障与恢复、未知结果 |
 | `command` | 控制端 → 节点 | 管理命令；需要人工授权的命令附 WebAuthn 断言（见第 11 节） |
 
+### 8.4 P1 实现范围
+
+- MCP 的 `bridge_send` 仍只列跨应用的 `toApp`，所以跨机同应用暂时不能从 MCP 发起；router 已按 8.2 处理，放开 schema 留到后续。
+- 跨机的 decision 与 `create_task` 返回 `REMOTE_DECISION_UNSUPPORTED` / `REMOTE_TASK_UNSUPPORTED`，留到 P2/P3。
+- 接收方给远程消息加一行说明：来自哪台机器、只有 peer 身份、不带授权。投递头带 `fromNode`/`fromNodeName`。
+- 回复跨机时不携带本机的消费回执（其中的消息 ID 对对方无意义）。
+
 ## 9. 投递语义与状态
 
 ### 9.1 状态
@@ -388,6 +395,19 @@ runtime/relay/audit.jsonl      远程命令、拒绝、名册变化的审计日�
 ```
 
 relay-link 崩溃或中继不可用时，本机桥接完全不受影响；跨机消息停留在 `queued`。
+
+### 13.1 本机操作
+
+```text
+desktop-agent-bridge relay init --name <本机名称> --relay wss://relay.example.net/v1/link --origin https://relay.example.net
+desktop-agent-bridge relay enroll     # 打印给手机打开的入网链接，等待最多 15 分钟
+desktop-agent-bridge relay status     # 配置、公钥、链路状态与暴露清单，不含私钥
+desktop-agent-bridge relay reset --yes
+```
+
+入网链接的形式是 `<relayOrigin>/#enroll=<base64url>`，内容为 `{v, relayUrl, nodeId, name, signPub, boxPub, code}`，不含私钥；`#` 之后的部分不会发给服务器。节点在中继上用 `enroll.wait` 帧等待（签名证明持有 `signPub` 对应的私钥），控制端用 `enroll.offer {nodeId, payload:{chain, mac}}` 发来名册链。入网成功后 `config.json` 写入 `meshId`，supervisor 随后才会启动 relay-link（心跳文件 `runtime/relay/heartbeat.json`）。
+
+relay-link 与 router 之间的本机接口（都需 router token）：`/v1/relay/status`、`/v1/relay/pending`、`/v1/relay/outbound`（`sealed`/`relayed`/`failed`；router 保存已封装的信封，崩溃后重发同一个 `eid`）、`/v1/relay/inbound`。MCP 侧另有 `/v1/relay/nodes` 与 `/v1/relay/threads`。
 
 ## 14. 威胁模型
 

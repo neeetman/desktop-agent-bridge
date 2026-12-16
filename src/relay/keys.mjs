@@ -1,6 +1,6 @@
 // Node and controller identities (docs/multi-node-relay.md §4.1–4.2).
 // WebCrypto only, so the controller PWA can share this module.
-import { b64u, fromB64u, base32, sha256Bytes, fail, isObject, requireString } from './encoding.mjs';
+import { b64u, fromB64u, base32, sha256Bytes, canonical, utf8, fail, isObject, requireString } from './encoding.mjs';
 
 const subtle = globalThis.crypto.subtle;
 const ED25519 = { name: 'Ed25519' }, X25519 = { name: 'X25519' };
@@ -8,6 +8,10 @@ const ES256 = { name: 'ECDSA', namedCurve: 'P-256' }, ES256_SIGN = { name: 'ECDS
 
 export const nodeIdFor = async signPub => 'n_' + base32(await sha256Bytes(signPub)).slice(0, 26);
 export const controllerIdFor = async devicePub => 'c_' + base32(await sha256Bytes(devicePub)).slice(0, 26);
+
+// What a member signs to log in to the relay (§6.1) or to wait for enrollment.
+export const authPayload = ({ relayOrigin, nonce, meshId, id, ts }) =>
+  utf8(canonical({ purpose: 'dab.relay-auth/1', relayOrigin, nonce, meshId, id, ts }));
 
 const exportRaw = async key => b64u(new Uint8Array(await subtle.exportKey('raw', key)));
 

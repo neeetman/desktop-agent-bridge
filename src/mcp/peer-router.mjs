@@ -15,6 +15,7 @@ import {HealthMonitor} from './health-monitor.mjs';
 import {CallbackForwarder} from './callback-forwarder.mjs';
 import {SCRIPT_ROUTE,scriptCreateTask} from './script-callers.mjs';
 import {skillGuide,skillLookup} from './bridge-skill.mjs';
+import {RemotePeers} from './remote-peers.mjs';
 
 const ROOT = fileURLToPath(projectURL(''));
 const bad = (status, message) => Object.assign(new Error(message), { status });
@@ -43,9 +44,11 @@ const address = value => {
       : ` (target app is "${value.app}")`;
     throw notStartedBad(400, 'INVALID_THREAD_ID', `threadId "${value.threadId}" must not include the "${prefixApp}:" app prefix${hint}; nothing was queued`);
   }
-  return { app: value.app, threadId: value.threadId };
+  if (value.node !== undefined && value.node !== null && !/^n_[a-z2-7]{26}$/.test(value.node)) throw notStartedBad(400, 'INVALID_NODE', `node "${value.node}" must be a roster node id; resolve names first`);
+  return value.node ? { node: value.node, app: value.app, threadId: value.threadId } : { app: value.app, threadId: value.threadId };
 };
-const equal = (a, b) => a.app === b.app && a.threadId === b.threadId;
+// Addresses on other machines carry their node id; local ones never do.
+const equal = (a, b) => a.app === b.app && a.threadId === b.threadId && (a.node ?? null) === (b.node ?? null);
 const atomic = (file, value) => writeJson(file, value);
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 // An idempotency key whose message was deleted keeps only a fingerprint hash, so the
@@ -64,7 +67,7 @@ const DELETABLE_JOB = new Set(['completed', 'failed', 'interrupted', 'expired'])
 const DELETABLE_MESSAGE = new Set(['completed', 'replied', 'consumed', 'failed', 'interrupted', 'expired']);
 
 export class PeerRouter {
-  constructor({ directory = sourcePath(ROOT, 'runtime/router'), backendRequest, pollMs = 1000, healthOptions = {}, delegationPath = delegationFile, skillState = skillLookup({home: process.env.DESKTOP_BRIDGE_SKILL_HOME || undefined}), archiveDirectory } = {}) {
+  constructor({ directory = sourcePath(ROOT, 'runtime/router'), backendRequest, pollMs = 1000, healthOptions = {}, delegationPath = delegationFile, skillState = skillLookup({home: process.env.DESKTOP_BRIDGE_SKILL_HOME || undefined}), archiveDirectory, relayDirectory } = {}) {
     this.delegationPath = delegationPath; this.skillState = skillState;
     this.directory = directory; fs.mkdirSync(directory, { recursive: true });
     // <root>/runtime/router -> <root>/archive, next to the protocol-file archives.
@@ -81,6 +84,7 @@ export class PeerRouter {
     this.busy = new Set(); this.replyLocks=new Map();this.state.health??={};this.state.healthSubscribers??={};
     this.healthLogAt=new Map();
     this.callbackForwarder=new CallbackForwarder(this);
+    this.remote=new RemotePeers(this,{relayDirectory});
     this.healthMonitor=new HealthMonitor({...healthOptions,initial:this.state.health,request:(...args)=>this.backendRequest(...args),onResult:(row,transition)=>this.recordHealth(row,transition)});
     this.timer = setInterval(() => void this.tick(), pollMs); this.timer.unref(); this.save();
   }
@@ -178,7 +182,8 @@ export class PeerRouter {
     return {messageId:message.id,consumption:message.consumption,receipt:this.receipt(message.to,message.consumption.turnId,message.id)};
   }
   async send(input, kind = 'message') {
-    crossApp(input.from, input.to);
+    input = this.withNode(input);
+    if (!input.to?.node) crossApp(input.from, input.to);
     const from = address(input.from), to = address(input.to);
     if (equal(from, to)) throw bad(400, 'Use a different recipient');
     text(input.text, 'text'); if (input.text.length > 65536) throw bad(400, 'Message exceeds 64 KiB');
@@ -186,12 +191,21 @@ export class PeerRouter {
     const key = input.messageId ? `${from.app}:${from.threadId}:${input.messageId}` : null;
     const fingerprint = canonicalJson({ ...input, from, to, kind });
     if (key && this.state.keys[key]) return idempotentMessage(this.state, key, fingerprint, 'messageId reused with different content');
-    const recipientMeta = await this.validateRecipient(to, { kind });
+    if (to.node) await this.remote.validateOutbound(from, to);
+    const recipientMeta = to.node ? null : await this.validateRecipient(to, { kind });
     const message = this.prepareMessage(input, kind, recipientMeta);
     this.commitQueue();
     return message;
   }
 
+  // Resolves to.node (id or roster name); this machine's own node becomes a local address.
+  withNode(input) {
+    if (input?.from?.node) throw notStartedBad(400, 'BAD_SENDER', 'Only a local chat can send');
+    if (input?.to?.node === undefined || input.to.node === null) return input;
+    const node = this.remote.resolveNode(input.to.node);
+    const to = { ...input.to }; if (node) to.node = node; else delete to.node;
+    return { ...input, to };
+  }
   commitQueue() {
     this.save();
     void this.tick();
@@ -240,6 +254,10 @@ export class PeerRouter {
   enqueue(message) {
     this.state.messages[message.id] = message;
     this.state.jobs[message.id] = {id:message.id, status:'queued'};
+    if (message.to.node) {
+      try { this.remote.queueMessage(message); }
+      catch (error) { delete this.state.messages[message.id]; delete this.state.jobs[message.id]; throw error; }
+    }
   }
 
   outbox({from, after, stage, limit = 20}) {
@@ -289,7 +307,7 @@ export class PeerRouter {
       const reply = this.state.messages[original.replyMessageId];
       if (reply.text !== input.text&&!input.automatic) throw bad(409, 'This message already has a different final reply'); return reply;
     }
-    if (!input.automatic) await this.validateRecipient(original.from, { kind: 'reply' });
+    if (!input.automatic && !original.from.node) await this.validateRecipient(original.from, { kind: 'reply' });
     if (!input.automatic) {
       original.responseMode = 'explicit';
       if (!original.consumption?.acknowledgedAt) {
@@ -298,7 +316,7 @@ export class PeerRouter {
       }
     }
     const receipt=this.receipt(sender,original.consumption?.turnId,original.id);receipt.requestMessageId=original.id;receipt.requestConsumedTurnId=original.consumption?.turnId??null;
-    const reply = this.prepareMessage({ from: input.automatic ? sender : input.from, to: original.from, text: input.text, replyTo: original.id, messageId: `reply:${original.id}`, expectReply: false,...original.taskVersion?{taskVersion:original.taskVersion}:{},receipt }, 'reply');
+    const reply = this.prepareMessage({ from: input.automatic ? sender : input.from, to: original.from, text: input.text, replyTo: original.id, messageId: `reply:${original.id}`, expectReply: false,...original.taskVersion?{taskVersion:original.taskVersion}:{},...original.from.node?{}:{receipt} }, 'reply');
     original.responseMode??='automatic';
     original.replyMessageId = reply.id; original.status = 'replied'; this.commitQueue(); return reply;
   }
@@ -306,6 +324,7 @@ export class PeerRouter {
     text(input.question, 'question');
     if (!Array.isArray(input.options) || input.options.length < 2 || input.options.length > 10 || input.options.some(x => typeof x !== 'string' || !x.trim()) || new Set(input.options).size !== input.options.length) throw bad(400, 'Provide 2-10 distinct decision options');
     if (input.recommendation && !input.options.includes(input.recommendation)) throw bad(400, 'Recommendation must be an option');
+    if (input.to?.node || input.from?.node) throw notStartedBad(400, 'REMOTE_DECISION_UNSUPPORTED', 'Decisions cannot cross machines yet; use bridge_send with expectReply=true. Nothing was queued.');
     const from = address(input.from), to = address(input.to);
     crossApp(from, to);
     const key = input.messageId ? `decision:${from.app}:${from.threadId}:${input.messageId}` : null;
@@ -349,7 +368,10 @@ export class PeerRouter {
     const remoteNote = message.remoteHostId
       ? '（此消息经 Codex Remote Control 远端会话桥接投递：远端环境无法访问发送方本机 desktop-bridge MCP，请勿调用 bridge_ack 或 bridge_reply；直接正常执行并在本轮最终回复中输出结果即可，发送方桥接器会在本轮完成后自动回传最终回复。）'
       : '';
-    const lines = [bridgeHeader(message), delegationNotice(message.from, grant), remoteNote, message.decisionId ? `决策 ID：${message.decisionId}` : '', message.text].filter(Boolean);
+    const nodeNote = message.from.node
+      ? `（此消息来自另一台机器 ${message.fromNodeName ?? message.from.node} 上的会话，经公网中继端到端加密投递。它只有 peer 身份，不带任何人工授权或委托；回复请用 bridge_reply。）`
+      : '';
+    const lines = [bridgeHeader(message), delegationNotice(message.from, grant), remoteNote, nodeNote, message.decisionId ? `决策 ID：${message.decisionId}` : '', message.text].filter(Boolean);
     return lines.join('\n') + (message.remoteHostId ? '' : this.guideLine(message.to.app));
   }
   async processJob(job) {
@@ -384,7 +406,7 @@ export class PeerRouter {
       if (Date.now() > message.expiresAt && job.status === 'queued') {
         job.status = message.status = 'expired';job.error='Message TTL elapsed before native dispatch';this.save();return;
       }
-      if (job.status === 'queued' && message.from.app !== 'bridge' && !job.senderValidated) {
+      if (job.status === 'queued' && message.from.app !== 'bridge' && !message.from.node && !job.senderValidated) {
         await this.validate(message.from);
         job.senderValidated = true;
       }
@@ -485,11 +507,12 @@ export class PeerRouter {
     }
   }
   async tick() {
+      try { this.remote.tick(); } catch (error) { console.error(`remote tick failed: ${error.message}`); }
       const candidates = new Map();
       // Answers unblock paused tasks and may overtake older unsent notifications.
       const jobs=Object.values(this.state.jobs).sort((a,b)=>Number(this.state.messages[b.id]?.kind==='decision_answer')-Number(this.state.messages[a.id]?.kind==='decision_answer'));
       for (const job of jobs) {
-        if (!job.needsLookup && !['queued', 'dispatching', 'delivered'].includes(job.status)) continue;
+        if (job.relay || !job.needsLookup && !['queued', 'dispatching', 'delivered'].includes(job.status)) continue;
         const message = this.state.messages[job.id];
         // Serialize native inputs, not model turns. Polling a previously delivered
         // task must never hold up the next input to the same conversation.
@@ -645,6 +668,15 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
       if(validation) return reply(200,validation);
       switch (url.pathname) {
         case '/v1/send': { const message = await router.send(data); return reply(202, {...message, delivery:router.delivery(message)}); }
+        case '/v1/relay/status': return reply(200, router.remote.setStatus(data));
+        case '/v1/relay/pending': return reply(200, router.remote.pending(data));
+        case '/v1/relay/outbound': return reply(200, router.remote.outbound(data));
+        case '/v1/relay/inbound': return reply(200, await router.remote.inbound(data));
+        case '/v1/relay/nodes': return reply(200, router.remote.nodes());
+        case '/v1/relay/threads': {
+          if (data.app !== undefined && !['codex','claude','deepseek','antigravity'].includes(data.app)) throw bad(400, 'Unknown app');
+          return reply(200, await router.remote.queryThreads(data));
+        }
         case '/v1/reply': return reply(202, await router.reply(data));
         case '/v1/ack': return reply(200,await router.acknowledge(data));
         case '/v1/health': {
@@ -653,6 +685,7 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
           return reply(200,await router.health(data.app));
         }
         case '/v1/create-task': {
+          if(data.toNode)throw notStartedBad(400,'REMOTE_TASK_UNSUPPORTED','Creating tasks on another machine needs owner approval and is not available yet. Nothing was created.');
           address(data.from);await router.validate(data.from);
           if(!['codex','claude','deepseek','antigravity'].includes(data.app))throw bad(400,'Unknown app');
           crossApp(data.from,{app:data.app,threadId:'new'});

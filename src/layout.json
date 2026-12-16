@@ -95,6 +95,10 @@
     "webauthn.mjs": "src/relay/webauthn.mjs",
     "roster.mjs": "src/relay/roster.mjs",
     "commands.mjs": "src/relay/commands.mjs",
-    "relay-server.mjs": "src/relay/relay-server.mjs"
+    "relay-server.mjs": "src/relay/relay-server.mjs",
+    "exposure.mjs": "src/relay/exposure.mjs",
+    "node-store.mjs": "src/relay/node-store.mjs",
+    "relay-link.mjs": "src/relay/relay-link.mjs",
+    "remote-peers.mjs": "src/mcp/remote-peers.mjs"
   }
 }

@@ -19,9 +19,11 @@ export async function callPeerTool(name, args, { request, self, identity, caller
   const knownCaller = ALL_APPS.includes(callerApp) ? callerApp : null;
   switch (name) {
     case 'bridge_self': return identity(args);
+    case 'bridge_nodes': return request('/v1/relay/nodes', {});
     case 'bridge_list_threads': {
       if (knownCaller && args.app === knownCaller) throw sameAppError(knownCaller, 'bridge_list_threads');
-      const query = new URLSearchParams(Object.entries(args).filter(([k, v]) => k !== 'app' && v !== undefined));
+      if (args.node) return request('/v1/relay/threads', { node: args.node, app: args.app && args.app !== 'all' ? args.app : undefined, q: args.q, limit: args.limit });
+      const query = new URLSearchParams(Object.entries(args).filter(([k, v]) => k !== 'app' && k !== 'node' && v !== undefined));
       const apps = args.app && args.app !== 'all' ? [args.app] : ALL_APPS.filter(app => app !== knownCaller);
       const results = await Promise.allSettled(apps.map(async app => ({ app, ...await request('/v1/native', { app, route: `/v1/threads?${query}` }) })));
       return { results: results.map((r, i) => r.status === 'fulfilled' ? r.value : { app: apps[i], error: r.reason.message }) };
@@ -46,7 +48,7 @@ export async function callPeerTool(name, args, { request, self, identity, caller
       const from = await self(args);
       const messageId = args.messageId ?? crypto.randomUUID();
       try {
-        return await request('/v1/send', {from, to:{app:args.toApp,threadId:args.toThreadId},
+        return await request('/v1/send', {from, to:{app:args.toApp,threadId:args.toThreadId,...(args.toNode?{node:args.toNode}:{})},
           text:args.text, expectReply:args.expectReply, messageId, taskVersion:args.taskVersion});
       } catch(error) {
         if (error.status || !(['TimeoutError','AbortError'].includes(error.name) ||

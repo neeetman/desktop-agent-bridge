@@ -1,0 +1,272 @@
+// Cross-machine messaging for the peer router (docs/multi-node-relay.md §8–10).
+// The router keeps message semantics; relay-link moves sealed envelopes.
+// Outbound: messages/replies to {node,...} become relay items instead of native jobs.
+// Inbound: the link posts opened envelopes here; this side validates exposure,
+// queues native delivery and reports receipts back to the sender node.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { canonicalJson } from '../core/contracts.mjs';
+import { readJson } from '../lib/json-storage.mjs';
+import { validateExposure, exposed } from '../relay/exposure.mjs';
+
+const NODE_ID = /^n_[a-z2-7]{26}$/;
+const APPS = ['codex', 'claude', 'deepseek', 'antigravity'];
+const RECEIPT_STAGES = new Set(['delivered', 'completed', 'acknowledged', 'unknown', 'failed', 'expired', 'interrupted']);
+const TERMINAL = new Set(['completed', 'failed', 'unknown', 'expired', 'interrupted']);
+const RANK = { queued: 0, relayed: 1, accepted: 2, delivered: 3 };
+const SKEW_MS = 5 * 60 * 1000, RECEIPT_TTL_MS = 7 * 24 * 3600 * 1000, QUERY_TTL_MS = 2 * 60 * 1000;
+const error = (status, code, message) => Object.assign(new Error(message), { status, code, dispatchNotStarted: true, dispatchStage: 'notStarted' });
+const sameThread = (a, b) => a.app === b.app && a.threadId === b.threadId;
+
+export class RemotePeers {
+  constructor(router, { relayDirectory, queryTimeoutMs = 15000 } = {}) {
+    this.router = router; this.queryTimeoutMs = queryTimeoutMs;
+    this.relayDirectory = relayDirectory ?? path.resolve(router.directory, '..', 'relay');
+    router.state.relay ??= {};
+    this.state = router.state.relay; this.state.items ??= {}; this.state.seen ??= {};
+    this.waiters = new Map();
+  }
+  get self() { return this.state.status?.self?.nodeId ?? null; }
+  exposure() { return validateExposure(readJson(path.join(this.relayDirectory, 'exposure.json'), null)); }
+  protectedIds() { try { return JSON.parse(fs.readFileSync(path.join(this.router.directory, 'protected-threads.json'))).threadIds ?? []; } catch { return []; } }
+  nodeEntry(id) { return this.state.status?.nodes?.find(node => node.nodeId === id) ?? null; }
+
+  // Accepts a node id or roster name; returns the id, or null for this machine.
+  resolveNode(nameOrId) {
+    if (nameOrId === undefined || nameOrId === null || nameOrId === '') return null;
+    const status = this.state.status;
+    if (!status?.self) throw error(503, 'RELAY_NOT_CONFIGURED', 'This machine has not joined a relay mesh (no relay-link status); cross-machine messages are unavailable. Nothing was queued.');
+    const node = status.nodes.find(entry => entry.nodeId === nameOrId || entry.name === nameOrId);
+    if (!node) throw error(404, 'UNKNOWN_NODE', `Node "${nameOrId}" is not in this machine's roster; use bridge_nodes. Nothing was queued.`);
+    return node.nodeId === status.self.nodeId ? null : node.nodeId;
+  }
+
+  async validateOutbound(from, to) {
+    if (from.node) throw error(400, 'BAD_SENDER', 'Only a local chat can send');
+    await this.router.validate(from);
+    // Option A (§8.2): same app across machines goes through the native channel when this machine can reach the target.
+    if (from.app === to.app) {
+      let reachable = false;
+      try { reachable = !!(await this.router.backendRequest(to.app, `/v1/threads/${encodeURIComponent(to.threadId)}`))?.thread; } catch {}
+      if (reachable) throw error(400, 'NATIVE_CHANNEL_AVAILABLE', `${to.app} can already reach thread ${to.threadId} natively from this machine; use ${to.app}'s own session messaging. Nothing was queued.`);
+    }
+  }
+
+  // Called from PeerRouter.enqueue for messages addressed to another node.
+  queueMessage(message) {
+    const self = this.self;
+    if (!self) throw error(503, 'RELAY_NOT_CONFIGURED', 'relay identity unknown');
+    const job = this.router.state.jobs[message.id]; job.relay = true;
+    const from = { node: self, app: message.from.app, threadId: message.from.threadId };
+    let inner;
+    if (message.kind === 'message') {
+      inner = { kind: 'message', id: message.id, from, to: message.to,
+        body: { text: message.text, expectReply: message.expectReply, taskVersion: message.taskVersion ?? null, expiresAt: message.expiresAt, callerId: message.callerId ?? null } };
+    } else if (message.kind === 'reply') {
+      const original = this.router.state.messages[message.replyTo];
+      inner = { kind: 'reply', id: message.id, replyTo: original.remoteId, from, to: message.to, body: { text: message.text, taskVersion: message.taskVersion ?? null } };
+    } else throw error(400, 'REMOTE_KIND_UNSUPPORTED', `${message.kind} cannot cross machines yet`);
+    this.state.items[message.id] = { id: message.id, to: message.to.node, inner, status: 'pending', createdAt: Date.now(), expiresAt: message.expiresAt };
+  }
+  queueItem(to, inner, ttlMs) {
+    const id = inner.id;
+    this.state.items[id] = { id, to, inner, status: 'pending', createdAt: Date.now(), expiresAt: Date.now() + ttlMs };
+    return id;
+  }
+  receipt(message, stage, extra = {}) {
+    this.queueItem(message.from.node, { kind: 'receipt', id: crypto.randomUUID(), from: { node: this.self }, ref: message.remoteId, stage, at: new Date().toISOString(), ...extra }, RECEIPT_TTL_MS);
+  }
+
+  // ---- link-facing endpoints ----
+  setStatus(status) {
+    if (!NODE_ID.test(status?.self?.nodeId ?? '') || !Array.isArray(status.nodes)) throw error(400, 'BAD_STATUS', 'relay status needs self and nodes');
+    this.state.status = status; this.router.save();
+    return { ok: true };
+  }
+  pending({ limit = 20 } = {}) {
+    this.expireItems();
+    const items = Object.values(this.state.items).filter(item => ['pending', 'sealed'].includes(item.status))
+      .sort((a, b) => a.createdAt - b.createdAt).slice(0, Math.min(Math.max(1, limit), 100))
+      .map(({ id, to, inner, env, expiresAt }) => ({ id, to, inner, env: env ?? null, expiresAt }));
+    return { items };
+  }
+  outbound({ id, status, env, eid, code, message: detail }) {
+    const item = this.state.items[id];
+    if (!item) return { ok: true, gone: true };
+    const message = this.router.state.messages[id], job = this.router.state.jobs[id];
+    if (status === 'sealed') { item.env = env; item.status = 'sealed'; }
+    else if (status === 'relayed') {
+      delete this.state.items[id];
+      if (job?.relay && job.status === 'queued') { job.status = message.status = 'relayed'; job.eid = eid; message.relayedAt = new Date().toISOString(); }
+    } else if (status === 'failed') {
+      delete this.state.items[id];
+      if (job?.relay && !TERMINAL.has(job.status)) { job.status = message.status = 'failed'; job.error = detail ?? code; job.lastErrorCode = code; }
+    } else throw error(400, 'BAD_STATUS', 'status must be sealed, relayed or failed');
+    this.router.save();
+    return { ok: true };
+  }
+
+  async inbound({ from, fromName, eid, expiresAt, inner }) {
+    if (this.state.seen[eid]) return { duplicate: true };
+    if (!NODE_ID.test(from ?? '')) throw error(400, 'UNSUPPORTED_SENDER', 'controller commands are not supported yet');
+    if (inner?.from?.node !== from) throw error(400, 'SENDER_MISMATCH', 'inner sender does not match the envelope');
+    switch (inner.kind) {
+      case 'message': await this.acceptMessage(from, fromName, inner); break;
+      case 'reply': this.acceptReply(from, inner); break;
+      case 'receipt': this.applyReceipt(from, inner); break;
+      case 'query': await this.answerQuery(from, fromName, inner); break;
+      case 'query.result': this.waiters.get(inner.ref)?.(inner.body); this.waiters.delete(inner.ref); break;
+      default: throw error(400, 'REMOTE_KIND_UNSUPPORTED', `unsupported kind ${inner.kind}`);
+    }
+    this.state.seen[eid] = expiresAt ?? Date.now() + RECEIPT_TTL_MS;
+    this.router.commitQueue();
+    return { ok: true };
+  }
+
+  async acceptMessage(fromNode, fromName, inner) {
+    const key = `${fromNode}:${inner.from.app}:${inner.from.threadId}:${inner.id}`;
+    if (this.router.state.keys[key]) return;
+    const reject = code => this.queueItem(fromNode, { kind: 'receipt', id: crypto.randomUUID(), from: { node: this.self }, ref: inner.id, stage: 'rejected', code, at: new Date().toISOString() }, RECEIPT_TTL_MS);
+    const to = inner.to ?? {};
+    const text = inner.body?.text;
+    if (to.node !== this.self || !APPS.includes(to.app) || typeof to.threadId !== 'string' || !APPS.includes(inner.from.app) || typeof inner.from.threadId !== 'string') return reject('BAD_ADDRESS');
+    if (typeof text !== 'string' || !text.trim() || text.length > 65536) return reject('BAD_MESSAGE');
+    // Not exposed and nonexistent look the same to the sender (§10).
+    let thread;
+    try { thread = (await this.router.backendRequest(to.app, `/v1/threads/${encodeURIComponent(to.threadId)}`))?.thread; }
+    catch (failure) {
+      if (failure.status === 503) throw failure; // desktop service down: the link retries later
+      return reject('RECIPIENT_NOT_EXPOSED');
+    }
+    const peer = { nodeId: fromNode, name: fromName ?? this.nodeEntry(fromNode)?.name };
+    if (!thread || (thread.hostId && thread.hostId !== 'local') || (to.app === 'codex' && thread.kind && thread.kind !== 'codex') ||
+        !exposed(this.exposure(), { peer, app: to.app, thread: { id: to.threadId, cwd: thread.cwd, projectId: thread.projectId }, action: 'message', protectedIds: this.protectedIds() }))
+      return reject('RECIPIENT_NOT_EXPOSED');
+    const now = Date.now();
+    const message = {
+      id: crypto.randomUUID(), remoteId: inner.id, remoteOrigin: true, callerId: inner.body.callerId ?? null, explicitTtl: true, kind: 'message',
+      from: { node: fromNode, app: inner.from.app, threadId: inner.from.threadId }, fromNodeName: peer.name ?? null,
+      to: { app: to.app, threadId: to.threadId }, text, expectReply: inner.body.expectReply !== false, replyTo: null, decisionId: null,
+      status: 'queued', createdAt: new Date(now).toISOString(),
+      expiresAt: Math.min(Number.isSafeInteger(inner.body.expiresAt) ? inner.body.expiresAt : now + 3600000, now + RECEIPT_TTL_MS),
+      taskVersion: inner.body.taskVersion ?? null, sourceTurnId: null, receipt: null, consumption: { status: 'unconfirmed', turnId: null }, protocolVersion: 2,
+      lastReportedStage: 'accepted',
+    };
+    this.router.enqueue(message);
+    this.router.state.keys[key] = { id: message.id, fingerprint: canonicalJson(inner) };
+    this.receipt(message, 'accepted');
+  }
+
+  acceptReply(fromNode, inner) {
+    const original = this.router.state.messages[inner.replyTo];
+    if (!original || original.to.node !== fromNode || !sameThread(original.to, inner.from) || !sameThread(original.from, inner.to ?? {}) || original.from.node) return;
+    if (original.replyMessageId || !original.expectReply) return;
+    if (typeof inner.body?.text !== 'string' || !inner.body.text.trim()) return;
+    const reply = this.router.prepareMessage({ from: { node: fromNode, app: inner.from.app, threadId: inner.from.threadId }, to: original.from, text: inner.body.text,
+      replyTo: original.id, messageId: `reply:${original.id}`, expectReply: false, ...(original.taskVersion ? { taskVersion: original.taskVersion } : {}) }, 'reply');
+    reply.fromNodeName = this.nodeEntry(fromNode)?.name ?? null;
+    original.replyMessageId = reply.id; original.status = 'replied'; original.responseMode = 'explicit';
+    original.consumption = original.consumption?.acknowledgedAt ? original.consumption
+      : { status: 'acknowledged', acknowledgedAt: new Date().toISOString(), turnId: null, evidence: 'remote-reply' };
+  }
+
+  applyReceipt(fromNode, inner) {
+    const message = this.router.state.messages[inner.ref], job = this.router.state.jobs[inner.ref];
+    if (!message || !job?.relay || message.to.node !== fromNode) return;
+    const at = typeof inner.at === 'string' ? inner.at : new Date().toISOString();
+    if (inner.stage === 'acknowledged') {
+      if (!message.consumption?.acknowledgedAt) message.consumption = { status: 'acknowledged', acknowledgedAt: at, turnId: null, evidence: 'remote-receipt' };
+      if (!message.replyMessageId && ['delivered', 'accepted', 'relayed'].includes(message.status)) message.status = 'consumed';
+      return;
+    }
+    const late = job.status === 'expired' && job.relayExpired;
+    if (TERMINAL.has(job.status) && !late) return;
+    if (late) delete job.relayExpired;
+    const setStatus = status => { job.status = status; if (!message.replyMessageId && (message.status !== 'consumed' || TERMINAL.has(status))) message.status = status; };
+    switch (inner.stage) {
+      case 'accepted': case 'delivered':
+        if (late || RANK[inner.stage] > (RANK[job.status] ?? -1)) setStatus(inner.stage);
+        if (inner.stage === 'delivered') message.deliveredAt ??= at;
+        break;
+      case 'completed': message.deliveredAt ??= at; setStatus('completed'); break;
+      case 'rejected': setStatus('failed'); job.error = `Recipient node refused the message (${inner.code})`; job.lastErrorCode = inner.code; break;
+      case 'unknown': case 'failed': case 'expired': case 'interrupted':
+        setStatus(inner.stage); job.error = inner.error ?? `Remote delivery ${inner.stage}`; break;
+    }
+  }
+
+  async answerQuery(fromNode, fromName, inner) {
+    const body = inner.body ?? {}, results = [];
+    if (body.what !== 'threads') return;
+    const peer = { nodeId: fromNode, name: fromName ?? this.nodeEntry(fromNode)?.name }, config = this.exposure(), protectedIds = this.protectedIds();
+    const apps = APPS.includes(body.app) ? [body.app] : APPS;
+    const query = new URLSearchParams({ limit: String(Math.min(Number(body.limit) || 50, 50)), ...(typeof body.q === 'string' ? { q: body.q } : {}) });
+    for (const app of apps) {
+      if (!config.rules.some(rule => rule.app === app && rule.allow.includes('list'))) continue;
+      try {
+        const listed = await this.router.backendRequest(app, `/v1/threads?${query}`);
+        const threads = [...(listed.pinnedThreads ?? []), ...(listed.threads ?? [])]
+          .filter(thread => (!thread.hostId || thread.hostId === 'local') && exposed(config, { peer, app, thread: { id: thread.id, cwd: thread.cwd, projectId: thread.projectId }, action: 'list', protectedIds }))
+          .map(({ id, title, status, updatedAt }) => ({ id, title: title ?? null, status: typeof status === 'object' ? status?.type : status ?? null, updatedAt: updatedAt ?? null }));
+        results.push({ app, threads });
+      } catch (failure) { results.push({ app, error: failure.code ?? 'UNAVAILABLE' }); }
+    }
+    this.queueItem(fromNode, { kind: 'query.result', id: crypto.randomUUID(), from: { node: this.self }, ref: inner.id, body: { results } }, QUERY_TTL_MS);
+  }
+
+  // MCP: bridge_list_threads({node}).
+  async queryThreads({ node, app, q, limit }) {
+    const nodeId = this.resolveNode(node);
+    if (!nodeId) throw error(400, 'LOCAL_NODE', 'This is the local node; omit node to list local threads');
+    const id = crypto.randomUUID();
+    const answer = new Promise(resolve => {
+      this.waiters.set(id, resolve);
+      setTimeout(() => { if (this.waiters.delete(id)) resolve(null); }, this.queryTimeoutMs).unref?.();
+    });
+    this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body: { what: 'threads', app, q, limit } }, QUERY_TTL_MS);
+    this.router.save();
+    const body = await answer;
+    if (!body) return { node: nodeId, pending: true, code: 'NODE_NO_ANSWER', error: 'The node did not answer in time (offline, or nothing is exposed to this machine).' };
+    return { node: nodeId, results: body.results };
+  }
+
+  nodes() {
+    const status = this.state.status;
+    if (!status) return { configured: false, nodes: [] };
+    return { configured: true, connected: status.connected, self: status.self, meshId: status.meshId, rosterVersion: status.rosterVersion, updatedAt: status.at,
+      nodes: status.nodes.filter(node => node.nodeId !== status.self.nodeId) };
+  }
+
+  expireItems() {
+    const now = Date.now();
+    for (const item of Object.values(this.state.items)) {
+      if (item.status !== 'pending' || item.expiresAt > now) continue;
+      delete this.state.items[item.id];
+      const job = this.router.state.jobs[item.id], message = this.router.state.messages[item.id];
+      if (job?.relay && job.status === 'queued') { job.status = message.status = 'expired'; job.error = 'Message TTL elapsed before it reached the relay'; }
+    }
+  }
+
+  // Runs on every router tick.
+  tick() {
+    const now = Date.now();
+    let changed = false;
+    for (const message of Object.values(this.router.state.messages)) {
+      const job = this.router.state.jobs[message.id];
+      if (message.remoteOrigin && message.kind === 'message' && job) {
+        let stage = this.router.delivery(message).stage;
+        if (stage === 'delivered' && job.status === 'completed') stage = 'completed';
+        if (RECEIPT_STAGES.has(stage) && stage !== message.lastReportedStage) {
+          this.receipt(message, stage, job.error ? { error: String(job.error).slice(0, 500) } : {});
+          message.lastReportedStage = stage; changed = true;
+        }
+      } else if (job?.relay && job.status === 'relayed' && now > message.expiresAt + SKEW_MS) {
+        job.status = message.status = 'expired'; job.relayExpired = true; job.error = 'Recipient node did not accept the message before it expired';
+        changed = true;
+      }
+    }
+    for (const [eid, until] of Object.entries(this.state.seen)) if (until + SKEW_MS < now) { delete this.state.seen[eid]; changed = true; }
+    if (changed) this.router.save();
+  }
+}

@@ -1,6 +1,6 @@
 # 会话协作 MCP
 
-Codex、Claude 和 Antigravity 使用 `peer-client.mjs` 的 stdio MCP；DeepSeek 使用同一 Host 中的 `deepseek-plugin.mjs`。Antigravity 的所有会话共用一个 MCP 进程，身份取自每次 `tools/call` 的 `_meta`（`antigravity.google/conversation_id`），见 [Antigravity](antigravity.md)。当前共用工具目录有 **21 个工具**，已启动的旧 MCP worker 可能仍保留旧目录。
+Codex、Claude 和 Antigravity 使用 `peer-client.mjs` 的 stdio MCP；DeepSeek 使用同一 Host 中的 `deepseek-plugin.mjs`。Antigravity 的所有会话共用一个 MCP 进程，身份取自每次 `tools/call` 的 `_meta`（`antigravity.google/conversation_id`），见 [Antigravity](antigravity.md)。当前共用工具目录有 **22 个工具**，已启动的旧 MCP worker 可能仍保留旧目录。
 
 ## desktop-bridge skill
 
@@ -38,6 +38,10 @@ Codex、Claude 和 Antigravity 使用 `peer-client.mjs` 的 stdio MCP；DeepSeek
 桥接只用于跨应用通信。Claude→Claude、Codex→Codex 等同应用的发送、决策请求和新建任务会被路由器以 `SAME_APP_FORBIDDEN` 拒绝；同应用会话使用各自 harness 的会话功能。已有消息的回复和已有决策的答复不受影响。
 
 `expectReply:false` 表示通知，接收方不得回复或继续转发。`bridge_receive` 查看收件箱，`bridge_message` 读消息状态，`bridge_archive_messages` 归档已结束消息，`bridge_health` 查看组件和原生连通性。
+
+## 跨机器通信
+
+本机加入中继 mesh 后（见 [多机中继](multi-node-relay.md)），`bridge_nodes` 列出其他机器；`bridge_send` 加 `toNode`（机器名或节点 ID）发给另一台机器上的会话，`bridge_list_threads` 加 `node` 只列对方暴露给本机的会话。对方未在 `runtime/relay/exposure.json` 暴露的会话返回 `RECIPIENT_NOT_EXPOSED`。回执多出 `relayed`（中继已存）和 `accepted`（对方 router 已落盘）两个阶段；收到的远程消息照常用 `bridge_ack`、`bridge_reply`。跨机 decision 与建任务暂不支持。
 
 ## 健康通知与超时诊断
 

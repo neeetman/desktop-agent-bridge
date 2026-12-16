@@ -26,6 +26,28 @@ export async function scriptCommand(args,{routerDirectory=sourcePath(ROOT,'runti
  }
  throw compatError('INVALID_ARGUMENT','Unknown script command',{status:400});
 }
+// Relay identity and enrollment (docs/multi-node-relay.md §5). Never prints private keys.
+export async function relayCommand(args,{directory=sourcePath(ROOT,'runtime/relay'),protector,log=console.error}={}){
+ const {NodeStore}=await import('../relay/node-store.mjs');
+ const store=new NodeStore(directory,protector?{protector}:{});
+ if(args[1]==='init'){
+  const name=required(args,'--name'),relayUrl=required(args,'--relay'),relayOrigin=required(args,'--origin');
+  store.writeConfig({relayUrl,relayOrigin,meshId:store.config()?.meshId??null});
+  const node=store.hasIdentity()?store.publicIdentity():await store.createIdentity(name);
+  return {initialized:true,node,next:'desktop-agent-bridge relay enroll'};
+ }
+ if(args[1]==='enroll'){
+  const {enroll}=await import('../relay/relay-link.mjs');
+  const verified=await enroll({store,onLink:link=>log(`Open this link on the controller phone within 15 minutes:\n${link}`)});
+  return {enrolled:true,meshId:verified.meshId,rosterVersion:verified.roster.version,nodes:verified.roster.nodes.map(({nodeId,name})=>({nodeId,name})),next:'restart the supervisor or run src/relay/relay-link.mjs'};
+ }
+ if(args[1]==='status')return {config:store.config(),node:store.publicIdentity(),status:(()=>{try{return JSON.parse(fs.readFileSync(store.files.status,'utf8'));}catch{return null;}})(),exposure:store.exposure()};
+ if(args[1]==='reset'){
+  if(!args.includes('--yes'))throw compatError('CONFIRMATION_REQUIRED','relay reset leaves the mesh and deletes this machine\'s relay identity; rerun with --yes',{status:400});
+  store.reset();store.audit({event:'reset'});return {reset:true};
+ }
+ throw compatError('INVALID_ARGUMENT','Unknown relay command',{status:400});
+}
 export async function refreshClaudeMcp(thread,server='desktop-bridge',request=lifecycle){
  if(!thread||thread.startsWith('--')||!server||server.startsWith('--'))throw compatError('INVALID_ARGUMENT','Claude refresh requires --thread with an exact idle session ID and --server with an MCP server name');
  const nativeResult=await request('native',{payload:{nativeMethod:'mcpReconnect',args:[thread,server]}});
@@ -80,6 +102,8 @@ export async function main(args){
     else if(args[1]==='refresh-mcp'){if(app==='codex')result=await codexMcp('reload');else result=await refreshClaudeMcp(option(args,'--thread'),option(args,'--server')??'desktop-bridge');}
     else throw compatError('INVALID_ARGUMENT','Unknown compat command');
    }
+  }else if(args[0]==='relay'){
+   result=await relayCommand(args);
   }else if(args[0]==='script-caller'||args[0]==='script'){
    result=await scriptCommand(args);
   }else if(args[0]==='messages'){
@@ -88,7 +112,7 @@ export async function main(args){
   }else if(args[0]==='install'){
    if(process.platform!=='win32')throw compatError('UNSUPPORTED_PLATFORM','Desktop installation requires Windows');
    const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',sourcePath(ROOT,'install.ps1'),...args.slice(1)],{stdio:'inherit',windowsHide:true});process.exitCode=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('exit',resolve);});return;
-  }else result={name:'@neeetman/desktop-agent-bridge',commands:['console','doctor [--app codex|claude|antigravity] [--probe]','compat list','compat discover --app <app>','compat certify --app <app> --codex-thread <uuid> --claude-thread <local_uuid>','compat import <local-directory>','compat plan --app <app> [--profile <id>]','compat activate --app <app> --profile <id> --when-idle','compat rollback --app <app>','compat recover --app <app>','install <PowerShell installer arguments>','script-caller setup --name <name> --project <abs-path> [--project ...] --max-per-hour <n> --authorization <owner statement> [--rotate]','script-caller list','script-caller remove --name <name>','script create-task --caller <name> --title <title> --prompt-file <file> --idempotency-key <key> [--project <abs-path>] [--model <id>] [--effort <level>]','messages delete <message-id...> [--include-unacknowledged] [--reason <text>] [--apply]','messages prune --older-than-days <n> [--thread <app>:<threadId>] [--include-unacknowledged] [--reason <text>] [--apply]']};
+  }else result={name:'@neeetman/desktop-agent-bridge',commands:['console','doctor [--app codex|claude|antigravity] [--probe]','compat list','compat discover --app <app>','compat certify --app <app> --codex-thread <uuid> --claude-thread <local_uuid>','compat import <local-directory>','compat plan --app <app> [--profile <id>]','compat activate --app <app> --profile <id> --when-idle','compat rollback --app <app>','compat recover --app <app>','install <PowerShell installer arguments>','script-caller setup --name <name> --project <abs-path> [--project ...] --max-per-hour <n> --authorization <owner statement> [--rotate]','script-caller list','script-caller remove --name <name>','script create-task --caller <name> --title <title> --prompt-file <file> --idempotency-key <key> [--project <abs-path>] [--model <id>] [--effort <level>]','messages delete <message-id...> [--include-unacknowledged] [--reason <text>] [--apply]','messages prune --older-than-days <n> [--thread <app>:<threadId>] [--include-unacknowledged] [--reason <text>] [--apply]','relay init --name <machine-name> --relay <wss-url> --origin <https-origin>','relay enroll','relay status','relay reset --yes']};
   console.log(JSON.stringify(result,null,2));
  }catch(error){console.error(JSON.stringify({error:error.message,code:error.code??'BRIDGE_ERROR',dispatchNotStarted:error.dispatchNotStarted??false,...(error.status?{httpStatus:error.status}:{}),...(error.retryAfterSeconds?{retryAfterSeconds:error.retryAfterSeconds}:{})}));process.exitCode=1;}
 }

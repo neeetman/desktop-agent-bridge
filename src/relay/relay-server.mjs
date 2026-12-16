@@ -6,15 +6,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { WebSocketServer } from 'ws';
-import { canonical, utf8, fromB64u, randomBytes, b64u, ProtocolError, fail, isObject } from './encoding.mjs';
-import { verifyMemberSignature } from './keys.mjs';
+import { fromB64u, randomBytes, b64u, ProtocolError, fail, isObject } from './encoding.mjs';
+import { verifyMemberSignature, nodeIdFor, authPayload } from './keys.mjs';
 import { checkOuter, verifyOuter, envelopeSize, LIMITS } from './envelope.mjs';
 import { verifyGenesis, verifyUpdate, verifyChain, member, isRevoked } from './roster.mjs';
 
-export const RELAY_LIMITS = Object.freeze({ ...LIMITS, mailboxBytes: 64 * 1024 * 1024, mailboxCount: 10000, authTimeoutMs: 10000, maxFrameBytes: 1024 * 1024 });
+export const RELAY_LIMITS = Object.freeze({ ...LIMITS, mailboxBytes: 64 * 1024 * 1024, mailboxCount: 10000, authTimeoutMs: 10000, enrollTimeoutMs: 15 * 60 * 1000, maxFrameBytes: 1024 * 1024 });
 
-export const authPayload = ({ relayOrigin, nonce, meshId, id, ts }) =>
-  utf8(canonical({ purpose: 'dab.relay-auth/1', relayOrigin, nonce, meshId, id, ts }));
+export { authPayload };
 
 function openDatabase(file) {
   const db = new DatabaseSync(file);
@@ -47,7 +46,7 @@ export async function startRelay({
   };
 
   // meshId -> {roster, signCounts}; rebuilt from stored chains so a tampered database cannot add members.
-  const meshes = new Map(), online = new Map();
+  const meshes = new Map(), online = new Map(), enrolling = new Map();
   for (const { mesh_id: meshId } of sql.meshes.all()) {
     const chain = sql.chain.all(meshId, 0).map(row => JSON.parse(row.signed));
     const signCounts = {};
@@ -73,6 +72,30 @@ export async function startRelay({
       log({ event: 'mesh.created', meshId });
     }
     send(socket, { t: 'mesh', meshId });
+  }
+
+  // §5: a node that is not a member yet waits for the controller's signed roster.
+  // It proves it holds the key in its QR code; the relay only forwards the offer.
+  async function onEnrollWait(socket, frame) {
+    const signPub = fromB64u(String(frame.signPub ?? ''), 'signPub');
+    if (signPub.length !== 32 || frame.nodeId !== await nodeIdFor(signPub)) fail('BAD_MEMBER', 'nodeId does not match signPub');
+    if (!Number.isSafeInteger(frame.ts) || Math.abs(frame.ts - now()) > limits.skewMs) fail('CLOCK_SKEW', 'enrollment timestamp is outside the allowed clock skew');
+    const signed = authPayload({ relayOrigin, nonce: socket.nonce, meshId: 'enroll', id: frame.nodeId, ts: frame.ts });
+    if (typeof frame.sig !== 'string' || !await verifyMemberSignature({ nodeId: frame.nodeId, signPub: frame.signPub }, signed, fromB64u(frame.sig, 'sig'))) fail('BAD_SIGNATURE', 'enrollment signature is invalid');
+    clearTimeout(socket.authTimer);
+    socket.authTimer = setTimeout(() => socket.close(4000, 'enrollment timeout'), limits.enrollTimeoutMs);
+    const previous = enrolling.get(frame.nodeId);
+    if (previous && previous !== socket) previous.close(4001, 'replaced by a newer connection');
+    enrolling.set(frame.nodeId, socket); socket.enrollingId = frame.nodeId;
+    send(socket, { t: 'enroll.waiting', nodeId: frame.nodeId });
+  }
+  function onEnrollOffer(socket, frame) {
+    const target = enrolling.get(frame.nodeId);
+    if (!target) fail('NODE_NOT_WAITING', 'that node is not waiting for enrollment');
+    if (!isObject(frame.payload) || JSON.stringify(frame.payload).length > limits.maxFrameBytes / 2) fail('BAD_FRAME', 'enrollment payload is missing or too large');
+    send(target, { t: 'enroll.offer', payload: frame.payload });
+    send(socket, { t: 'enroll.sent', nodeId: frame.nodeId });
+    log({ event: 'enroll.offer', nodeId: frame.nodeId });
   }
 
   async function onAuth(socket, frame) {
@@ -153,6 +176,7 @@ export async function startRelay({
 
   const handlers = {
     put: onPut, roster: onRoster,
+    'enroll.offer': onEnrollOffer,
     take: (socket, frame) => {
       const removed = sql.take.run(String(frame.eid), socket.memberId, socket.meshId).changes > 0;
       send(socket, { t: 'taken', eid: frame.eid, removed });
@@ -183,6 +207,9 @@ export async function startRelay({
           if (!socket.memberId) {
             if (frame.t === 'genesis') return await onGenesis(socket, frame);
             if (frame.t === 'auth') return await onAuth(socket, frame);
+            if (frame.t === 'enroll.wait') return await onEnrollWait(socket, frame);
+            if (frame.t === 'enroll.offer') return onEnrollOffer(socket, frame);
+            if (frame.t === 'ping') return send(socket, { t: 'pong', at: now() });
             fail('AUTH_REQUIRED', 'authenticate first');
           }
           const handler = handlers[frame.t];
@@ -197,6 +224,7 @@ export async function startRelay({
     });
     socket.on('close', () => {
       clearTimeout(socket.authTimer);
+      if (socket.enrollingId && enrolling.get(socket.enrollingId) === socket) enrolling.delete(socket.enrollingId);
       if (!socket.memberId) return;
       const members = peers(socket.meshId);
       if (members.get(socket.memberId) !== socket) return;
