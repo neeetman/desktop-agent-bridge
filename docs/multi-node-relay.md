@@ -1,6 +1,6 @@
 # 多机会话通信：中继与控制端协议
 
-状态：**设计草案（P0 协议），尚未实现**。本文定义多台机器之间的会话通信、公网中继和手机控制端的协议与信任边界。实现时以本文为准；与本文冲突的改动应先修订本文。
+状态：**P0 协议模块与中继服务已实现并有离线测试；relay-link、router 接入与控制端 PWA 尚未实现**。本文定义多台机器之间的会话通信、公网中继和手机控制端的协议与信任边界。实现时以本文为准；与本文冲突的改动应先修订本文。
 
 本文中的主机名、地址均为示例（`relay.example.net`）。具体部署的服务器地址属于运维配置，不写入仓库。
 
@@ -159,11 +159,14 @@ relay  → {"t":"ready","rosterVersion":7,"pending":3}
 
 | 帧 | 方向 | 作用 |
 |---|---|---|
+| `genesis {token, signed}` | 控制端 → 中继（登录前） | 用运维令牌创建 mesh；中继校验首版名册的自签名后回 `mesh {meshId}` |
 | `put {env}` | 客户端 → 中继 | 存入一个信封；中继回 `stored {eid}` 或 `rejected {eid, code}` |
 | `deliver {env}` | 中继 → 客户端 | 推送一个待取信封 |
-| `take {eid}` | 客户端 → 中继 | 客户端已把信封持久化，中继可以删除 |
+| `take {eid}` | 客户端 → 中继 | 客户端已把信封持久化，中继可以删除；回 `taken {eid, removed}` |
 | `presence {id, online, at}` | 中继 → 客户端 | 名册成员上下线 |
 | `roster {chain}` | 双向 | 提交新名册，或中继下发缺少的版本 |
+| `roster.get {fromVersion}` | 客户端 → 中继 | 索取指定版本之后的名册链 |
+| `error {code, message, ref}` | 中继 → 客户端 | 非 `put` 帧的失败；`put` 失败用 `rejected` |
 | `push.subscribe {subscription}` | 控制端 → 中继 | 登记 Web Push 订阅 |
 | `ping` / `pong` | 双向 | 30 秒心跳 |
 
@@ -215,7 +218,7 @@ relay  → {"t":"ready","rosterVersion":7,"pending":3}
 }
 ```
 
-内层的 `from.node` 必须等于外层 `from`，否则丢弃并记入审计日志。
+节点发出的内层使用 `from.node`，控制端发出的内层使用 `from.controller`；它必须等于外层 `from`，否则丢弃并记入审计日志。每个内层都必须有 `kind` 和 `id`。
 
 ## 8. 地址、路由与载荷类型
 
@@ -303,6 +306,8 @@ queued → relayed → accepted → delivered → consumed → replied
 {
   "kind": "command",
   "id": "<命令 ID>",
+  "meshId": "...",
+  "from": { "controller": "c_..." },
   "action": "decision.answer",
   "target": { "node": "n_B", "object": "<决策 ID>" },
   "params": { "option": "B", "note": "..." },
@@ -310,7 +315,7 @@ queued → relayed → accepted → delivered → consumed → replied
   "issuedAt": 1765872000000,
   "expiresAt": 1765872600000,
   "rosterVersion": 7,
-  "auth": { "type": "webauthn", "credentialId": "...", "authenticatorData": "...", "clientDataJSON": "...", "signature": "..." }
+  "auth": { "credentialId": "...", "authenticatorData": "...", "clientDataJSON": "...", "signature": "..." }
 }
 ```
 
@@ -363,11 +368,13 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 |---|---|---|
 | 中继服务 | `src/relay/relay-server.mjs` | 部署在服务器，Node 24 + SQLite，由 systemd 管理，前面用 Caddy 终止 TLS，只开放 443 |
 | 中继链路 | `src/relay/relay-link.mjs` | 本机独立进程，由 supervisor 管理；只建立出站连接，**不占用新的本机固定端口**；通过 router 现有 HTTP 接口和 token 与 router 通信 |
-| 信封与名册 | `src/relay/envelope.mjs`、`src/relay/roster.mjs`、`src/relay/webauthn.mjs` | Node 与浏览器共用的纯逻辑模块，不依赖 Node 专有 API |
+| 协议模块 | `src/relay/encoding.mjs`、`keys.mjs`、`envelope.mjs`、`roster.mjs`、`webauthn.mjs`、`commands.mjs` | Node 与浏览器共用的纯逻辑模块，只用 WebCrypto，不依赖 Node 专有 API |
 | 控制端 PWA | `src/controller/` | 由中继服务器作为静态文件提供 |
-| 测试 | `tests/node/relay-*.test.mjs` | 离线测试：加解密、名册链、命令校验、去重、中继存储 |
+| 测试 | `tests/node/relay-*.test.mjs` | 离线测试：加解密、名册链、命令校验、去重、中继存储；`relay-fixtures.mjs` 提供软件 WebAuthn 认证器 |
 
 新增源文件时同步更新 `src/layout.json`。
+
+中继服务的运行参数通过环境变量传入：`RELAY_ORIGIN`（客户端登录时签名的公网 https 源，必填）、`RELAY_DB`（SQLite 文件）、`RELAY_HOST`/`RELAY_PORT`（只监听本机，由反向代理转发，默认 `127.0.0.1:8787`）、`RELAY_MESH_TOKEN`（允许创建新 mesh 的运维令牌；不设置则不接受新 mesh）。中继启动时会从数据库重新验证每条名册链，数据库被篡改也无法凭空加入成员。
 
 运行时文件（不进 Git）：
 

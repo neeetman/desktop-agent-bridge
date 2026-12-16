@@ -88,6 +88,13 @@
     "requirements-claude.txt": "requirements.txt",
     "AUTOSTART.md": "docs/autostart.md",
     "PEER-MCP.md": "docs/peer-mcp.md",
-    "health-monitor.mjs": "src/mcp/health-monitor.mjs"
+    "health-monitor.mjs": "src/mcp/health-monitor.mjs",
+    "encoding.mjs": "src/relay/encoding.mjs",
+    "keys.mjs": "src/relay/keys.mjs",
+    "envelope.mjs": "src/relay/envelope.mjs",
+    "webauthn.mjs": "src/relay/webauthn.mjs",
+    "roster.mjs": "src/relay/roster.mjs",
+    "commands.mjs": "src/relay/commands.mjs",
+    "relay-server.mjs": "src/relay/relay-server.mjs"
   }
 }
