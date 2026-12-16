@@ -39,9 +39,10 @@ export function boundedTurns(turns, { turnLimit = READ_LIMITS.defaultTurns, limi
   // The newest turn alone is too large: keep its latest items so the newest replies stay visible.
   let droppedItems = 0;
   if (kept.length === 1 && size(kept) > limits.maxBytes && Array.isArray(kept[0].items)) {
-    const turn = { ...kept[0], items: [...kept[0].items] };
-    while (turn.items.length > 1 && size([turn]) > limits.maxBytes) { turn.items.shift(); droppedItems++; }
-    turn.droppedEarlierItems = droppedItems; kept = [turn];
+    // The counter is part of the measured object so the final size includes it.
+    const turn = { ...kept[0], items: [...kept[0].items], droppedEarlierItems: 0 };
+    while (turn.items.length > 1 && size([turn]) > limits.maxBytes) { turn.items.shift(); turn.droppedEarlierItems = ++droppedItems; }
+    kept = [turn];
   }
   if (kept.length && size(kept) > limits.maxBytes) kept = [];
   return { turns: kept, returnedTurns: kept.length, availableTurns: available, truncatedStrings, droppedItems,
