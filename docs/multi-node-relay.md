@@ -409,6 +409,19 @@ desktop-agent-bridge relay reset --yes
 
 relay-link 与 router 之间的本机接口（都需 router token）：`/v1/relay/status`、`/v1/relay/pending`、`/v1/relay/outbound`（`sealed`/`relayed`/`failed`；router 保存已封装的信封，崩溃后重发同一个 `eid`）、`/v1/relay/inbound`。MCP 侧另有 `/v1/relay/nodes` 与 `/v1/relay/threads`。
 
+### 13.2 部署中继服务器
+
+以下以 Ubuntu、域名 `relay.example.net`、对外端口 8443 为例（443 已被其他服务占用时可以这样做；WebAuthn 要求控制端使用域名，不能用 IP）：
+
+1. 安装 Node 24 官方二进制包到 `/opt/node`，并按 `SHASUMS256.txt` 校验；Node 24 自带 `node:sqlite`。
+2. 把 `src/relay/` 下的 `encoding`、`keys`、`envelope`、`roster`、`webauthn`、`relay-server` 六个模块和 `ws` 包放到 `/opt/dab-relay`（目录归 root，服务账户只读）。
+3. 建系统用户 `dab-relay`，数据目录 `/var/lib/dab-relay`（700）。运维令牌写在 `/etc/dab-relay.env`（`RELAY_MESH_TOKEN=...`，600，仅 root 可读，由 systemd 读入），不要提交或打印到日志。
+4. systemd 单元以 `dab-relay` 身份运行 `/opt/node/bin/node /opt/dab-relay/src/relay/relay-server.mjs`，环境变量 `RELAY_DB`、`RELAY_HOST=127.0.0.1`、`RELAY_PORT=8787`、`RELAY_ORIGIN=https://relay.example.net:8443`，并启用 `ProtectSystem=strict`、`ReadWritePaths=/var/lib/dab-relay`、`NoNewPrivileges`。
+5. nginx 在 8443 终止 TLS，只转发 `/v1/link`（WebSocket，读写超时 1 小时）和 `/healthz` 到 127.0.0.1:8787，其他路径返回 404。证书若用 certbot standalone 续期，nginx 不能占用 80 端口，并加一个续期后 `systemctl reload nginx` 的 deploy hook。
+6. 验证：`https://relay.example.net:8443/healthz` 返回 `{"ok":true}`；WebSocket 连接后先收到 `challenge`，其 `relayOrigin` 应等于 `RELAY_ORIGIN`。
+
+升级时只替换 `/opt/dab-relay/src/relay/` 并 `systemctl restart dab-relay`；数据库中的名册链会在启动时重新验证。
+
 ## 14. 威胁模型
 
 | 威胁 | 后果 | 对策 |
