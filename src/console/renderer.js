@@ -16,6 +16,8 @@ const icons = {
   alert: '<path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4m0 3v.5"/>',
   minus: '<circle cx="12" cy="12" r="8"/><path d="M8 12h8"/>',
   plug: '<path d="M9 3v5m6-5v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/>',
+  mesh: '<circle cx="5" cy="12" r="2.2"/><circle cx="19" cy="5.5" r="2.2"/><circle cx="19" cy="18.5" r="2.2"/><path d="M7.2 12h4.3M11.5 12c2.5 0 2.5-6.5 5.3-6.5M11.5 12c2.5 0 2.5 6.5 5.3 6.5"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
 };
 const icon = (name) =>
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[name] + "</svg>";
@@ -67,10 +69,21 @@ const CODES = {
   ENOENT: "原生管道不存在，桌面可能未运行或尚未附着",
   ECONNREFUSED: "后端服务拒绝连接",
   TIMEOUT: "探测超时",
+  // Cross-machine delivery (docs/multi-node-relay.md §8–10)
+  RECIPIENT_NOT_EXPOSED: "对方节点的暴露清单没有包含这个会话（或会话不存在），消息被拒收",
+  RELAY_NOT_CONFIGURED: "这台机器还没有加入多机线路",
+  UNKNOWN_NODE: "名册里没有这个节点",
+  NATIVE_CHANNEL_AVAILABLE: "同一应用可以直接用原生会话消息送达，不经过中继",
+  NODE_NO_ANSWER: "对方节点没有及时回应（离线，或没有向本机暴露任何会话）",
+  BAD_ADDRESS: "对方节点认为收件地址无效",
+  BAD_MESSAGE: "对方节点认为消息内容无效",
+  REMOTE_KIND_UNSUPPORTED: "这种消息类型暂时不能跨机发送",
+  REMOTE_TASK_UNSUPPORTED: "暂不支持在另一台机器上创建会话",
 };
 const SERVICES = {
   router: "消息路由", codex: "Codex 后端", "codex-mcp": "Codex MCP 附着", claude: "Claude 后端",
   "claude-relay": "Claude 中继", "claude-attach": "Claude 附着", deepseek: "DeepSeek 后端", antigravity: "Antigravity 后端",
+  "relay-link": "多机中继链路",
 };
 const SERVICE_STATES = {
   healthy: ["运行正常", "ok"], starting: ["启动中", "info"], recovering: ["恢复中", "info"], waiting: ["等待", "idle"], waiting_for_native: ["等待桌面", "idle"],
@@ -82,13 +95,15 @@ const stages = {
   queued: "已入队", waiting_for_adapter: "等待版本适配", waiting_for_contract: "接口验证待恢复", waiting_for_connection: "等待连接恢复",
   dispatching: "投递中", delivered: "已投递", acknowledged: "已读", replied: "已回复", unknown: "结果未知", failed: "失败",
   expired: "已过期", interrupted: "已中断", completed: "已完成", awaiting_ack: "等待确认",
+  relayed: "已交给中继", accepted: "对方已接收",
 };
 const kinds = { message: "消息", reply: "回复", health: "健康通知", decision_answer: "决策答复", decision_request: "决策请求" };
-const PENDING = ["queued", "waiting_for_adapter", "waiting_for_contract", "waiting_for_connection", "dispatching", "awaiting_ack"];
+const PENDING = ["queued", "waiting_for_adapter", "waiting_for_contract", "waiting_for_connection", "dispatching", "awaiting_ack", "relayed", "accepted"];
 const FILTERS = [["", "全部"], ["pending", "待处理"], ["delivered", "已投递"], ["read", "已读 / 已回复"], ["issue", "需检查"], ["reviewed", "已复核"]];
 const PAGES = {
   overview: ["总览", "桌面连接、适配与消息的当前状态"],
   messages: ["消息", "跨会话投递记录与回执"],
+  relay: ["多机", "经公网中继连接的其他机器与暴露清单"],
   compat: ["适配", "桌面构建与适配包、能力验收"],
   health: ["健康", "健康探测与后台服务"],
   setup: ["接入", "各应用的 MCP 配置与 desktop-bridge skill"],
@@ -99,6 +114,7 @@ const state = {
   page: "overview", rows: [], index: 0, selected: null, filter: "", busy: false,
   snapshot: null, queueError: "", adapterError: "", certifyApp: null, maintenance: null,
   setup: null, setupError: "", setupLoading: false,
+  relay: null, relayError: "", crossOnly: false, exposureDraft: null, exposureBase: null,
 };
 let watching = false;
 // Console maintenance (manual or automatic validation, imports, activation) runs one at a time in
@@ -129,7 +145,8 @@ function group(stage) {
 }
 const queueGroup = (row) => (row.review ? "reviewed" : group(row.stage));
 const STAGE_TONE = { issue: "bad", pending: "info", read: "ok", delivered: "ok", reviewed: "idle" };
-const stagePill = (row) => badge(row.review ? "idle" : STAGE_TONE[group(row.stage)] ?? "idle", row.review ? "已复核" : stages[row.stage] ?? row.stage);
+const stageTone = (stage) => (["relayed", "accepted"].includes(stage) ? "remote" : STAGE_TONE[group(stage)] ?? "idle");
+const stagePill = (row) => badge(row.review ? "idle" : stageTone(row.stage), row.review ? "已复核" : stages[row.stage] ?? row.stage);
 
 /* ---------- Diagnosis: one clear state per app ---------- */
 function appIds() {
@@ -325,30 +342,113 @@ function subtitle(id) {
 }
 function appCard(id) {
   const d = diagnose(id);
-  return '<article class="app-card ' + esc(d.tone) + '"><div class="app-head">' + monogram(id) +
+  return '<article class="app-card ' + esc(d.tone) + '" data-card="' + esc(id) + '"><div class="app-head">' + monogram(id) +
     '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + esc(subtitle(id)) + "</small></div>" + badge(d.tone, d.label) + "</div>" +
     stepsHtml(d.steps) + issueHtml(id, d.issue) + capsHtml(id) + "</article>";
 }
 function counts() {
   const by = (key) => state.rows.filter((row) => queueGroup(row) === key).length;
-  return { all: state.rows.length, pending: by("pending"), issue: by("issue"), read: by("read"), delivered: by("delivered"), reviewed: by("reviewed") };
+  return { all: state.rows.length, pending: by("pending"), issue: by("issue"), read: by("read"), delivered: by("delivered"), reviewed: by("reviewed"),
+    cross: state.rows.filter((row) => row.crossNode).length };
+}
+/* ---------- Route map: this machine's router, its apps, the relay and other nodes ---------- */
+const svgEsc = esc;
+const clip = (value, max) => { const text = String(value ?? ""); return text.length > max ? text.slice(0, max - 1) + "…" : text; };
+const nodeLabel = (id, name) => name || (id ? id.slice(0, 10) + "…" : "");
+const pendingRows = () => state.rows.filter((row) => PENDING.includes(row.stage) && !row.review);
+const RELAY_PHASES = {
+  not_initialized: { tone: "idle", label: "未入网", sub: "这台机器还没有多机身份" },
+  not_enrolled: { tone: "idle", label: "等待入网", sub: "已生成身份，尚未加入 mesh" },
+  link_stopped: { tone: "bad", label: "链路未运行", sub: "relay-link 没有向路由报告状态" },
+  link_starting: { tone: "warn", label: "链路启动中", sub: "relay-link 正在连接路由" },
+  offline: { tone: "warn", label: "中继离线", sub: "无法连接公网中继，跨机消息停在本机队列" },
+  connected: { tone: "remote", label: "已连接", sub: "经端到端加密中继收发" },
+};
+const relayPhase = () => (state.relay ? RELAY_PHASES[state.relay.phase] ?? { tone: "idle", label: state.relay.phase, sub: "" } : null);
+const joined = () => !!state.relay && !["not_initialized", "not_enrolled"].includes(state.relay.phase);
+function pulse(d, remote) {
+  return '<circle r="3.6" class="pulse' + (remote ? " remote" : "") + '"><animateMotion dur="2.2s" repeatCount="indefinite" path="' + d + '"/></circle>';
+}
+function countBadge(x, y, n, remote) {
+  if (!n) return "";
+  const w = n > 99 ? 32 : n > 9 ? 26 : 20;
+  return '<g class="count' + (remote ? " remote" : "") + '"><rect x="' + (x - w / 2) + '" y="' + (y - 9) + '" width="' + w + '" height="18" rx="9"/><text x="' + x + '" y="' + (y + 4) + '" text-anchor="middle">' + n + "</text></g>";
+}
+function routeMap() {
+  const ids = appIds(), relay = state.relay, nodes = relay?.nodes ?? [];
+  const shown = nodes.slice(0, nodes.length > 5 ? 4 : 5), extra = nodes.length - shown.length;
+  const rows = Math.max(ids.length, shown.length + (extra ? 1 : 0), 4);
+  const H = 28 + rows * 58, cy = H / 2, pending = pendingRows();
+  const parts = [];
+  // Hub
+  const hubX = 410, hubW = 180, down = !!state.queueError;
+  ids.forEach((id, i) => {
+    const y = 14 + 29 + i * ((H - 28) / ids.length) + ((H - 28) / ids.length - 58) / 2, d = diagnose(id);
+    const hy = cy + (i - (ids.length - 1) / 2) * 12;
+    const path = "M216 " + y + " C318 " + y + " 318 " + hy + " " + hubX + " " + hy;
+    const back = "M" + hubX + " " + hy + " C318 " + hy + " 318 " + y + " 216 " + y;
+    const n = pending.filter((row) => row.to?.app === id && !row.to?.node).length;
+    parts.push('<path class="wire ' + esc(d.tone) + '" d="' + path + '"/>' + (n ? pulse(back) : "") + countBadge(318, (y + hy) / 2, n));
+    parts.push('<g class="port ' + esc(d.tone) + '" data-app-card="' + esc(id) + '" tabindex="0" role="button" aria-label="' + esc(appName(id) + "：" + d.label) + '">' +
+      '<rect x="16" y="' + (y - 23) + '" width="200" height="46" rx="9"/><line class="tick" data-hue="' + esc(meta(id).hue) + '" x1="30" y1="' + (y - 11) + '" x2="30" y2="' + (y + 11) + '"/>' +
+      '<text class="lbl" x="44" y="' + (y - 3) + '">' + svgEsc(clip(appName(id), 16)) + '</text><text class="sub" x="44" y="' + (y + 13) + '">' + svgEsc(clip(d.label, 14)) + "</text>" +
+      '<circle class="state" cx="200" cy="' + y + '" r="4.5"/></g>');
+  });
+  parts.push('<g class="hub' + (down ? " down" : "") + '" data-goto="messages" tabindex="0" role="button" aria-label="本机路由，查看消息">' +
+    '<rect x="' + hubX + '" y="' + (cy - 46) + '" width="' + hubW + '" height="92" rx="14"/>' +
+    '<text class="lbl" x="' + (hubX + 18) + '" y="' + (cy - 14) + '">' + (down ? "路由离线" : "本机路由") + "</text>" +
+    '<text class="sub" x="' + (hubX + 18) + '" y="' + (cy + 6) + '">' + svgEsc(down ? "无法读取消息队列" : state.rows.length + " 条消息") + "</text>" +
+    '<text class="sub" x="' + (hubX + 18) + '" y="' + (cy + 24) + '">' + svgEsc(relay?.self?.name ? "节点 " + clip(relay.self.name, 14) : "仅本机") + "</text></g>");
+  // Relay uplink
+  const phase = relayPhase(), live = relay?.phase === "connected";
+  const outbound = pending.filter((row) => row.to?.node);
+  const up = "M" + (hubX + hubW) + " " + cy + " L650 " + cy;
+  parts.push('<path class="wire uplink' + (live ? " remote" : " off") + '" d="' + up + '"/>' + (live && outbound.length ? pulse(up, true) : "") + countBadge(620, cy, outbound.length, true));
+  const relayClass = !relay || !joined() ? " ghost" : live ? "" : " offline";
+  parts.push('<g class="relay' + relayClass + '" data-goto="relay" tabindex="0" role="button" aria-label="中继：' + esc(phase?.label ?? "正在读取") + '">' +
+    '<rect x="650" y="' + (cy - 28) + '" width="150" height="56" rx="28"/>' +
+    '<text class="lbl" x="725" y="' + (cy - 3) + '" text-anchor="middle">' + svgEsc(joined() ? "中继 · " + (phase?.label ?? "") : phase?.label ?? "中继") + "</text>" +
+    '<text class="sub" x="725" y="' + (cy + 14) + '" text-anchor="middle">' + svgEsc(clip(joined() ? relay.relayHost ?? "" : "点击查看如何加入", 22)) + "</text></g>");
+  // Other nodes
+  const slots = shown.length + (extra ? 1 : 0);
+  shown.forEach((node, i) => {
+    const y = cy + (i - (slots - 1) / 2) * 52, n = outbound.filter((row) => row.to.node === node.nodeId).length;
+    const d = "M800 " + cy + " C826 " + cy + " 826 " + y + " 852 " + y;
+    parts.push('<path class="wire remote' + (live && node.online ? "" : " off") + '" d="' + d + '"/>' + (live && node.online && n ? pulse(d, true) : ""));
+    parts.push('<g class="node' + (node.online ? " online" : "") + '" data-goto="relay" tabindex="0" role="button" aria-label="' + esc(node.name + (node.online ? " 在线" : " 离线")) + '">' +
+      '<rect x="852" y="' + (y - 20) + '" width="140" height="40" rx="8"/><circle class="state" cx="868" cy="' + y + '" r="4"/>' +
+      '<text class="lbl" x="880" y="' + (y - 2) + '">' + svgEsc(clip(node.name, 12)) + '</text><text class="sub" x="880" y="' + (y + 13) + '">' + (node.online ? "在线" : "离线") + (n ? " · " + n + " 条待送" : "") + "</text></g>");
+  });
+  if (extra) {
+    const y = cy + (slots - 1 - (slots - 1) / 2) * 52;
+    parts.push('<g class="node" data-goto="relay" tabindex="0" role="button"><rect x="852" y="' + (y - 20) + '" width="140" height="40" rx="8"/><text class="sub" x="922" y="' + (y + 4) + '" text-anchor="middle">另有 ' + extra + " 个节点</text></g>");
+  }
+  if (!nodes.length) parts.push('<text class="sub" x="852" y="' + (cy + 4) + '">' + (!joined() ? "其他机器" : ["connected", "offline"].includes(relay.phase) ? "名册里没有其他机器" : "链路就绪后显示其他机器") + "</text>");
+  return '<svg class="route-map" viewBox="0 0 1000 ' + H + '" role="img">' + parts.join("") + "</svg>";
 }
 function renderOverview() {
   const ids = appIds(), diagnoses = ids.map((id) => [id, diagnose(id)]);
   const attention = diagnoses.filter(([, d]) => ["warn", "bad"].includes(d.tone));
-  const okCount = diagnoses.filter(([, d]) => d.tone === "ok").length, c = counts();
-  const worst = diagnoses.some(([, d]) => d.tone === "bad") ? "bad" : attention.length ? "warn" : state.snapshot ? "ok" : "idle";
-  const headline = !state.snapshot ? ["正在检查桌面…", "首次检查需要几秒"]
-    : attention.length ? [attention.length + " 个应用需要处理", attention.map(([id, d]) => appName(id) + "：" + d.label).join(" · ")]
-    : ["所有应用运行正常", ids.length + " 个应用已接入本机路由"];
-  $("summary").innerHTML =
-    '<div class="headline ' + worst + '"><span class="glyph">' + icon(worst === "ok" ? "check" : worst === "idle" ? "minus" : "alert") + "</span><div><b>" + esc(headline[0]) + "</b><small>" + esc(headline[1]) + "</small></div></div>" +
-    '<div class="kpi"><span>应用状态</span><b>' + okCount + "<small> / " + ids.length + " 正常</small></b></div>" +
-    '<button class="kpi" data-filter="pending"><span>待投递</span><b>' + c.pending + "</b></button>" +
-    '<button class="kpi ' + (c.issue ? "bad" : "") + '" data-filter="issue"><span>需检查消息</span><b>' + c.issue + "</b></button>";
+  const c = counts(), relay = state.relay, phase = relayPhase();
+  const relayTrouble = joined() && ["bad", "warn"].includes(phase?.tone);
+  const worst = state.queueError || diagnoses.some(([, d]) => d.tone === "bad") ? "bad" : attention.length || relayTrouble ? "warn" : state.snapshot ? "ok" : "idle";
+  const headline = state.queueError ? ["路由离线", "无法读取消息队列，消息暂停流转"]
+    : !state.snapshot ? ["正在检查桌面", "首次检查需要几秒"]
+    : attention.length ? [attention.length + " 个应用需要处理", attention.map(([id, d]) => appName(id) + "：" + d.label).join("，")]
+    : relayTrouble ? ["本机正常，" + phase.label, phase.sub]
+    : ["线路畅通", ids.length + " 个应用接入本机路由" + (joined() ? "，" + relay.online + " / " + relay.nodes.length + " 台其他机器在线" : "")];
+  $("route-map").innerHTML = routeMap();
+  const cross = c.cross;
+  $("hero-side").innerHTML =
+    '<div class="verdict ' + worst + '"><b>' + esc(headline[0]) + "</b><small>" + esc(headline[1]) + "</small></div>" +
+    '<button class="tally' + (c.pending ? "" : " zero") + '" data-filter="pending"><span>待投递</span><b>' + c.pending + "</b></button>" +
+    '<button class="tally' + (c.issue ? " bad" : " zero") + '" data-filter="issue"><span>需检查</span><b>' + c.issue + "</b></button>" +
+    '<button class="tally' + (cross ? " remote" : " zero") + '" data-cross="1"><span>跨机消息</span><b>' + cross + "</b></button>";
   $("app-grid").innerHTML = ids.map(appCard).join("");
-  const items = attention.map(([id, d]) => '<li><span class="sev ' + d.tone + '"></span><div><b>' + esc(appName(id) + " · " + (d.issue?.title ?? d.label)) + "</b><small>" + esc(d.issue?.next ?? "") + "</small></div>" +
+  const items = attention.map(([id, d]) => '<li><span class="sev ' + d.tone + '"></span><div><b>' + esc(appName(id) + "：" + (d.issue?.title ?? d.label)) + "</b><small>" + esc(d.issue?.next ?? "") + "</small></div>" +
     (d.issue?.actions?.[0] ? actionButtons(id, [{ ...d.issue.actions[0], primary: false }]) : "") + "</li>");
+  if (relayTrouble) items.push('<li><span class="sev ' + (phase.tone === "bad" ? "bad" : "warn") + '"></span><div><b>多机线路：' + esc(phase.label) + "</b><small>" + esc(phase.sub) + "。本机消息不受影响。</small></div>" +
+    '<button class="secondary" data-goto="relay">查看多机</button></li>');
   if (c.issue) items.push('<li><span class="sev bad"></span><div><b>' + c.issue + " 条消息结果未知或失败</b><small>核对目标会话后在复核记录中说明，不会自动重放。</small></div>" +
     '<button class="secondary" data-filter="issue">查看</button></li>');
   if (state.queueError) items.push('<li><span class="sev bad"></span><div><b>消息路由不可用</b><small>' + esc(state.queueError) + "</small></div></li>");
@@ -358,20 +458,27 @@ function renderOverview() {
     ? '<table class="table compact"><tbody>' + recent.map(rowHtml).join("") + "</tbody></table>"
     : '<p class="empty">' + (state.queueError ? "队列暂不可用" : "还没有消息") + "</p>";
 }
+function endpoint(address, name) {
+  return tag(address?.app ?? "?") + (address?.node ? '<span class="at-node">@' + esc(nodeLabel(address.node, name)) + "</span>" : "");
+}
 function rowHtml(r) {
-  return '<tr tabindex="0" data-id="' + esc(r.id) + '"><td><span class="msg-title">' + esc(r.callerId || kinds[r.kind] || r.kind) + '</span><span class="uid">' + esc(r.id.slice(0, 18)) + "</span></td>" +
-    '<td><span class="route">' + tag(r.from.app) + '<span class="to">→</span>' + tag(r.to.app) + "</span></td><td>" + stagePill(r) + "</td><td><time>" + time(r.createdAt) + '</time></td><td class="chev">›</td></tr>';
+  const failed = group(r.stage) === "issue" && r.errorCode;
+  return '<tr tabindex="0"' + (r.crossNode ? ' class="cross"' : "") + ' data-id="' + esc(r.id) + '"><td><span class="msg-title">' + esc(r.callerId || kinds[r.kind] || r.kind) + '</span><span class="uid">' + esc(r.id.slice(0, 18)) + "</span></td>" +
+    '<td><span class="route">' + endpoint(r.from, r.fromNodeName) + '<span class="to' + (r.crossNode ? " remote" : "") + '">→</span>' + endpoint(r.to, r.toNodeName) + "</span></td><td>" + stagePill(r) +
+    (failed ? '<div class="code-chip" title="' + esc(CODES[r.errorCode] ?? r.reason ?? "") + '">' + esc(r.errorCode) + "</div>" : "") + "</td><td><time>" + time(r.createdAt) + '</time></td><td class="chev">›</td></tr>';
 }
 function renderMessages() {
   const c = counts(), map = { "": c.all, pending: c.pending, delivered: c.delivered, read: c.read, issue: c.issue, reviewed: c.reviewed };
   $("filters").innerHTML = FILTERS.map(([key, label]) => '<button role="tab" data-filter="' + key + '" class="' + (state.filter === key ? "active" : "") + '">' + label + "<b>" + map[key] + "</b></button>").join("");
+  $("cross-only").setAttribute("aria-pressed", String(state.crossOnly));
+  $("cross-count").textContent = c.cross;
   const q = $("search").value.trim().toLowerCase();
-  const filtered = state.rows.filter((r) => (!state.filter || queueGroup(r) === state.filter) && (!q || JSON.stringify(r).toLowerCase().includes(q)));
+  const filtered = state.rows.filter((r) => (!state.filter || queueGroup(r) === state.filter) && (!state.crossOnly || r.crossNode) && (!q || JSON.stringify(r).toLowerCase().includes(q)));
   const size = 20;
   state.index = Math.min(state.index, Math.max(0, Math.ceil(filtered.length / size) - 1));
   const start = state.index * size;
   $("rows").innerHTML = filtered.slice(start, start + size).map(rowHtml).join("") ||
-    '<tr><td colspan="5" class="empty">' + (state.queueError ? "队列暂不可用" : "没有匹配的消息") + "</td></tr>";
+    '<tr><td colspan="5" class="empty">' + (state.queueError ? "队列暂不可用" : state.crossOnly && !c.cross ? "还没有跨机消息" : "没有匹配的消息") + "</td></tr>";
   $("range").textContent = filtered.length ? start + 1 + "–" + Math.min(start + size, filtered.length) + " / " + filtered.length + " 条" : "0 条";
   $("prev").disabled = start === 0;
   $("next").disabled = start + size >= filtered.length;
@@ -591,6 +698,169 @@ $("setup-reload-codex").onclick = async () => {
   }
 };
 
+/* ---------- Multi-machine view ---------- */
+const ACTIONS_ZH = { list: "列出", message: "投递" };
+function command(text) {
+  return '<div class="command"><code>' + esc(text) + '</code><button class="icon-button" data-copy-text="' + esc(text) + '" title="复制命令" aria-label="复制命令">' + icon("copy") + "</button></div>";
+}
+function renderMesh() {
+  const relay = state.relay, phase = relayPhase();
+  if (!relay) {
+    $("mesh").innerHTML = '<div class="lead ' + (state.relayError ? "bad" : "idle") + '"><span>多机线路</span><b>' + (state.relayError ? "无法读取" : "正在读取") + "</b><small>" + esc(state.relayError) + "</small></div><div></div><div></div><div></div>";
+    return;
+  }
+  const status = relay.statusAt ? "状态更新于 " + ago(relay.statusAt) : relay.heartbeatAgeMs != null ? "链路心跳 " + Math.round(relay.heartbeatAgeMs / 1000) + " 秒前" : "尚无链路状态";
+  $("mesh").innerHTML =
+    '<div class="lead ' + esc(phase.tone === "remote" ? "" : phase.tone) + '"><span>多机线路</span><b>' + esc(phase.label) + "</b><small>" + esc(phase.sub) + "</small></div>" +
+    "<div><span>本机节点</span><b>" + esc(relay.self?.name ?? "尚未创建") + '</b><small class="mono" title="' + esc(relay.self?.nodeId ?? "") + '">' + esc(relay.self?.nodeId ?? "运行 relay init 后生成") + "</small></div>" +
+    "<div><span>中继</span><b>" + esc(relay.relayHost ?? "未配置") + "</b><small>" + esc(relay.rosterVersion != null ? "名册第 " + relay.rosterVersion + " 版" : relay.meshId ? "已入网" : "尚未入网") + "</small></div>" +
+    "<div><span>其他机器在线</span><b class=\"num\">" + (joined() ? relay.online + " / " + relay.nodes.length : "—") + "</b><small>" + esc(status) + "</small></div>";
+}
+function renderGuide() {
+  const relay = state.relay, phase = relay?.phase;
+  const show = !!relay && ["not_initialized", "not_enrolled", "link_stopped", "link_starting"].includes(phase);
+  $("relay-guide").hidden = !show;
+  if (!show) return;
+  const order = ["not_initialized", "not_enrolled", "link"], at = phase.startsWith("link") ? 2 : order.indexOf(phase);
+  const host = relay.relayHost ?? "<中继域名>";
+  const svc = relay.service;
+  const steps = [
+    ["生成本机身份", "为这台机器创建节点密钥并记录中继地址。名称会出现在其他机器的名册里。",
+      command("desktop-agent-bridge relay init --name <本机名称> --relay wss://" + host + "/v1/link --origin https://" + host)],
+    ["加入 mesh", "命令会打印一个入网链接，15 分钟内在控制端手机上打开并用 passkey 确认。链接里只有公钥和一次性码。",
+      command("desktop-agent-bridge relay enroll")],
+    ["启动中继链路", svc ? "监督器中的 relay-link 状态：" + (SERVICE_STATES[svc.state]?.[0] ?? svc.state ?? "未知") + (svc.lastError ? "（" + svc.lastError + "）" : "") + "。持续异常时到「健康」页查看后台服务。"
+      : "入网后监督器会自动启动 relay-link（不占用新的本机端口），连上中继后这里会显示名册里的其他机器。", ""],
+  ];
+  $("relay-guide-title").textContent = at < 2 ? "让这台机器加入多机线路" : "等待中继链路就绪";
+  $("relay-steps").innerHTML = steps.map(([title, note, extra], i) =>
+    '<li class="' + (i < at ? "done" : i === at ? "current" : "") + '"><b>' + esc(title) + "</b><p>" + esc(note) + "</p>" + (i === at ? extra : "") + "</li>").join("");
+}
+function renderNodes() {
+  const relay = state.relay, nodes = relay?.nodes ?? [];
+  $("node-count").textContent = joined() ? nodes.length + " 台" : "";
+  $("node-rows").innerHTML = nodes.map((node) => {
+    const related = state.rows.filter((row) => row.from?.node === node.nodeId || row.to?.node === node.nodeId);
+    return '<tr><td><span class="node-name"><span class="dot' + (node.online ? " remote" : "") + '"></span>' + esc(node.name) + "</span></td>" +
+      '<td><span class="uid" title="' + esc(node.nodeId) + '">' + esc(node.nodeId.slice(0, 14)) + '…</span> <button class="link" data-copy-text="' + esc(node.nodeId) + '">复制</button></td>' +
+      "<td>" + badge(node.online ? "remote" : "idle", node.online ? "在线" : "离线") + '</td><td class="num">' + related.length + "</td><td><time>" + (related[0] ? time(related[0].createdAt) : "—") + "</time></td></tr>";
+  }).join("") || '<tr><td colspan="5" class="empty">' + (!joined() ? "加入多机线路后，这里列出名册里的其他机器" : ["connected", "offline"].includes(relay.phase) ? "名册里还没有其他机器" : "中继链路就绪后，这里列出名册里的其他机器") + "</td></tr>";
+  const cross = state.rows.filter((row) => row.crossNode).slice(0, 8);
+  $("relay-recent").innerHTML = cross.length ? '<table class="table compact"><tbody>' + cross.map(rowHtml).join("") + "</tbody></table>" : '<p class="empty">还没有跨机消息</p>';
+}
+function peerChip(peer) {
+  if (peer === "*") return '<span class="chip remote">所有节点</span>';
+  const known = state.relay?.nodes?.find((node) => node.name === peer || node.nodeId === peer);
+  return '<span class="chip' + (known ? " remote" : "") + '" title="' + esc(known ? known.nodeId : "名册里没有这个节点") + '">' + esc(known ? known.name : peer) + "</span>";
+}
+function renderExposureView() {
+  const exposure = state.relay?.exposure;
+  $("exposure-edit").disabled = !state.relay || locked() || !!state.exposureDraft;
+  if (!exposure) { $("exposure-view").innerHTML = '<p class="empty">正在读取</p>'; return; }
+  const note = '<p class="muted small">受保护会话（当前 ' + exposure.protectedCount + " 个）无论清单怎么写都不会暴露。</p>";
+  if (exposure.error) {
+    $("exposure-view").innerHTML = '<p class="detail-error"><b>暴露清单无法读取</b>' + esc(exposure.error) + "。路由按出错处理，远程节点目前列不出也投递不了本机会话。编辑并保存会替换这个文件。</p>" + note;
+    return;
+  }
+  $("exposure-view").innerHTML = (exposure.rules.length ? '<div class="rules">' + exposure.rules.map((rule) =>
+    '<dl class="rule"><dt>来自</dt><dd>' + rule.peers.map(peerChip).join("") + "</dd><dt>应用</dt><dd>" + tag(rule.app) + "</dd>" +
+    "<dt>允许</dt><dd>" + rule.allow.map((action) => '<span class="chip">' + esc(ACTIONS_ZH[action] ?? action) + "</span>").join("") + "</dd>" +
+    (rule.threads ? "<dt>会话</dt><dd>" + rule.threads.map((id) => "<code>" + esc(id) + "</code>").join("") + "</dd>" : "") +
+    (rule.projects ? "<dt>项目目录</dt><dd>" + rule.projects.map((dir) => "<code>" + esc(dir) + "</code>").join("") + "</dd>" : "") + "</dl>").join("") + "</div>"
+    : '<p class="empty">暴露清单为空：远程节点看不到，也投递不了这台机器上的任何会话。</p>') + note;
+}
+const toDraft = (rule) => ({ peers: rule.peers.join(", "), app: rule.app, list: rule.allow.includes("list"), message: rule.allow.includes("message"),
+  threads: (rule.threads ?? []).join("\n"), projects: (rule.projects ?? []).join("\n") });
+const draftConfig = () => ({ version: 1, rules: state.exposureDraft.map((rule) => ({
+  peers: rule.peers.split(/[,，\s]+/), app: rule.app, allow: [rule.list && "list", rule.message && "message"].filter(Boolean),
+  threads: rule.threads.split(/[\n,，]+/), projects: rule.projects.split(/\n+/),
+})) });
+function renderExposureEditor() {
+  const editing = !!state.exposureDraft;
+  $("exposure-editor").hidden = !editing;
+  $("exposure-view").hidden = editing;
+  if (!editing) return;
+  $("peer-options").innerHTML = ['<option value="*">所有节点</option>', ...(state.relay?.nodes ?? []).map((node) => '<option value="' + esc(node.name) + '">' + esc(node.nodeId) + "</option>")].join("");
+  $("exposure-rules").innerHTML = state.exposureDraft.map((rule, i) =>
+    '<div class="rule-edit" data-rule="' + i + '">' +
+    '<label>来自哪些节点<input type="text" data-field="peers" list="peer-options" value="' + esc(rule.peers) + '" placeholder="节点名称或 ID，用逗号分隔；* 表示所有节点" /></label>' +
+    '<label>应用<select data-field="app">' + ORDER.map((id) => '<option value="' + id + '"' + (rule.app === id ? " selected" : "") + ">" + esc(appName(id)) + "</option>").join("") + "</select></label>" +
+    '<div class="wide"><span class="muted small">允许</span><div class="checks"><label><input type="checkbox" data-field="list"' + (rule.list ? " checked" : "") + " />列出会话</label>" +
+    '<label><input type="checkbox" data-field="message"' + (rule.message ? " checked" : "") + " />投递消息</label></div></div>" +
+    '<label>会话 ID（每行一个）<textarea data-field="threads" rows="3">' + esc(rule.threads) + "</textarea></label>" +
+    '<label>项目目录（每行一个，包含子目录）<textarea data-field="projects" rows="3">' + esc(rule.projects) + "</textarea></label>" +
+    '<div class="rule-foot"><span class="muted small">规则 ' + (i + 1) + '</span><button class="ghost" data-remove-rule="' + i + '">删除这条规则</button></div></div>').join("") ||
+    '<p class="empty">没有规则：保存后远程节点看不到本机任何会话。</p>';
+  $("exposure-save").disabled = locked();
+}
+function exposureResult(tone, html) {
+  const box = $("exposure-result");
+  box.hidden = !html;
+  box.className = "check-result " + tone;
+  box.innerHTML = html;
+}
+function startExposureEdit() {
+  if (!state.relay || state.exposureDraft) return;
+  state.exposureDraft = state.relay.exposure.rules.map(toDraft);
+  state.exposureBase = state.relay.exposure.revision;
+  exposureResult("", "");
+  renderExposureView();
+  renderExposureEditor();
+}
+function stopExposureEdit() {
+  state.exposureDraft = null;
+  state.exposureBase = null;
+  exposureResult("", "");
+  renderExposureView();
+  renderExposureEditor();
+}
+$("exposure-edit").onclick = startExposureEdit;
+$("exposure-cancel").onclick = stopExposureEdit;
+$("exposure-add").onclick = () => {
+  state.exposureDraft.push({ peers: "", app: "codex", list: false, message: true, threads: "", projects: "" });
+  renderExposureEditor();
+  $("exposure-rules").lastElementChild?.querySelector("input")?.focus();
+};
+$("exposure-rules").addEventListener("input", (e) => {
+  const field = e.target.dataset.field, rule = state.exposureDraft?.[e.target.closest("[data-rule]")?.dataset.rule];
+  if (!field || !rule) return;
+  rule[field] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+  exposureResult("", "");
+});
+$("exposure-rules").addEventListener("click", (e) => {
+  const remove = e.target.closest("[data-remove-rule]");
+  if (!remove) return;
+  state.exposureDraft.splice(Number(remove.dataset.removeRule), 1);
+  renderExposureEditor();
+});
+$("exposure-check").onclick = async () => {
+  try {
+    const result = await window.bridge.relayExposure("validate", draftConfig());
+    if (!result.ok) return exposureResult("bad", "<b>不能保存：</b>" + esc(result.error));
+    exposureResult("ok", "<b>格式正确，保存后生效的规则：</b>" + (result.rules.length ? "<ul>" + result.rules.map((line) => "<li>" + esc(line) + "</li>").join("") + "</ul>" : "没有规则，远程节点看不到任何会话。"));
+  } catch (e) { exposureResult("bad", esc(e.message)); }
+};
+$("exposure-save").onclick = async () => {
+  if (locked()) return;
+  $("exposure-save").disabled = true;
+  try {
+    const result = await window.bridge.relayExposure("save", draftConfig(), state.exposureBase);
+    if (result.saved) { state.relay = result.relay; stopExposureEdit(); toast("暴露清单已保存，立即生效。"); render(); return; }
+    if (result.cancelled) return;
+    if (result.conflict) { await loadRelay(); state.exposureBase = state.relay?.exposure.revision ?? state.exposureBase; }
+    exposureResult("bad", "<b>没有保存：</b>" + esc(result.error));
+  } catch (e) { exposureResult("bad", "<b>没有保存：</b>" + esc(e.message)); }
+  finally { $("exposure-save").disabled = locked(); }
+};
+$("relay-all-messages").onclick = () => { state.crossOnly = true; state.filter = ""; page("messages"); };
+function renderRelay() {
+  renderMesh();
+  renderGuide();
+  renderNodes();
+  renderExposureView();
+  if (!state.exposureDraft) renderExposureEditor();
+}
+
 function renderNav() {
   const ids = appIds(), diagnoses = ids.map(diagnose);
   const appIssues = diagnoses.filter((d) => ["warn", "bad"].includes(d.tone));
@@ -603,9 +873,15 @@ function renderNav() {
   const svc = Object.values(state.snapshot?.supervisor?.services ?? {}).filter((s) => s.state !== "healthy").length;
   setBadge("nav-health", svc, "warn");
   setBadge("nav-setup", setupPending(state.setup), state.setup?.errors?.length ? "bad" : "warn");
+  const phase = relayPhase(), outbound = state.rows.filter((row) => row.to?.node && PENDING.includes(row.stage)).length;
+  if (joined() && ["bad", "warn"].includes(phase.tone)) setBadge("nav-relay", "!", phase.tone);
+  else setBadge("nav-relay", outbound, "remote");
   $("router-dot").className = "dot " + (state.queueError ? "bad" : state.rows ? "ok" : "");
   $("router-label").textContent = state.queueError ? "路由离线" : "路由在线";
-  $("router-meta").textContent = state.queueError ? "无法读取消息队列" : c.all + " 条消息 · 本机";
+  $("router-meta").textContent = state.queueError ? "无法读取消息队列" : "本机，" + c.all + " 条消息";
+  $("relay-dot").className = "dot " + (!phase ? "" : phase.tone === "remote" ? "remote" : joined() ? phase.tone : "");
+  $("relay-label").textContent = phase ? "中继" + (joined() ? "：" + phase.label : "") : "中继";
+  $("relay-meta").textContent = state.relayError ? "无法读取多机状态" : !state.relay ? "正在读取" : joined() ? state.relay.online + " / " + state.relay.nodes.length + " 台其他机器在线" : phase.label;
   $("checked-at").textContent = state.snapshot?.checkedAt ? "桌面检查于 " + ago(state.snapshot.checkedAt) : "";
 }
 function renderAbout() {
@@ -614,6 +890,7 @@ function renderAbout() {
     ["控制台", "Desktop Agent Bridge Console"],
     ["已安装 MCP 版本", snap.installedRevision ?? "—"],
     ["已接入应用", appIds().map(appName).join("、") || "—"],
+    ["本机节点", state.relay?.self ? state.relay.self.name + "（" + state.relay.self.nodeId + "）" : "未加入多机线路"],
     ["监督器启动", snap.supervisor ? time(snap.supervisor.startedAt) : "—"],
   ].map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("");
 }
@@ -627,6 +904,7 @@ function render() {
   renderNav();
   renderOverview();
   renderMessages();
+  renderRelay();
   renderCompat();
   renderHealth();
   renderSetup();
@@ -644,28 +922,61 @@ function page(name, options = {}) {
   render();
   document.querySelector("main").scrollTo(0, 0);
   if (name === "setup" && !state.setupLoading) void loadSetup();
+  if (name === "relay") void loadRelay();
 }
 
 /* ---------- Message detail drawer ---------- */
+const STEP_LABELS = { queued: "已入队", received: "经中继收到", relayed: "已交给中继", accepted: "对方节点已接收", delivered: "桌面接受", acknowledged: "对方确认读取", replied: "已回复" };
+const REMOTE_STEPS = ["received", "relayed", "accepted"];
+let detailRequest = 0;
+// Fallback timeline from the queue row; the main process adds relay stages and timing.
+function rowSteps(r) {
+  return [
+    { key: r.from?.node ? "received" : "queued", at: r.createdAt, reached: true },
+    { key: "delivered", at: r.deliveredAt, reached: !!r.deliveredAt },
+    { key: "acknowledged", at: r.acknowledgedAt, reached: !!r.acknowledgedAt },
+    ...(r.replyId ? [{ key: "replied", at: null, reached: true }] : []),
+  ];
+}
+function endpointBlock(address, nodeName, side) {
+  const where = address?.node ? "节点 " + nodeLabel(address.node, nodeName) : "本机";
+  return "<div><small>" + esc(side + "，" + where) + "</small>" + tag(address?.app ?? "?") + '<span class="uid" title="' + esc(address?.threadId ?? "") + '">' + esc(address?.threadId ?? "—") + "</span></div>";
+}
 function details(id) {
   const r = state.rows.find((x) => x.id === id);
   if (!r) return;
+  if (state.selected !== id) state.detail = null;
   state.selected = id;
-  const timeline = [["已入队", r.createdAt], ["桌面接受", r.deliveredAt], ["对方确认读取", r.acknowledgedAt]].filter((x) => x[1]);
-  const fields = [["消息 ID", r.id], ["调用方 ID", r.callerId], ["来源会话", appName(r.from.app) + " / " + r.from.threadId], ["目标会话", appName(r.to.app) + " / " + r.to.threadId], ["队列状态", r.jobStatus], ...(r.review ? [["复核记录", r.review]] : [])];
-  $("detail-body").innerHTML = "<div>" + stagePill(r) + " " + esc(kinds[r.kind] ?? r.kind) + '</div><ol class="timeline">' +
-    timeline.map(([label, t]) => "<li><span>" + label + "</span><time>" + time(t) + "</time></li>").join("") + '</ol><dl class="facts">' +
-    fields.map(([k, v]) => "<dt>" + k + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + "</dl>" +
-    (r.reason ? '<p class="detail-error">' + esc(r.reason) + "</p>" : "") +
-    '<div class="detail-actions"><button class="secondary" data-copy>复制消息 ID</button>' + (r.replyId ? '<button class="secondary" data-reply="' + esc(r.replyId) + '">查看关联回复 →</button>' : "") +
-    (PENDING.includes(r.stage) || r.stage === "unknown" ? "" : '<button class="secondary danger" data-delete>删除消息</button>') + "</div>" +
-    '<p class="muted" id="delete-result"></p>';
+  const d = state.detail?.id === id ? state.detail : null;
+  const steps = d?.steps ?? rowSteps(r), failed = group(r.stage) === "issue", code = d?.errorCode ?? r.errorCode;
+  const timeline = steps.map((step) => '<li class="' + (step.reached ? "reached" : "") + (REMOTE_STEPS.includes(step.key) ? " remote" : "") + '"><span>' + esc(STEP_LABELS[step.key] ?? step.key) + "</span><time>" + (step.at ? time(step.at) : step.reached ? "" : "—") + "</time></li>").join("") +
+    (failed ? '<li class="failed"><span>' + esc(stages[r.stage] ?? r.stage) + "</span><time></time></li>" : "");
+  const fields = [["消息 ID", r.id], ["调用方 ID", r.callerId], ["队列状态", r.jobStatus],
+    ...(r.crossNode ? [["线路", r.from?.node ? "从另一台机器经中继送达本机" : "经中继发往另一台机器"]] : []),
+    ...(d ? [["需要回复", d.expectReply ? "是" : "否"]] : []), ...(d?.taskVersion ? [["任务版本", d.taskVersion]] : []),
+    ...(d?.expiresAt ? [["过期时间", time(d.expiresAt)]] : []), ...(r.review ? [["复核记录", r.review]] : [])];
+  const deletable = typeof window.bridge.deleteMessage === "function" && !PENDING.includes(r.stage) && r.stage !== "unknown";
+  $("detail-body").innerHTML = "<div>" + stagePill(r) + " " + esc(kinds[r.kind] ?? r.kind) + "</div>" +
+    '<div class="detail-route' + (r.crossNode ? " cross" : "") + '">' + endpointBlock(r.from, r.fromNodeName, "发出") + '<span class="arrow">→</span>' + endpointBlock(r.to, r.toNodeName, "送往") + "</div>" +
+    '<ol class="timeline">' + timeline + '</ol><dl class="facts">' + fields.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + "</dl>" +
+    (r.reason || code ? '<p class="detail-error">' + (code ? "<b>" + esc(CODES[code] ?? code) + "</b>" : "") + esc(r.reason ?? code) + "</p>" : "") +
+    '<div class="detail-actions"><button class="secondary" data-copy>复制消息 ID</button>' + (r.replyId ? '<button class="secondary" data-reply="' + esc(r.replyId) + '">查看关联回复</button>' : "") +
+    (deletable ? '<button class="secondary danger" data-delete>删除消息</button>' : "") + "</div>" + '<p class="muted" id="delete-result"></p>';
   hydrate();
   if (!$("detail").open) $("detail").showModal();
+  if (!d) void loadDetail(id);
+}
+async function loadDetail(id) {
+  const ticket = ++detailRequest;
+  try {
+    const detail = await window.bridge.messageDetail(id);
+    if (ticket === detailRequest && state.selected === id && $("detail").open) { state.detail = detail; details(id); }
+  } catch {} // the queue row is enough to show the record
 }
 $("detail-body").onclick = async (e) => {
   if (e.target.hasAttribute("data-copy")) { await window.bridge.copy(state.selected); e.target.textContent = "已复制"; }
   if (e.target.dataset.reply) details(e.target.dataset.reply);
+  // Owner deletion (main process confirms and archives); only offered when the main process provides it.
   if (e.target.hasAttribute("data-delete")) {
     e.target.disabled = true;
     try {
@@ -714,14 +1025,31 @@ document.addEventListener("click", (e) => {
   if (nav) return page(nav.dataset.page);
   const goto = e.target.closest("[data-goto]");
   if (goto) return page(goto.dataset.goto);
+  const copy = e.target.closest("[data-copy-text]");
+  if (copy) return void window.bridge.copy(copy.dataset.copyText).then(() => toast("已复制"), (err) => toast(err.message));
+  const port = e.target.closest("[data-app-card]");
+  if (port) return void focusApp(port.dataset.appCard);
   const filter = e.target.closest("[data-filter]");
-  if (filter) { state.filter = filter.dataset.filter; if (state.page !== "messages") page("messages"); else { state.index = 0; render(); } return; }
+  if (filter) { state.filter = filter.dataset.filter; state.crossOnly = false; if (state.page !== "messages") page("messages"); else { state.index = 0; render(); } return; }
+  if (e.target.closest("[data-cross]")) { state.filter = ""; state.crossOnly = true; return page("messages"); }
   const action = e.target.closest("button[data-kind]");
   if (action) return void runAction(action.dataset.kind, action.dataset.app);
   const row = e.target.closest("tr[data-id]");
   if (row) details(row.dataset.id);
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches?.("tr[data-id]")) details(e.target.dataset.id); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches?.("tr[data-id]")) details(e.target.dataset.id);
+  // Route-map elements are SVG groups with role=button.
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("svg [role=button]")) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent("click", { bubbles: true })); }
+});
+function focusApp(id) {
+  const card = [...$("app-grid").children].find((el) => el.dataset.card === id);
+  if (!card) return;
+  card.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+  card.classList.add("flash");
+  setTimeout(() => card.classList.remove("flash"), 1400);
+}
+$("cross-only").onclick = () => { state.crossOnly = !state.crossOnly; state.index = 0; render(); };
 $("search").oninput = () => { state.index = 0; render(); };
 $("prev").onclick = () => { state.index--; render(); };
 $("next").onclick = () => { state.index++; render(); };
@@ -829,7 +1157,7 @@ async function queue() {
     const changed = JSON.stringify(messages) !== JSON.stringify(state.rows) || state.queueError;
     state.rows = messages;
     state.queueError = "";
-    if (changed) { render(); if ($("detail").open) details(state.selected); }
+    if (changed) { render(); if ($("detail").open) { state.detail = null; details(state.selected); } }
   } catch (e) {
     state.queueError = "无法读取队列。" + e.message;
     render();
@@ -851,11 +1179,28 @@ async function desktops() {
     render();
   }
 }
-$("refresh").onclick = () => { queue(); desktops(); if (state.page === "setup") loadSetup(); };
+let relayLoading = false;
+async function loadRelay() {
+  if (relayLoading) return;
+  relayLoading = true;
+  try {
+    const relay = await window.bridge.relay();
+    const changed = JSON.stringify(relay) !== JSON.stringify(state.relay) || state.relayError;
+    state.relay = relay;
+    state.relayError = "";
+    if (changed) render();
+  } catch (e) {
+    state.relayError = e.message;
+    render();
+  } finally { relayLoading = false; }
+}
+$("refresh").onclick = () => { queue(); desktops(); loadRelay(); if (state.page === "setup") loadSetup(); };
 page("overview");
 queue();
 desktops();
+void loadRelay();
 void loadSetup();
+setInterval(() => { if (!document.hidden) void loadRelay(); }, 15000);
 setInterval(queue, 3000);
 setInterval(() => { if (!document.hidden && !locked()) desktops(); }, 60000);
 setInterval(() => { if (!document.hidden) renderNav(); }, 30000);

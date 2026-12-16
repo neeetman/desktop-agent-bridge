@@ -9,7 +9,7 @@ const {
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-function previewBounds(area, point, width = 340, height = 262) {
+function previewBounds(area, point, width = 340, height = 288) {
   return {
     x: Math.max(area.x, Math.min(point.x - width, area.x + area.width - width)),
     y: Math.max(
@@ -37,15 +37,15 @@ function installTray(main, loadStatus) {
     if (!preview) {
       preview = new BrowserWindow({
         width: 340,
-        height: 262,
+        height: 288,
         frame: false,
         resizable: false,
         skipTaskbar: true,
         alwaysOnTop: true,
         show: false,
         backgroundColor: nativeTheme.shouldUseDarkColors
-          ? "#1c1f27"
-          : "#ffffff",
+          ? "#15191d"
+          : "#fafbf9",
         webPreferences: {
           preload: path.join(__dirname, "tray-preload.cjs"),
           sandbox: true,

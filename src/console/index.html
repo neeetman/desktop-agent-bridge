@@ -8,6 +8,7 @@
       content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
     />
     <title>Desktop Agent Bridge</title>
+    <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="console.css" />
   </head>
   <body>
@@ -15,13 +16,17 @@
       <div class="brand">
         <svg viewBox="0 0 40 40" aria-hidden="true">
           <rect width="40" height="40" rx="11" class="brand-tile" />
-          <path d="M10 28V14h10a5 5 0 0 0 5-5M16 30v-9h10a4 4 0 0 0 4-4" class="brand-mark" />
+          <path d="M9 13h7c4 0 4 14 8 14h7M9 27h7c4 0 4-14 8-14h3" class="brand-mark" />
+          <circle cx="31" cy="13" r="3.2" class="brand-dot" />
         </svg>
-        <div><b>Agent Bridge</b><small>本机控制台</small></div>
+        <div><b>Agent Bridge</b><small>桌面会话线路</small></div>
       </div>
       <nav aria-label="页面">
+        <div class="nav-group" role="presentation">运行</div>
         <button class="nav" data-page="overview"><i data-icon="overview"></i><span>总览</span><em id="nav-overview"></em></button>
         <button class="nav" data-page="messages"><i data-icon="messages"></i><span>消息</span><em id="nav-messages"></em></button>
+        <button class="nav" data-page="relay"><i data-icon="mesh"></i><span>多机</span><em id="nav-relay"></em></button>
+        <div class="nav-group" role="presentation">维护</div>
         <button class="nav" data-page="compat"><i data-icon="layers"></i><span>适配</span><em id="nav-compat"></em></button>
         <button class="nav" data-page="health"><i data-icon="pulse"></i><span>健康</span><em id="nav-health"></em></button>
         <button class="nav" data-page="setup"><i data-icon="plug"></i><span>接入</span><em id="nav-setup"></em></button>
@@ -29,8 +34,8 @@
         <button class="nav" data-page="settings"><i data-icon="gear"></i><span>设置</span></button>
       </nav>
       <div class="sidebar-foot">
-        <span class="dot" id="router-dot"></span>
-        <div><b id="router-label">正在连接路由</b><small id="router-meta">Windows · 本机</small></div>
+        <div class="foot-row"><span class="dot" id="router-dot"></span><div><b id="router-label">正在连接路由</b><small id="router-meta">本机</small></div></div>
+        <div class="foot-row"><span class="dot" id="relay-dot"></span><div><b id="relay-label">中继</b><small id="relay-meta">正在读取</small></div></div>
       </div>
     </aside>
     <div class="shell">
@@ -61,7 +66,10 @@
         <div id="toast" class="toast" role="status" hidden></div>
 
         <section data-view="overview">
-          <div id="summary" class="summary"></div>
+          <div class="hero">
+            <div class="map-wrap" id="route-map" aria-label="线路图：本机路由、各桌面应用、中继与其他节点"></div>
+            <div class="hero-side" id="hero-side"></div>
+          </div>
           <div class="section-head">
             <h2>应用</h2>
             <span class="hint">每个应用按顺序检查，进度条显示停在哪一步</span>
@@ -73,7 +81,7 @@
               <ul id="attention" class="attention"></ul>
             </section>
             <section class="panel">
-              <div class="panel-head"><h2>最近消息</h2><button class="link" data-goto="messages">全部消息 →</button></div>
+              <div class="panel-head"><h2>最近消息</h2><button class="link" data-goto="messages">全部消息</button></div>
               <div id="recent"></div>
             </section>
           </div>
@@ -81,8 +89,9 @@
 
         <section data-view="messages" hidden>
           <div class="toolbar">
-            <label class="search"><i data-icon="search"></i><input id="search" placeholder="搜索消息 ID、会话或应用" aria-label="搜索消息" /></label>
+            <label class="search"><i data-icon="search"></i><input id="search" placeholder="搜索消息 ID、会话、应用或节点" aria-label="搜索消息" /></label>
             <div class="segmented" id="filters" role="tablist" aria-label="按状态筛选"></div>
+            <button class="toggle-chip" id="cross-only" aria-pressed="false">只看跨机 <b id="cross-count">0</b></button>
           </div>
           <div class="panel flush">
             <table class="table">
@@ -96,11 +105,51 @@
           </div>
         </section>
 
+        <section data-view="relay" hidden>
+          <div id="mesh" class="mesh"></div>
+          <section class="panel" id="relay-guide" hidden>
+            <div class="panel-head"><div><h2 id="relay-guide-title">让这台机器加入多机线路</h2>
+              <p class="muted">在本机终端运行下面的命令。私钥只保存在本机（DPAPI 加密），控制台不读取也不显示它。</p></div></div>
+            <ol class="setup-steps" id="relay-steps"></ol>
+          </section>
+          <section class="panel flush">
+            <div class="panel-head padded"><div><h2>节点</h2><p class="muted small">名册里的其他机器。发消息时用名称或节点 ID 作为 <code>toNode</code>。</p></div><span class="muted" id="node-count"></span></div>
+            <table class="table compact">
+              <thead><tr><th>节点</th><th>节点 ID</th><th>状态</th><th>跨机消息</th><th>最近一条</th></tr></thead>
+              <tbody id="node-rows"></tbody>
+            </table>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>最近跨机消息</h2><button class="link" id="relay-all-messages">全部跨机消息</button></div>
+            <div id="relay-recent"></div>
+          </section>
+          <section class="panel" id="exposure-panel">
+            <div class="panel-head">
+              <div><h2>暴露清单</h2>
+                <p class="muted">远程节点只能列出和投递这里列出的会话，默认全部拒绝；不在清单中的会话对远程返回 <code>RECIPIENT_NOT_EXPOSED</code>，不透露它是否存在。保存后立即生效。</p></div>
+              <div class="actions"><button class="secondary" id="exposure-edit">编辑</button></div>
+            </div>
+            <div id="exposure-view"></div>
+            <div id="exposure-editor" hidden>
+              <div class="rules" id="exposure-rules"></div>
+              <datalist id="peer-options"></datalist>
+              <div class="editor-foot">
+                <button class="secondary" id="exposure-add">添加规则</button>
+                <span class="spacer"></span>
+                <button class="ghost" id="exposure-cancel">放弃修改</button>
+                <button class="secondary" id="exposure-check">检查</button>
+                <button class="primary remote" id="exposure-save">保存</button>
+              </div>
+              <div id="exposure-result" class="check-result" role="status" hidden></div>
+            </div>
+          </section>
+        </section>
+
         <section data-view="compat" hidden>
           <div id="packages" class="stack"></div>
           <section class="panel" id="certify-panel">
             <div class="panel-head">
-              <div><h2>未知版本 · 生成与验收</h2>
+              <div><h2>未知版本：生成与验收</h2>
                 <p class="muted">在隔离目录自动创建一次性 Codex 和 Claude 测试会话，验证消息回执、权限、MCP 重载与会话归档，结束后自动归档测试会话。适配包只启用通过的能力，会话 ID 记录在报告里。</p></div>
             </div>
             <form id="certify-form" class="inline-form">

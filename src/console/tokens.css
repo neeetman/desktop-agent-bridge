@@ -1,0 +1,60 @@
+/* Desktop Agent Bridge design tokens ("线路" language).
+   Shared by the Electron console and the tray preview; the controller PWA should
+   import this file unchanged so both surfaces read as one system.
+
+   Line colours carry meaning everywhere:
+   --wire   local routing (this machine's router ↔ desktop apps)
+   --remote cross-machine routing (router ↔ relay ↔ other nodes)
+   Status colours (--ok/--warn/--bad/--idle/--info) are never used as decoration. */
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces: a cool instrument-panel grey, no shadows; depth comes from contrast. */
+  --canvas: light-dark(#eceeea, #0e1114);
+  --panel: light-dark(#fafbf9, #15191d);
+  --panel-2: light-dark(#f2f4f0, #1b2025);
+  --panel-3: light-dark(#e3e6e1, #242a30);
+  --rail: light-dark(#e2e5e0, #0a0c0f);
+  --ink: light-dark(#151b20, #e2e7ec);
+  --sub: light-dark(#56606a, #9aa4ae);
+  --faint: light-dark(#86909a, #67717b);
+  --line: light-dark(#d6dad3, #262c33);
+  --line-strong: light-dark(#c2c7bf, #353d45);
+
+  /* Signal lines */
+  --wire: light-dark(#2f43c4, #8d9bff);
+  --wire-soft: light-dark(#e3e7fb, #1c2143);
+  --wire-ink: light-dark(#ffffff, #0d1030);
+  --remote: light-dark(#0b7682, #4cc3cf);
+  --remote-soft: light-dark(#dcf0f1, #0f2b2e);
+
+  /* Status */
+  --ok: light-dark(#1d7647, #5fd08f);
+  --ok-soft: light-dark(#e1f1e7, #11281b);
+  --warn: light-dark(#9c5600, #f0b14a);
+  --warn-soft: light-dark(#f8ecda, #2c2212);
+  --bad: light-dark(#bd2f28, #f47b72);
+  --bad-soft: light-dark(#f9e3e1, #321816);
+  --info: var(--wire);
+  --info-soft: var(--wire-soft);
+  --idle: light-dark(#6a737c, #88929c);
+  --idle-soft: light-dark(#e6e9e4, #20262c);
+
+  /* Type: Segoe UI Variable for text and figures, Cascadia Mono only for real
+     identifiers (message, thread, node and profile IDs, hashes, commands). */
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --t-xs: 11.5px;
+  --t-s: 12.5px;
+  --t-m: 13.5px;
+  --t-l: 15px;
+  --t-xl: 19px;
+  --t-2xl: 26px;
+
+  /* Radii follow hierarchy: panels > controls > chips. */
+  --r-panel: 12px;
+  --r-control: 7px;
+  --r-chip: 5px;
+  --gap: 16px;
+}

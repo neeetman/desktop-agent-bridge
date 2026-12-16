@@ -3,6 +3,7 @@ const NAMES = { codex: "Codex", claude: "Claude", deepseek: "DeepSeek", antigrav
 // Short per-app line for the tray: the full diagnosis lives in the console overview.
 // Health samples older than 15 minutes are history (probes run only on bridge_health).
 const fresh = (at) => !!at && Date.now() - new Date(at).getTime() < 15 * 60 * 1000;
+const RELAY = { not_enrolled: ["idle", "等待入网"], link_stopped: ["bad", "链路未运行"], link_starting: ["warn", "链路启动中"], offline: ["warn", "中继离线"], connected: ["remote", "已连接"] };
 function summary(row) {
   if (row.service !== undefined) return !row.service ? ["bad", "服务离线"] : row.desktop ? ["ok", "服务在线"] : ["idle", "服务在线 · 桌面未打开"];
   if (row.phase === "blocked") return ["bad", "未知构建"];
@@ -43,5 +44,17 @@ window.addEventListener("DOMContentLoaded", () => {
       item.append(name, note);
       return item;
     }));
+    // Multi-machine line, shown once this machine has a relay identity.
+    const relay = document.getElementById("relay"), r = status.relay;
+    relay.hidden = !r;
+    if (r) {
+      const [tone, text] = RELAY[r.phase] ?? ["idle", r.phase];
+      const item = document.createElement("li"), name = document.createElement("span"), note = document.createElement("small");
+      item.className = tone;
+      name.textContent = "多机中继";
+      note.textContent = r.phase === "connected" ? r.online + " / " + r.total + " 台在线" : text;
+      item.append(document.createElement("i"), name, note);
+      relay.replaceChildren(item);
+    }
   });
 });

@@ -100,6 +100,8 @@
     "node-store.mjs": "src/relay/node-store.mjs",
     "relay-link.mjs": "src/relay/relay-link.mjs",
     "remote-peers.mjs": "src/mcp/remote-peers.mjs",
-    "relay-sidecar.mjs": "scripts/dev/relay-sidecar.mjs"
+    "relay-sidecar.mjs": "scripts/dev/relay-sidecar.mjs",
+    "relay-view.cjs": "src/console/relay-view.cjs",
+    "tokens.css": "src/console/tokens.css"
   }
 }

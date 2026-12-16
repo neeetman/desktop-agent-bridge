@@ -113,7 +113,82 @@ async function queueWithReviews() {
         if (review && review.stage === row.stage && review.jobStatus === row.jobStatus && review.reason === row.reason)
           row.review = review.note;
       }
+      relayView.annotateQueue(queue.messages, await relayNodes());
       return queue;
+}
+
+// Multi-machine view. Sources: runtime/relay/{config,identity,heartbeat,exposure}.json
+// and the router's /v1/relay/nodes. Only relay-view.cjs output reaches the renderer.
+const relayView = require(path.join(__dirname, "relay-view.cjs"));
+const relayDir = "runtime/relay";
+const relayFile = (name) => path.join(root, relayDir, name);
+let relayNodesCache = { at: 0, value: null };
+async function relayNodes(maxAgeMs = 10000) {
+  if (Date.now() - relayNodesCache.at < maxAgeMs) return relayNodesCache.value;
+  const value = await local("runtime/router/connection.json", "/v1/relay/nodes").catch(() => null);
+  relayNodesCache = { at: Date.now(), value };
+  return value;
+}
+async function readRaw(file) {
+  return fs.readFile(file, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+}
+async function relayStatus() {
+  const { validateExposure } = await import(pathToFileURL(path.join(root, "src/relay/exposure.mjs")).href);
+  const [config, identity, heartbeat, exposureRaw, protectedThreads, supervisor] = await Promise.all([
+    optionalJson(path.join(relayDir, "config.json")),
+    // identity.json also holds the DPAPI-protected secret keys: keep only the public name and id.
+    optionalJson(path.join(relayDir, "identity.json")).then((value) => value?.public ? { nodeId: value.public.nodeId, name: value.public.name } : null),
+    optionalJson(path.join(relayDir, "heartbeat.json")),
+    readRaw(relayFile("exposure.json")),
+    optionalJson("runtime/router/protected-threads.json"),
+    supervisorStatus(),
+  ]);
+  let nodes = null, nodesError = null;
+  try { nodes = await local("runtime/router/connection.json", "/v1/relay/nodes"); relayNodesCache = { at: Date.now(), value: nodes }; }
+  catch (error) { nodesError = error; }
+  let exposure = null, exposureError = null;
+  try { exposure = validateExposure(exposureRaw == null ? null : JSON.parse(exposureRaw)); }
+  catch (error) { exposureError = error; }
+  lastRelay = relayView.summarizeRelay({
+    config: config && { relayUrl: config.relayUrl, relayOrigin: config.relayOrigin, meshId: config.meshId },
+    identity, heartbeat, nodes, nodesError, exposure, exposureRaw, exposureError,
+    protectedCount: (protectedThreads?.threadIds ?? []).length,
+    service: supervisor?.services?.["relay-link"] ?? null,
+  });
+  return lastRelay;
+}
+let lastRelay = null;
+async function relayExposure(action, draft, baseRevision) {
+  const { validateExposure } = await import(pathToFileURL(path.join(root, "src/relay/exposure.mjs")).href);
+  let config;
+  try { config = relayView.normalizeExposureDraft(draft, validateExposure); }
+  catch (error) { return { ok: false, error: error.message }; }
+  if (action === "validate") return { ok: true, config, rules: config.rules.map(relayView.describeRule) };
+  if (action !== "save") throw Error("Unknown exposure action");
+  if (typeof baseRevision !== "string" || !/^(absent|[0-9a-f]{16})$/.test(baseRevision)) throw Error("Invalid exposure revision");
+  beginMaintenance("保存暴露清单");
+  try {
+    const file = relayFile("exposure.json"), raw = await readRaw(file);
+    if (relayView.exposureRevision(raw) !== baseRevision)
+      return { ok: false, conflict: true, error: "暴露清单在编辑期间被改动过。已重新读取，请核对后再保存。" };
+    let before = null;
+    try { before = raw == null ? null : validateExposure(JSON.parse(raw)); } catch {}
+    const change = relayView.exposureChangeSummary(before, config);
+    if (!(await confirm("保存暴露清单？", change.lines.join("\n") + "\n\n保存后立即生效：远程节点只能列出和投递清单里的会话，受保护会话始终不暴露。")))
+      return { ok: false, cancelled: true };
+    const { writeJson } = await import(pathToFileURL(path.join(root, "src/lib/json-storage.mjs")).href);
+    writeJson(file, config);
+    await fs.appendFile(relayFile("audit.jsonl"), JSON.stringify({ at: new Date().toISOString(), event: "exposure.update", source: "console", rules: config.rules.length, added: change.added, removed: change.removed }) + "\n").catch(() => {});
+    return { ok: true, saved: true, relay: await relayStatus() };
+  } finally { updating = null; }
+}
+async function messageDetail(id) {
+  if (typeof id !== "string" || !/^[\w:.-]{1,160}$/.test(id)) throw Error("Invalid message ID");
+  const record = await localPost("runtime/router/connection.json", "/v1/message", { id }, 10000);
+  return relayView.messageDetail(record, await relayNodes());
 }
 
 // Read-only operator context for the console: native monitor files, supervisor
@@ -422,6 +497,9 @@ if (!app.requestSingleInstanceLock()) {
       }
       return {source: nativeTheme.themeSource, dark: nativeTheme.shouldUseDarkColors};
     });
+    bind("relay", relayStatus);
+    bind("relay-exposure", relayExposure);
+    bind("message-detail", messageDetail);
     bind("update", (action, desktop, id) => {
       if (id && (typeof id !== "string" || !/^[a-z0-9._-]{1,96}$/.test(id)))
         throw Error("Invalid profile ID");
@@ -483,6 +561,7 @@ if (!app.requestSingleInstanceLock()) {
       checkUnknown().catch(e=>logLine("Automatic compatibility check:",e.message));
       checkDeepseek().catch(e=>logLine("DeepSeek self-test:",e.message));
       checkStalled().catch(e=>logLine("Stalled delivery check:",e.message));
+      relayStatus().catch(e=>logLine("Relay status:",e.message));
     };
     setInterval(watchTick,60000).unref();
     void watchTick();
@@ -507,7 +586,7 @@ if (!app.requestSingleInstanceLock()) {
       icon: path.join(__dirname, "bridge.ico"),
       minWidth: 820,
       minHeight: 600,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#14161c" : "#f6f7f9",
+      backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e1114" : "#eceeea",
       autoHideMenuBar: true,
       show: false,
       webPreferences: {
@@ -524,7 +603,8 @@ if (!app.requestSingleInstanceLock()) {
         monitor:lastSnapshot.monitors?.[app]?.state??null,health:lastSnapshot.health?.[app]?.status??null,
         healthAt:lastSnapshot.health?.[app]?.checkedAt??null,bridgeService:row.contract?!!row.service?.ok:undefined}));
       if(lastSnapshot)apps.push({app:"deepseek",service:lastSnapshot.deepseek===true,desktop:!!lastSnapshot.supervisor?.apps?.deepseek?.pid});
-      return {label:"路由在线",apps,pending:messages.filter(m=>["queued","waiting_for_adapter","waiting_for_contract","waiting_for_connection","dispatching","awaiting_ack"].includes(m.stage)).length,
+      const relay=lastRelay&&lastRelay.phase!=="not_initialized"?{phase:lastRelay.phase,online:lastRelay.online,total:lastRelay.nodes.length}:null;
+      return {label:"路由在线",apps,relay,pending:messages.filter(m=>relayView.PENDING_STAGES.includes(m.stage)).length,
         read:messages.filter(m=>["acknowledged","replied"].includes(m.stage)).length,
         issues:messages.filter(m=>["unknown","failed","interrupted"].includes(m.stage)&&!m.review).length};
     });
