@@ -292,6 +292,7 @@ queued → relayed → accepted → delivered → consumed → replied
 - `relayed`：中继已存储（收到 `stored`）。
 - `accepted`：对方 router 已把消息持久化，回传 `receipt`。
 - `delivered` 及之后的状态与本机含义相同，由对方 router 回传 `receipt`。
+- 跨机回复同样回传 `accepted`、`delivered`、`completed` 等回执，所以发送方保存的回复副本也会走到终态，可以归档。
 
 ### 9.2 去重与重放
 

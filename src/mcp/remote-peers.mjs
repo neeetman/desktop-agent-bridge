@@ -205,6 +205,9 @@ export class RemotePeers {
     const reply = this.router.prepareMessage({ from: { node: fromNode, app: inner.from.app, threadId: inner.from.threadId }, to: original.from, text: inner.body.text,
       replyTo: original.id, messageId: `reply:${original.id}`, expectReply: false, ...(original.taskVersion ? { taskVersion: original.taskVersion } : {}) }, 'reply');
     reply.fromNodeName = this.nodeEntry(fromNode)?.name ?? null;
+    // Replies report their delivery back too; otherwise the sender's copy stays 'relayed' forever and cannot be archived.
+    Object.assign(reply, { remoteId: inner.id, remoteOrigin: true, lastReportedStage: 'accepted' });
+    this.receipt(reply, 'accepted');
     original.replyMessageId = reply.id; original.status = 'replied'; original.responseMode = 'explicit';
     original.consumption = original.consumption?.acknowledgedAt ? original.consumption
       : { status: 'acknowledged', acknowledgedAt: new Date().toISOString(), turnId: null, evidence: 'remote-reply' };
@@ -325,7 +328,7 @@ export class RemotePeers {
     let changed = false;
     for (const message of Object.values(this.router.state.messages)) {
       const job = this.router.state.jobs[message.id];
-      if (message.remoteOrigin && message.kind === 'message' && job) {
+      if (message.remoteOrigin && ['message', 'reply'].includes(message.kind) && job) {
         let stage = this.router.delivery(message).stage;
         if (stage === 'delivered' && job.status === 'completed') stage = 'completed';
         if (RECEIPT_STAGES.has(stage) && stage !== message.lastReportedStage) {

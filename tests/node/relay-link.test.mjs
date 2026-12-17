@@ -142,6 +142,9 @@ test('two machines exchange a message, receipts and a reply through the relay; e
     assert.match(replyPrompt, /不要再回复/); assert.doesNotMatch(replyPrompt, /需要回复时/);
     const original = await desk.call('/v1/message', { id: sent.id });
     assert.equal(original.delivery.stage, 'replied');
+    // The reply's own copy on the laptop learns that it was delivered, so it can finish and be archived.
+    const replyOnLaptop = Object.values(laptop.router.router.state.messages).find(m => m.kind === 'reply' && m.to.node);
+    await waitFor(async () => (await laptop.call('/v1/message', { id: replyOnLaptop.id })).job.status === 'completed', 'reply receipt on laptop');
     // Repeating the send with the same messageId does not send twice.
     const again = await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: 'laptop', app: 'codex', threadId: 'b-codex' }, text: '请检查接口', messageId: 'm1', expectReply: true });
     assert.equal(again.id, sent.id);
