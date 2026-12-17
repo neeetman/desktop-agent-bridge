@@ -34,17 +34,22 @@ export function boundedTurns(turns, { turnLimit = READ_LIMITS.defaultTurns, limi
   const wanted = Math.min(Math.max(1, Number.isSafeInteger(turnLimit) ? turnLimit : limits.defaultTurns), limits.maxTurns);
   let kept = (Array.isArray(turns) ? turns : []).slice(0, wanted).map(shorten);
   const available = Array.isArray(turns) ? turns.length : 0;
-  const size = value => Buffer.byteLength(JSON.stringify(value));
-  while (kept.length > 1 && size(kept) > limits.maxBytes) kept = kept.slice(0, -1);
-  // The newest turn alone is too large: keep its latest items so the newest replies stay visible.
+  // Linear: every turn and item is measured once (this runs on the router's main thread,
+  // and repeated JSON.stringify of a long chat blocked it for seconds).
+  const bytes = value => Buffer.byteLength(JSON.stringify(value));
+  const sizes = kept.map(bytes);
+  let total = 2, count = 0; // "[" + "]"
+  while (count < kept.length && total + sizes[count] + (count ? 1 : 0) <= limits.maxBytes) { total += sizes[count] + (count ? 1 : 0); count++; }
   let droppedItems = 0;
-  if (kept.length === 1 && size(kept) > limits.maxBytes && Array.isArray(kept[0].items)) {
-    // The counter is part of the measured object so the final size includes it.
-    const turn = { ...kept[0], items: [...kept[0].items], droppedEarlierItems: 0 };
-    while (turn.items.length > 1 && size([turn]) > limits.maxBytes) { turn.items.shift(); turn.droppedEarlierItems = ++droppedItems; }
-    kept = [turn];
-  }
-  if (kept.length && size(kept) > limits.maxBytes) kept = [];
+  if (count === 0 && kept.length && Array.isArray(kept[0].items)) {
+    // The newest turn alone is too large: keep its latest items so the newest replies stay visible.
+    const items = kept[0].items, itemSizes = items.map(bytes);
+    const shell = bytes({ ...kept[0], items: [], droppedEarlierItems: items.length }) + 2; // + "[" "]" around the turn list
+    let used = shell, first = items.length;
+    while (first > 0 && used + itemSizes[first - 1] + (first < items.length ? 1 : 0) <= limits.maxBytes) { used += itemSizes[first - 1] + (first < items.length ? 1 : 0); first--; }
+    if (first < items.length) { droppedItems = first; kept = [{ ...kept[0], items: items.slice(first), droppedEarlierItems: first }]; }
+    else kept = [];
+  } else kept = kept.slice(0, count);
   return { turns: kept, returnedTurns: kept.length, availableTurns: available, truncatedStrings, droppedItems,
     truncated: truncatedStrings > 0 || droppedItems > 0 || kept.length < Math.min(wanted, available) };
 }
