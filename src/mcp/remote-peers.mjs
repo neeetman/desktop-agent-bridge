@@ -52,7 +52,9 @@ const error = (status, code, message) => Object.assign(new Error(message), { sta
 const sameThread = (a, b) => a.app === b.app && a.threadId === b.threadId;
 
 export class RemotePeers {
-  constructor(router, { relayDirectory, queryTimeoutMs = 15000 } = {}) {
+  // Reading a long, active native chat can take tens of seconds on the other machine; both waits stay under
+  // the MCP client's 65 s router timeout. Tests pass a short queryTimeoutMs.
+  constructor(router, { relayDirectory, queryTimeoutMs } = {}) {
     this.router = router; this.queryTimeoutMs = queryTimeoutMs;
     this.relayDirectory = relayDirectory ?? path.resolve(router.directory, '..', 'relay');
     router.state.relay ??= {};
@@ -267,13 +269,13 @@ export class RemotePeers {
     };
   }
 
-  async ask(node, body) {
+  async ask(node, body, timeoutMs = this.queryTimeoutMs ?? 30000) {
     const nodeId = this.resolveNode(node);
     if (!nodeId) throw error(400, 'LOCAL_NODE', 'This is the local node; omit node for local threads');
     const id = crypto.randomUUID();
     const answer = new Promise(resolve => {
       this.waiters.set(id, resolve);
-      setTimeout(() => { if (this.waiters.delete(id)) resolve(null); }, this.queryTimeoutMs).unref?.();
+      setTimeout(() => { if (this.waiters.delete(id)) resolve(null); }, timeoutMs).unref?.();
     });
     this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body }, QUERY_TTL_MS);
     this.router.save();
@@ -288,7 +290,7 @@ export class RemotePeers {
   // MCP: bridge_read_thread({toNode}).
   async readThread({ node, app, threadId, turnLimit }) {
     if (!APPS.includes(app) || typeof threadId !== 'string' || !threadId) throw error(400, 'BAD_ADDRESS', 'app and threadId are required');
-    const { nodeId, body } = await this.ask(node, { what: 'thread', app, threadId, turnLimit });
+    const { nodeId, body } = await this.ask(node, { what: 'thread', app, threadId, turnLimit }, this.queryTimeoutMs ?? 55000);
     if (!body) throw error(504, 'NODE_NO_ANSWER', 'The node did not answer in time (offline or slow); nothing was read.');
     if (body.error) throw error(body.error === 'THREAD_NOT_EXPOSED' ? 404 : 502, body.error, body.error === 'THREAD_NOT_EXPOSED'
       ? `Thread ${threadId} on ${node} is not exposed to this machine for reading (or does not exist).` : `The node could not read the thread (${body.error}).`);
