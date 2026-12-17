@@ -64,7 +64,7 @@ export class Supervisor {
   constructor(){
     const previous=read(path.join(DIRECTORY,'state.json'),{});
     this.state={pid:process.pid,logonId,startedAt:new Date().toISOString(),lastTickAt:Date.now(),services:{},apps:{},paused:false,recoveries:previous.recoveries??0};
-    this.services=new Map(SERVICES.filter(service=>(service.name!=='deepseek'||config.apps.deepseek)&&(service.name!=='antigravity'||config.services?.antigravity?.enabled)&&(service.name!=='relay-link'||relayJoined())).map(service=>[service.name,{...service,failures:0,restarts:previous.services?.[service.name]?.restarts??0,nextStart:0,startedAt:Date.now()}]));
+    this.services=new Map(SERVICES.filter(service=>(service.name!=='deepseek'||config.apps.deepseek)&&(service.name!=='antigravity'||config.services?.antigravity?.enabled)).map(service=>[service.name,{...service,failures:0,restarts:previous.services?.[service.name]?.restarts??0,nextStart:0,startedAt:Date.now()}]));
     this.apps=new Map(Object.entries(config.apps).map(([name,value])=>[name,restoreAppState(name,value,previous.apps,previous.logonId===logonId)]));
     this.ticking=false;this.lastDeepProbe=0;this.deepBusy=false;this.nativeFailures={codex:0,claude:0,deepseek:0};this.appWatcher=null;this.appWatcherKey='';
   }
@@ -125,6 +125,8 @@ export class Supervisor {
     }
     if(service.child&&service.child.exitCode===null&&Date.now()-service.startedAt<90000){service.state='starting';return;}
     if(service.pid){record('service.exited',{name:service.name,pid:service.pid});service.pid=null;service.child=null;service.restarts++;this.state.recoveries++;}
+    // relay-link starts once this machine has joined a mesh; checked every tick so enrolling needs no supervisor restart.
+    if(service.name==='relay-link'&&!relayJoined()){service.state='not_joined';return;}
     service.state='waiting';if(Date.now()<service.nextStart)return;
     if(service.app&&!this.apps.get(service.app)?.pid)return;
     if(service.name==='claude'){

@@ -27,7 +27,7 @@ export async function scriptCommand(args,{routerDirectory=sourcePath(ROOT,'runti
  throw compatError('INVALID_ARGUMENT','Unknown script command',{status:400});
 }
 // Relay identity and enrollment (docs/multi-node-relay.md §5). Never prints private keys.
-export async function relayCommand(args,{directory=sourcePath(ROOT,'runtime/relay'),protector,log=console.error}={}){
+export async function relayCommand(args,{directory=sourcePath(ROOT,'runtime/relay'),protector,log=console.error,env=process.env}={}){
  const {NodeStore}=await import('../relay/node-store.mjs');
  const store=new NodeStore(directory,protector?{protector}:{});
  if(args[1]==='init'){
@@ -45,6 +45,24 @@ export async function relayCommand(args,{directory=sourcePath(ROOT,'runtime/rela
  if(args[1]==='reset'){
   if(!args.includes('--yes'))throw compatError('CONFIRMATION_REQUIRED','relay reset leaves the mesh and deletes this machine\'s relay identity; rerun with --yes',{status:400});
   store.reset();store.audit({event:'reset'});return {reset:true};
+ }
+ if(args[1]==='controller'){
+  const {SoftController}=await import('../relay/soft-controller.mjs');
+  const controller=new SoftController(path.join(directory,'controller'),protector?{protector}:{});
+  if(args[2]==='create'){
+   const config=store.config();
+   const relayUrl=option(args,'--relay')??config?.relayUrl,relayOrigin=option(args,'--origin')??config?.relayOrigin;
+   if(!relayUrl||!relayOrigin)throw compatError('INVALID_ARGUMENT','--relay and --origin are required (or run relay init first)',{status:400});
+   await controller.create({name:required(args,'--name'),relayUrl,relayOrigin});
+   return {created:true,...await controller.status(),warning:'software controller: its keys are DPAPI-protected files, not a hardware passkey; add a phone controller and revoke this one later'};
+  }
+  if(!controller.exists())throw compatError('NO_CONTROLLER','run relay controller create first',{status:400});
+  await controller.load();
+  if(args[2]==='status')return controller.status();
+  if(args[2]==='mesh')return controller.createMesh({token:env.RELAY_MESH_TOKEN,links:options(args,'--link')});
+  if(args[2]==='add')return controller.addNodes({links:options(args,'--link')});
+  if(args[2]==='revoke'){if(!args.includes('--yes'))throw compatError('CONFIRMATION_REQUIRED','revoking removes the machine from the mesh for good; rerun with --yes',{status:400});return controller.revoke({names:options(args,'--node')});}
+  throw compatError('INVALID_ARGUMENT','Unknown relay controller command',{status:400});
  }
  throw compatError('INVALID_ARGUMENT','Unknown relay command',{status:400});
 }
@@ -112,7 +130,7 @@ export async function main(args){
   }else if(args[0]==='install'){
    if(process.platform!=='win32')throw compatError('UNSUPPORTED_PLATFORM','Desktop installation requires Windows');
    const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',sourcePath(ROOT,'install.ps1'),...args.slice(1)],{stdio:'inherit',windowsHide:true});process.exitCode=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('exit',resolve);});return;
-  }else result={name:'@neeetman/desktop-agent-bridge',commands:['console','doctor [--app codex|claude|antigravity] [--probe]','compat list','compat discover --app <app>','compat certify --app <app> --codex-thread <uuid> --claude-thread <local_uuid>','compat import <local-directory>','compat plan --app <app> [--profile <id>]','compat activate --app <app> --profile <id> --when-idle','compat rollback --app <app>','compat recover --app <app>','install <PowerShell installer arguments>','script-caller setup --name <name> --project <abs-path> [--project ...] --max-per-hour <n> --authorization <owner statement> [--rotate]','script-caller list','script-caller remove --name <name>','script create-task --caller <name> --title <title> --prompt-file <file> --idempotency-key <key> [--project <abs-path>] [--model <id>] [--effort <level>]','messages delete <message-id...> [--include-unacknowledged] [--reason <text>] [--apply]','messages prune --older-than-days <n> [--thread <app>:<threadId>] [--include-unacknowledged] [--reason <text>] [--apply]','relay init --name <machine-name> --relay <wss-url> --origin <https-origin>','relay enroll','relay status','relay reset --yes']};
+  }else result={name:'@neeetman/desktop-agent-bridge',commands:['console','doctor [--app codex|claude|antigravity] [--probe]','compat list','compat discover --app <app>','compat certify --app <app> --codex-thread <uuid> --claude-thread <local_uuid>','compat import <local-directory>','compat plan --app <app> [--profile <id>]','compat activate --app <app> --profile <id> --when-idle','compat rollback --app <app>','compat recover --app <app>','install <PowerShell installer arguments>','script-caller setup --name <name> --project <abs-path> [--project ...] --max-per-hour <n> --authorization <owner statement> [--rotate]','script-caller list','script-caller remove --name <name>','script create-task --caller <name> --title <title> --prompt-file <file> --idempotency-key <key> [--project <abs-path>] [--model <id>] [--effort <level>]','messages delete <message-id...> [--include-unacknowledged] [--reason <text>] [--apply]','messages prune --older-than-days <n> [--thread <app>:<threadId>] [--include-unacknowledged] [--reason <text>] [--apply]','relay init --name <machine-name> --relay <wss-url> --origin <https-origin>','relay enroll','relay status','relay reset --yes','relay controller create --name <name>','relay controller mesh --link <enroll-link> [--link ...]  (RELAY_MESH_TOKEN in the environment)','relay controller add --link <enroll-link> [--link ...]','relay controller revoke --node <name> --yes','relay controller status']};
   console.log(JSON.stringify(result,null,2));
  }catch(error){console.error(JSON.stringify({error:error.message,code:error.code??'BRIDGE_ERROR',dispatchNotStarted:error.dispatchNotStarted??false,...(error.status?{httpStatus:error.status}:{}),...(error.retryAfterSeconds?{retryAfterSeconds:error.retryAfterSeconds}:{})}));process.exitCode=1;}
 }
