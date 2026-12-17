@@ -409,6 +409,7 @@ async function update(action, value, chosenProfile) {
 function bind(name, fn) {
   ipcMain.handle("bridge:" + name, (event, ...args) => {
     if (
+      !window ||
       event.sender !== window.webContents ||
       event.senderFrame !== window.webContents.mainFrame ||
       event.senderFrame.url !== page
@@ -417,16 +418,55 @@ function bind(name, fn) {
     return fn(...args);
   });
 }
+// Closing the window destroys it, so its renderer process stops using memory;
+// the tray icon and main-process timers keep running and reopen it on demand.
+function createWindow() {
+  const win = new BrowserWindow({
+    frame: false,
+    width: 1320,
+    height: 860,
+    icon: path.join(__dirname, "bridge.ico"),
+    minWidth: 820,
+    minHeight: 600,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e1114" : "#eceeea",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  window = win;
+  const notifySize = () => win.webContents.send("bridge:maximized", win.isMaximized());
+  win.on("maximize", notifySize);
+  win.on("unmaximize", notifySize);
+  win.removeMenu();
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.session.setPermissionRequestHandler((_w, _p, done) =>
+    done(false),
+  );
+  win.on("closed", () => { if (window === win) window = null; });
+  win.once("ready-to-show", () => win.show());
+  return win.loadFile(path.join(__dirname, "index.html"));
+}
+function showWindow() {
+  if (!window) return void createWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // The console is a few static panels: software rendering costs nothing visible
+  // and saves the GPU process.
+  app.disableHardwareAcceleration();
   app.on("second-instance", () => {
     if(trayControl)return trayControl.show();
-    if (window) {
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
-    }
+    showWindow();
   });
   app.whenReady().then(async () => {
     bind("login-startup", enabled => {
@@ -579,25 +619,7 @@ if (!app.requestSingleInstanceLock()) {
         default: throw Error("Invalid window action");
       }
     });
-    window = new BrowserWindow({
-      frame: false,
-      width: 1320,
-      height: 860,
-      icon: path.join(__dirname, "bridge.ico"),
-      minWidth: 820,
-      minHeight: 600,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e1114" : "#eceeea",
-      autoHideMenuBar: true,
-      show: false,
-      webPreferences: {
-        preload: path.join(__dirname, "preload.cjs"),
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
-    const notifySize = () => window.webContents.send("bridge:maximized", window.isMaximized());
-    trayControl=require("./tray.cjs").installTray(window,async()=>{
+    trayControl=require("./tray.cjs").installTray(showWindow,async()=>{
       const {messages}=await queueWithReviews();
       const apps=Object.entries(lastSnapshot?.apps??{}).map(([app,row])=>({app,phase:row.phase,
         monitor:lastSnapshot.monitors?.[app]?.state??null,health:lastSnapshot.health?.[app]?.status??null,
@@ -608,16 +630,8 @@ if (!app.requestSingleInstanceLock()) {
         read:messages.filter(m=>["acknowledged","replied"].includes(m.stage)).length,
         issues:messages.filter(m=>["unknown","failed","interrupted"].includes(m.stage)&&!m.review).length};
     });
-    window.on("maximize", notifySize);
-    window.on("unmaximize", notifySize);
-    window.removeMenu();
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    window.webContents.on("will-navigate", (e) => e.preventDefault());
-    window.webContents.session.setPermissionRequestHandler((_w, _p, done) =>
-      done(false),
-    );
-    window.once("ready-to-show", () => window.show());
-    await window.loadFile(path.join(__dirname, "index.html"));
+    await createWindow();
   });
-  app.on("window-all-closed", () => app.quit());
+  // Keep running in the tray after the window closes; the tray menu quits.
+  app.on("window-all-closed", () => { if (!trayControl) app.quit(); });
 }

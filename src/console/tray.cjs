@@ -20,18 +20,21 @@ function previewBounds(area, point, width = 340, height = 288) {
     height,
   };
 }
-function installTray(main, loadStatus) {
+// showMain opens the console window, creating it again if it was closed.
+function installTray(showMain, loadStatus) {
   const tray = new Tray(path.join(__dirname, "bridge.ico"));
   let preview,
     quitting = false,
     request = 0;
   let loading;
   const url = pathToFileURL(path.join(__dirname, "tray.html")).href;
+  // The preview is destroyed whenever it hides, so a closed preview holds no renderer.
+  function closePreview() {
+    if (preview && !preview.isDestroyed()) preview.close();
+  }
   function show() {
-    preview?.hide();
-    if (main.isMinimized()) main.restore();
-    main.show();
-    main.focus();
+    closePreview();
+    showMain();
   }
   async function showPreview() {
     if (!preview) {
@@ -57,11 +60,12 @@ function installTray(main, loadStatus) {
       preview.on("blur", () => {
         const generation=request;
         setTimeout(()=>{
-          if(generation===request && preview?.isVisible() && !preview.isFocused()) preview.hide();
+          if(generation===request && preview && !preview.isDestroyed() && !preview.isFocused()) closePreview();
         },120);
       });
       preview.on("closed", () => {
         preview = null;
+        loading = null;
       });
       preview.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       preview.webContents.on("will-navigate", (e) => e.preventDefault());
@@ -96,24 +100,16 @@ function installTray(main, loadStatus) {
       return;
     if (action === "open") show();
     if (action === "quit") app.quit();
-    if (action === "hide") preview.hide();
+    if (action === "hide") closePreview();
   });
   tray.setToolTip("Desktop Agent Bridge · 右键查看状态");
   tray.on("click", show);
   tray.on(
     "right-click",
-    () => void showPreview().catch(() => preview?.hide()),
+    () => void showPreview().catch(closePreview),
   );
   app.on("before-quit", () => {
     quitting = true;
-  });
-  main.on("query-session-end", () => {
-    quitting = true;
-  });
-  main.on("close", (e) => {
-    if (quitting) return;
-    e.preventDefault();
-    main.hide();
   });
   app.on("will-quit", () => tray.destroy());
   return { show };

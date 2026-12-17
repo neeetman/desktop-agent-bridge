@@ -1207,6 +1207,12 @@ desktops();
 void loadRelay();
 void loadSetup();
 setInterval(() => { if (!document.hidden) void loadRelay(); }, 15000);
-setInterval(queue, 3000);
+setInterval(() => { if (!document.hidden) void queue(); }, 3000);
+// Polling stops while the window is minimized; catch up as soon as it is visible again.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  void queue();
+  void maintenanceStatus();
+});
 setInterval(() => { if (!document.hidden && !locked()) desktops(); }, 60000);
 setInterval(() => { if (!document.hidden) renderNav(); }, 30000);
