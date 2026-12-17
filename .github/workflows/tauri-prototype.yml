@@ -1,0 +1,24 @@
+name: Tauri console prototype
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src-tauri/**'
+      - 'src/console/**'
+      - '.github/workflows/tauri-prototype.yml'
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo build --release --locked
+        working-directory: src-tauri
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-agent-bridge-tauri
+          path: src-tauri/target/release/desktop-agent-bridge-tauri.exe
+          retention-days: 14
