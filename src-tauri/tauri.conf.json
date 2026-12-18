@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Desktop Agent Bridge (Tauri prototype)",
+  "identifier": "dev.desktop-agent-bridge.console-tauri",
+  "build": {
+    "frontendDist": "../src/console"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.png",
+      "../src/console/bridge.ico"
+    ]
+  }
+}
