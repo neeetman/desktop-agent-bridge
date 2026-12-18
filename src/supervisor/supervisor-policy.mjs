@@ -1,3 +1,4 @@
+import net from 'node:net';
 import path from 'node:path';
 export const backoffMs = (failures, base = 1000, ceiling = 60000) => Math.min(ceiling, base * 2 ** Math.max(0, Math.min(16, failures - 1)));
 export function childEnvironment(source = process.env, config = {}) {
@@ -16,11 +17,57 @@ export function matchesScript(row, script, allowRelative = false) {
   const name = normalized(path.basename(script));
   return command.includes(` ${name} `) || command.endsWith(` ${name}`);
 }
-export function serviceProcess(rows, pid, connectionPid, script, retiredPid) {
+const retiredSet = retired => retired instanceof Set ? retired : retired instanceof Map ? new Set(retired.keys()) : new Set(retired == null ? [] : [retired]);
+export function serviceProcess(rows, pid, connectionPid, script, retired) {
+  const excluded = retiredSet(retired);
   // Windows venv Python may keep a launcher alive while its child writes the heartbeat.
   const connected = rows.get(connectionPid);
-  if (connected && connected.ProcessId !== retiredPid && matchesScript(connected, script, true)) return connected;
-  return rows.get(pid);
+  if (connected && !excluded.has(connected.ProcessId) && matchesScript(connected, script, true)) return connected;
+  const known = rows.get(pid);
+  if (known && !excluded.has(known.ProcessId) && matchesScript(known, script, true)) return known;
+  // A supervisor that just started knows no PID, and a service that is still
+  // initializing has not yet replaced the previous instance's PID in its
+  // connection file. Find it by its exact script path before launching another.
+  return runningInstance(rows, script, excluded) ?? known;
+}
+export function runningInstance(rows, script, retired) {
+  const excluded = new Set(retiredSet(retired));
+  // A venv launcher whose worker was terminated exits with it: it is not a live instance.
+  for (const pid of [...excluded]) { const parent = rows.get(rows.get(pid)?.ParentProcessId); if (matchesScript(parent, script)) excluded.add(parent.ProcessId); }
+  const matches = [...rows.values()].filter(row => !excluded.has(row.ProcessId) && matchesScript(row, script));
+  // A venv launcher and its worker both carry the script: keep the outermost one.
+  const roots = matches.filter(row => !matches.some(other => other !== row && other.ProcessId === row.ParentProcessId));
+  return roots.length === 1 ? roots[0] : null;
+}
+// Retired PIDs the supervisor terminated that Windows still lists. A replacement
+// started now would fight the exiting instance for its port or files.
+export function lingeringProcesses(rows, retired, script) {
+  return [...retiredSet(retired)].filter(pid => matchesScript(rows.get(pid), script, true));
+}
+// Binding is the exact condition the replacement needs. Connecting instead is
+// not reliable on Windows: a refused localhost connection takes about a second.
+export function portAvailable(port, host = '127.0.0.1') {
+  return new Promise(resolve => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', () => resolve(false));
+    server.listen({ port, host, exclusive: true }, () => server.close(() => resolve(true)));
+  });
+}
+// Why a service must not be launched yet, or null when a launch is safe.
+export async function startBlocker({ rows, retired, script, port, isPortAvailable = portAvailable }) {
+  const lingering = lingeringProcesses(rows, retired, script);
+  if (lingering.length) return { state: 'stopping', pids: lingering, error: `Waiting for terminated PID ${lingering.join(', ')} to exit` };
+  if (port && !await isPortAvailable(port)) return { state: 'port_busy', port, error: `Port ${port} is still in use; not starting a second instance` };
+  return null;
+}
+// One slow answer (a busy disk, a long synchronous write) is not a dead supervisor.
+export async function confirmUnhealthy(check, { attempts = 3, delayMs = 2000, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try { if (await check()) return false; } catch {}
+    if (attempt < attempts) await sleep(delayMs);
+  }
+  return true;
 }
 export function shouldRecover({ alive, healthy, ageMs, failures, graceMs = 90000 }) {
   if (!alive) return 'missing';
