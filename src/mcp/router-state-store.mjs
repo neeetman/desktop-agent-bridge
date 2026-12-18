@@ -52,8 +52,8 @@ export class RouterStateStore {
 
   schedule(delayMs) {
     if (this.closed || this.writing || this.timer) return;
+    // Not unref'd: a pending change keeps the process alive until it is written.
     this.timer = setTimeout(() => { this.timer = null; void this.flush(); }, delayMs);
-    this.timer.unref?.();
   }
 
   settle(generation, durable) {
