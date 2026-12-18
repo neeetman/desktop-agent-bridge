@@ -90,6 +90,7 @@ const SERVICE_STATES = {
   healthy: ["运行正常", "ok"], starting: ["启动中", "info"], recovering: ["恢复中", "info"], waiting: ["等待", "idle"], waiting_for_native: ["等待桌面", "idle"],
   incompatible: ["版本不兼容", "warn"], attachment_error: ["附着失败", "bad"], awaiting_native_callback: ["等待附着重试", "warn"],
   waiting_for_native_callback: ["等待附着重试", "warn"], closed_by_user: ["用户已关闭", "idle"], running: ["运行中", "ok"],
+  stopping: ["停止中", "info"], port_busy: ["端口被占用", "warn"], not_joined: ["未入网", "idle"],
 };
 const STEP_NAMES = { service_http: "服务 HTTP", native_threads: "原生会话查询" };
 const stages = {
