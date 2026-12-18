@@ -7,6 +7,7 @@ import {execFile} from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../core/contracts.mjs';
 import { writeJson, writeStartupJson } from '../lib/json-storage.mjs';
+import { RouterStateStore } from './router-state-store.mjs';
 import {publicResult,bridgeHeader,errorData} from '../core/collaboration.mjs';
 import {coordinator} from '../compat/compatibility.mjs';
 import {canaryReceipt} from '../compat/canary-receipts.mjs';
@@ -67,7 +68,7 @@ const DELETABLE_JOB = new Set(['completed', 'failed', 'interrupted', 'expired'])
 const DELETABLE_MESSAGE = new Set(['completed', 'replied', 'consumed', 'failed', 'interrupted', 'expired']);
 
 export class PeerRouter {
-  constructor({ directory = sourcePath(ROOT, 'runtime/router'), backendRequest, pollMs = 1000, healthOptions = {}, delegationPath = delegationFile, skillState = skillLookup({home: process.env.DESKTOP_BRIDGE_SKILL_HOME || undefined}), archiveDirectory, relayDirectory } = {}) {
+  constructor({ directory = sourcePath(ROOT, 'runtime/router'), backendRequest, pollMs = 1000, healthOptions = {}, delegationPath = delegationFile, skillState = skillLookup({home: process.env.DESKTOP_BRIDGE_SKILL_HOME || undefined}), archiveDirectory, relayDirectory, storeOptions = {} } = {}) {
     this.delegationPath = delegationPath; this.skillState = skillState;
     this.directory = directory; fs.mkdirSync(directory, { recursive: true });
     // <root>/runtime/router -> <root>/archive, next to the protocol-file archives.
@@ -86,20 +87,18 @@ export class PeerRouter {
     this.callbackForwarder=new CallbackForwarder(this);
     this.remote=new RemotePeers(this,{relayDirectory});
     this.healthMonitor=new HealthMonitor({...healthOptions,initial:this.state.health,request:(...args)=>this.backendRequest(...args),onResult:(row,transition)=>this.recordHealth(row,transition)});
+    this.store = new RouterStateStore({ file: this.stateFile, state: this.state, ...storeOptions });
+    this.store.coolDown(); this.coolTimer = setInterval(() => this.store.coolDown(), 600000); this.coolTimer.unref();
     this.timer = setInterval(() => void this.tick(), pollMs); this.timer.unref(); this.save();
   }
-  // Background timers call save(); a write refused even after retries must not
-  // crash the router. State stays in memory and the next save retries.
-  save() {
-    try {
-      atomic(this.stateFile, this.state);
-      if (this.saveFailure) { console.error(`router state saved after ${this.saveFailure.count} failed attempt(s)`); this.saveFailure = null; }
-    } catch (error) {
-      this.saveFailure = { code: error.code ?? 'SAVE_FAILED', count: (this.saveFailure?.count ?? 0) + 1, at: new Date().toISOString() };
-      console.error(`router state save failed (${this.saveFailure.code}, attempt ${this.saveFailure.count}); retrying`);
-      if (!this.saveRetry) { this.saveRetry = setTimeout(() => { this.saveRetry = null; this.save(); }, 2000); this.saveRetry.unref?.(); }
-    }
-  }
+  // Marks the state for writing and returns a promise that resolves true once this
+  // change is on disk (false when that write failed; it is retried and the state
+  // stays in memory). Writes never block the event loop and a burst costs one write.
+  // Await it only where an action must not run before its record survives a crash.
+  save() { return this.store.save(); }
+  get saveFailure() { return this.store.failure; }
+  // A finished message may be frozen (see router-state-store.mjs); take a mutable copy first.
+  mutable(id) { return this.store.thaw(id); }
   async nativeRequest(app, route, method = 'GET', body, key, options = {}) {
     const file = sourcePath(ROOT, { codex: 'runtime/connection.json', claude: 'runtime/claude/connection.json', deepseek: 'runtime/deepseek/connection.json', antigravity: 'runtime/antigravity/connection.json' }[app] ?? 'invalid-app');
     const unavailable = () => {
@@ -171,11 +170,12 @@ export class PeerRouter {
     return {consumedMessageIds:incoming.filter(item=>item.consumption?.status==='acknowledged'&&(turnId?item.consumption.turnId===turnId:item.id===onlyId)).map(item=>item.id),turnId:turnId??null,queuedCount:incoming.filter(item=>['queued','dispatching'].includes(this.state.jobs[item.id]?.status)).length,unconfirmedDeliveredCount:unconfirmed.filter(item=>!legacy(item)&&item.expectReply&&!['completed','replied','failed','interrupted','expired'].includes(item.status)).length,legacyUnconfirmedCount:unconfirmed.filter(legacy).length,archivedCount:incoming.filter(item=>item.archivedAt).length};
   }
   async acknowledge(input){
-    const message=this.state.messages[text(input.messageId,'messageId')];if(!message)throw bad(404,'Message not found');
+    let message=this.state.messages[text(input.messageId,'messageId')];if(!message)throw bad(404,'Message not found');
     if(!equal(address(input.from),message.to))throw bad(403,'Only the recipient can acknowledge this message');
     if(!message.consumption?.acknowledgedAt){
       const turnId=await this.currentTurn(message.to);
-      message.consumption={status:'acknowledged',acknowledgedAt:new Date().toISOString(),turnId,evidence:'recipient-explicit-ack'};
+      message=this.mutable(message.id);if(!message)throw bad(404,'Message not found');
+      if(!message.consumption?.acknowledgedAt)message.consumption={status:'acknowledged',acknowledgedAt:new Date().toISOString(),turnId,evidence:'recipient-explicit-ack'};
       if(message.status==='delivered')message.status='consumed';this.save();
       const job=this.state.jobs[message.id];if(job?.status==='awaiting_ack'&&turnId&&turnId===job.observedTurnId){job.status='delivered';this.save();void this.tick();}
     }
@@ -297,7 +297,7 @@ export class PeerRouter {
     try{return await operation;}finally{if(this.replyLocks.get(key)===operation)this.replyLocks.delete(key);}
   }
   async replyOnce(input) {
-    const original = this.state.messages[text(input.messageId, 'messageId')];
+    let original = this.state.messages[text(input.messageId, 'messageId')];
     if (!original) throw bad(404, 'Message not found');
     const sender = address(input.from);
     if (!equal(sender, original.to)) throw bad(403, 'Only the recipient can reply');
@@ -308,6 +308,7 @@ export class PeerRouter {
       if (reply.text !== input.text&&!input.automatic) throw bad(409, 'This message already has a different final reply'); return reply;
     }
     if (!input.automatic && !original.from.node) await this.validateRecipient(original.from, { kind: 'reply' });
+    original = this.mutable(original.id); if (!original) throw bad(404, 'Message not found');
     if (!input.automatic) {
       original.responseMode = 'explicit';
       if (!original.consumption?.acknowledgedAt) {
@@ -423,7 +424,9 @@ export class PeerRouter {
       if(message.kind==='decision_answer'&&this.state.decisions[message.decisionId]?.status!=='answered')return;
       job.status = 'dispatching';
       if (message.delegationGrant || !job.prompt) job.prompt = this.prompt(message);
-      this.save();
+      // Write-ahead: after a crash a 'dispatching' record makes the restart look the
+      // dispatch up by its durable key instead of posting it again.
+      if (!await this.save()) return this.postponeDispatch(job);
       let task;
       try {
         if(message.kind==='decision_answer'){
@@ -437,7 +440,7 @@ export class PeerRouter {
           job.resumeDecisionId??=matches[0]?.id;
           // Persist the exact link before dispatch; after a restart the callback may
           // already be answered, so keep using its durable continuation result.
-          this.save();
+          if (!await this.save()) return this.postponeDispatch(job);
           if(job.resumeDecisionId){
             const snapshot=await this.backendRequest(message.to.app,`/v1/threads/${message.to.threadId}`);
             if(snapshot.thread?.status?.type==='active'){
@@ -506,6 +509,12 @@ export class PeerRouter {
       this.save();
     }
   }
+  // Nothing was sent: the write-ahead record could not be stored, so the job waits
+  // for the next tick (and the next save attempt) instead of dispatching unrecorded.
+  postponeDispatch(job) {
+    job.status = 'queued'; job.lastError = 'Router state could not be saved; dispatch postponed until it can';
+    job.lastErrorCode = 'STATE_NOT_DURABLE'; this.save();
+  }
   async tick() {
       try { this.remote.tick(); } catch (error) { console.error(`remote tick failed: ${error.message}`); }
       const candidates = new Map();
@@ -538,7 +547,7 @@ export class PeerRouter {
     const who=address(input.from);text(input.reason,'reason');
     if(input.reason.length>512||!Array.isArray(input.messageIds)||input.messageIds.length<1||input.messageIds.length>100)throw bad(400,'Provide 1-100 exact messageIds and a reason up to 512 characters');
     const rows=[...new Set(input.messageIds)].map(id=>{const row=this.state.messages[id];if(!row)throw bad(404,'Message not found');if(!equal(row.to,who))throw bad(403,'Only the recipient can archive this message');if(!['completed','failed','interrupted','expired'].includes(this.state.jobs[id]?.status)||!['completed','replied','failed','interrupted','expired'].includes(row.status))throw bad(409,'Only terminal messages may be archived; active/unknown/unconfirmed tasks remain visible');return row;});
-    for(const row of rows)if(!row.archivedAt){row.archivedAt=new Date().toISOString();row.archiveReason=input.reason;}
+    for(const row of rows)if(!row.archivedAt){const mutable=this.mutable(row.id);mutable.archivedAt=new Date().toISOString();mutable.archiveReason=input.reason;}
     this.save();return {archivedMessageIds:rows.map(row=>row.id),consumptionUnchanged:true,receipt:this.receipt(who,null)};
   }
   // Owner-only maintenance (CLI and console, never an MCP tool). Selects finished
@@ -641,17 +650,25 @@ export class PeerRouter {
     }
     this.save();
   }
-  close() { clearInterval(this.timer);clearInterval(this.healthTimer);clearInterval(this.callbackTimer);clearInterval(this.maintenanceTimer);this.healthMonitor.close(); }
+  close() { clearInterval(this.timer);clearInterval(this.healthTimer);clearInterval(this.callbackTimer);clearInterval(this.maintenanceTimer);clearInterval(this.coolTimer);this.healthMonitor.close();this.store.close(); }
 }
 
-export async function startRouter({ directory, port = 43130, backendRequest, healthOptions, delegationPath } = {}) {
+export async function startRouter({ directory, port = 43130, backendRequest, healthOptions, delegationPath, storeOptions } = {}) {
   const initializing=(req,res)=>{res.writeHead(503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Router is initializing',code:'SERVICE_INITIALIZING'}));};
   const server=http.createServer(initializing);
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   try {
-  const router = new PeerRouter({ directory, backendRequest, healthOptions, delegationPath });
+  const router = new PeerRouter({ directory, backendRequest, healthOptions, delegationPath, storeOptions });
   const handleRequest = async (request, response) => {
-    const reply = (status, body) => { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(publicResult(body))); };
+    // A response never runs ahead of the state it reports: if anything changed while
+    // the request was handled, answer once that change is on disk (as the old
+    // synchronous save did), without holding up other requests meanwhile.
+    const generation = router.store.generation;
+    const reply = async (status, body) => {
+      const payload = JSON.stringify(publicResult(body));
+      if (router.store.generation !== generation) await router.store.whenDurable();
+      response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(payload);
+    };
     try {
       const url = new URL(request.url, 'http://localhost');
       if (request.headers.origin) throw bad(401, 'Local router authorization required');
@@ -717,8 +734,14 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         case '/v1/native': { if (!['codex', 'claude', 'deepseek', 'antigravity'].includes(data.app) || !/^\/v1\/(threads|projects|models|capabilities|tasks)(?:[/?]|$)/.test(data.route) || (data.method && data.method !== 'GET')) throw bad(400, 'Read-only native route required'); return reply(200, await router.backendRequest(data.app, data.route)); }
         default: throw bad(404, 'Unknown route');
       }
-    } catch (error) { const details=errorData(error,500);reply(details.httpStatus,{...details,error:details.message,...(error.retryAfterSeconds?{retryAfterSeconds:error.retryAfterSeconds}:{})}); }
+    } catch (error) { const details=errorData(error,500);await reply(details.httpStatus,{...details,error:details.message,...(error.retryAfterSeconds?{retryAfterSeconds:error.retryAfterSeconds}:{})}); }
   };
+  // The token in connection.json must already be in the durable state it came from.
+  // A refused write is retried (every save does) a few times before startup gives up.
+  for (let attempt = 1; !await router.store.whenDurable(); attempt++) {
+    if (attempt >= 5) { router.close(); throw Object.assign(new Error('Router state could not be saved at startup'), { code: router.saveFailure?.code ?? 'SAVE_FAILED' }); }
+    router.save();
+  }
   writeStartupJson(path.join(router.directory, 'connection.json'), { baseUrl: `http://127.0.0.1:${server.address().port}`, token: router.state.token, pid: process.pid });
   server.removeListener('request',initializing);server.on('request',handleRequest);
   router.healthTimer=setInterval(()=>{if(!Object.keys(router.state.healthSubscribers).length)return;for(const app of ['codex','claude','deepseek','antigravity'])void router.healthMonitor.probe(app).catch(()=>{});},30000);router.healthTimer.unref();

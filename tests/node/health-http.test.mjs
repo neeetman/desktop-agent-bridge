@@ -32,7 +32,7 @@ test('health HTTP remains responsive while a native read times out; confirmed ou
       });
       assert.equal(response.status,200);return response.json();
     };
-    await Promise.all(['codex','claude','deepseek'].map(app=>running.router.healthMonitor.probe(app)));
+    await Promise.all(['codex','claude','deepseek','antigravity'].map(app=>running.router.healthMonitor.probe(app)));
     assert.equal((await request()).ok,true);
     now+=30000;slow=true;
     const pending=await request();assert.equal(pending.checking,true);

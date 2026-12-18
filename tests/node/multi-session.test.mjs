@@ -6,6 +6,12 @@ import path from 'node:path';
 import { PeerRouter } from '../../src/mcp/peer-router.mjs';
 import { queryThreads } from '../../src/core/contracts.mjs';
 
+// Dispatch waits for its write-ahead record to reach disk, so progress takes real I/O turns.
+async function until(check) {
+  for (let i = 0; i < 400; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
+  assert.fail('condition not reached');
+}
+
 test('separate destinations progress concurrently, one destination stays ordered, replies stay with their source', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-multi-'));
   const sent = [], tasks = new Map(), pending = [];
@@ -29,7 +35,7 @@ test('separate destinations progress concurrently, one destination stays ordered
     const b = await router.send({ from: sourceB, to: a.to, text: 'second', messageId: 'same-client-key' });
     const c = await router.send({ from: sourceB, to: { app: 'claude', threadId: 'claude-b' }, text: 'parallel', messageId: 'third' });
     const running = tick();
-    await new Promise(resolve => setImmediate(resolve));
+    await until(() => sent.length === 2);
     assert.deepEqual(sent.map(row => row.route), ['/v1/threads/claude-a/messages', '/v1/threads/claude-b/messages']);
     assert.equal(router.state.jobs[b.id].status, 'queued');
     assert.equal(router.state.jobs[c.id].status, 'delivered');
@@ -37,7 +43,7 @@ test('separate destinations progress concurrently, one destination stays ordered
     turnByThread.set(a.to.threadId,'turn-A');turnByThread.set(c.to.threadId,'turn-C');await router.acknowledge({from:a.to,messageId:a.id});await router.acknowledge({from:c.to,messageId:c.id});
     tasks.set('task-0', { status: 'completed', result: 'ACK_A',turnId:'turn-A' });
     tasks.set('task-1', { status: 'completed', result: 'ACK_C',turnId:'turn-C' });
-    const second = tick(); await new Promise(resolve => setImmediate(resolve));
+    const second = tick(); await until(() => sent.filter(row => row.route === '/v1/threads/claude-a/messages').length === 2);
     assert.deepEqual(router.receive(sourceA).messages.map(row => [row.replyTo, row.text]), [[a.id, 'ACK_A']]);
     assert.deepEqual(router.receive(sourceB).messages.map(row => [row.replyTo, row.text]), [[c.id, 'ACK_C']]);
     assert.equal(sent.filter(row => row.route === '/v1/threads/claude-a/messages').length, 2);
