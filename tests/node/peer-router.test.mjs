@@ -223,7 +223,7 @@ test('health subscriptions notify once per transition, persist baseline, and ski
     assert.equal(f.router.receive(from).messages.length,1);assert.equal(f.router.receive(from).messages[0].expectReply,false);
     assert.equal(f.router.receive({app:'codex',threadId:'protected'}).messages.length,0);
     f.router.backendRequest=f.backendRequest;f.advanceHealth();await f.router.health('codex');assert.equal(f.router.receive(from).messages.length,2);
-    const restored=new PeerRouter({directory:f.directory,backendRequest:f.backendRequest,pollMs:1e9});
+    await f.router.save();const restored=new PeerRouter({directory:f.directory,backendRequest:f.backendRequest,pollMs:1e9});
     try{await restored.health('codex');assert.equal(restored.receive(from).messages.length,2);}finally{restored.close();}
   }finally{f.close();}
 });
@@ -247,7 +247,7 @@ test('health notices never wake archived recipients and expire only known-unsent
     assert.equal(f.sends.length,0);assert.deepEqual(f.router.state.healthSubscribers,{});
     assert.equal(notices[0].status,'expired');assert.equal(f.router.state.jobs[notices[0].id].skippedReason,'health_recipient_archived');
     assert.equal(notices[1].status,'unknown');assert.equal(f.router.state.jobs[ordinary.id].status,'queued');
-    const restored=new PeerRouter({directory:f.directory,backendRequest:f.backendRequest,pollMs:1e9});
+    await f.router.save();const restored=new PeerRouter({directory:f.directory,backendRequest:f.backendRequest,pollMs:1e9});
     try{assert.deepEqual(restored.state.healthSubscribers,{});assert.equal(restored.state.messages[notices[0].id].status,'expired');}finally{restored.close();}
     await assert.rejects(f.router.setHealthSubscription({from:to,subscribe:true}),/Archived/);
   }finally{f.close();}

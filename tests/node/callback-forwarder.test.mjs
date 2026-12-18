@@ -62,7 +62,7 @@ test('callback forwarding queues once across a cursor-save crash, skips old hist
   events.push({id:2,type:'session.outbound',time:new Date().toISOString(),threadId:'worker',peerOrigin:origin,taskVersion:'1',text:'HUD finding',kind:'finding'});
   await router.callbackForwarder.poll('codex');assert.equal(Object.keys(router.state.messages).length,1);
   const message=Object.values(router.state.messages)[0];assert.deepEqual(message.from,worker);assert.deepEqual(message.to,origin);assert.equal(message.expectReply,true);
-  router.state.callbackCursors.codex=1;router.save();
+  router.state.callbackCursors.codex=1;await router.save();
   const restored=new PeerRouter({directory,backendRequest:request,pollMs:1e9});restored.tick=async()=>{};
   try{await restored.callbackForwarder.poll('codex');assert.equal(Object.keys(restored.state.messages).length,1);}finally{restored.close();}
   router.state.callbackCursors.codex=2;

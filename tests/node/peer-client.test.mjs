@@ -27,7 +27,8 @@ test('MCP metadata identifies the current chat and cannot be overridden by a dif
   const results = output.trim().split('\n').map(JSON.parse);
   assert.equal(results.find(x=>x.id===2).result.tools.length, 22);
   const tools=results.find(x=>x.id===2).result.tools;assert.ok(tools.find(t=>t.name==='bridge_create_task').inputSchema.properties.sandboxMode.enum.includes('danger-full-access'));assert.ok(tools.some(t=>t.name==='bridge_set_permissions'));
-  assert.deepEqual(tools.find(t=>t.name==='bridge_send').inputSchema.properties.toApp.enum, ['claude', 'deepseek', 'antigravity']);
+  assert.deepEqual(tools.find(t=>t.name==='bridge_send').inputSchema.properties.toApp.enum, ['codex', 'claude', 'deepseek', 'antigravity']);
+  assert.deepEqual(tools.find(t=>t.name==='bridge_request_decision').inputSchema.properties.toApp.enum, ['claude', 'deepseek', 'antigravity']);
   assert.deepEqual(tools.find(t=>t.name==='bridge_list_threads').inputSchema.properties.app.enum, ['claude', 'deepseek', 'antigravity', 'all']);
   const identity = JSON.parse(results.find(x=>x.id===3).result.content[0].text);
   assert.equal(identity.threadId, 'current-chat'); assert.equal(identity.app, 'codex');
@@ -38,7 +39,12 @@ test('MCP metadata identifies the current chat and cannot be overridden by a dif
 
 test('peerToolsFor and callPeerTool exclude and reject same-app Antigravity calls', async () => {
   const agyTools = peerToolsFor('antigravity');
-  for (const toolName of ['bridge_send', 'bridge_read_thread', 'bridge_request_decision', 'bridge_create_task']) {
+  for (const toolName of ['bridge_send', 'bridge_read_thread']) {
+    // Listed so a chat can reach the same app on another machine; local same-app calls are still rejected below.
+    assert.deepEqual(agyTools.find(t => t.name === toolName).inputSchema.properties.toApp.enum, ['codex', 'claude', 'deepseek', 'antigravity']);
+    assert.ok(agyTools.find(t => t.name === toolName).inputSchema.properties.toNode);
+  }
+  for (const toolName of ['bridge_request_decision', 'bridge_create_task']) {
     const enumVals = agyTools.find(t => t.name === toolName).inputSchema.properties.toApp.enum;
     assert.ok(!enumVals.includes('antigravity'), `${toolName} should omit antigravity`);
     assert.deepEqual(enumVals, ['codex', 'claude', 'deepseek']);
@@ -68,6 +74,11 @@ test('peerToolsFor and callPeerTool exclude and reject same-app Antigravity call
       err => err.code === 'SAME_APP_FORBIDDEN' && err.dispatchNotStarted === true && /ANTIGRAVITY_AGENTAPI_EXE/.test(err.message),
     );
   }
+  const routed = [];
+  const remoteCtx = { ...ctx, request: async (route, body) => { routed.push([route, body]); return { ok: true }; } };
+  await callPeerTool('bridge_send', { toApp: 'antigravity', toThreadId: 'agy-on-laptop', toNode: 'laptop', text: 'hi', messageId: 'm' }, remoteCtx);
+  await callPeerTool('bridge_read_thread', { toApp: 'antigravity', toThreadId: 'agy-on-laptop', toNode: 'laptop' }, remoteCtx);
+  assert.deepEqual(routed.map(([route, body]) => [route, body.to?.node ?? body.node]), [['/v1/send', 'laptop'], ['/v1/relay/thread', 'laptop']]);
 });
 
 test('DesktopTools resolves remote-control hostId on cold read_thread and bridge tracks remote notification turn completion', async () => {

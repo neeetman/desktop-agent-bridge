@@ -36,18 +36,23 @@ test('a failed write leaves neither a temporary file nor a changed target', () =
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('a router whose state cannot be saved keeps running and retries later', () => {
+test('a router whose state cannot be saved keeps running and retries later', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'router-save-'));
-  const router = new PeerRouter({ directory, backendRequest: async () => ({}), pollMs: 1e9 });
+  const router = new PeerRouter({ directory, backendRequest: async () => ({}), pollMs: 1e9, storeOptions: { retryMs: 10, replace: { sleep: async () => {} } } });
   const original = fs.renameSync;
   try {
+    await router.save();
     fs.renameSync = () => { throw refusal('EPERM'); };
-    assert.doesNotThrow(() => router.save());
+    router.state.marker = 1;
+    assert.equal(await router.save(), false);
     assert.equal(router.saveFailure.code, 'EPERM');
     fs.renameSync = original;
-    router.save();
+    router.state.marker = 2;
+    assert.equal(await router.save(), true);
     assert.equal(router.saveFailure, null);
-  } finally { fs.renameSync = original; clearTimeout(router.saveRetry); router.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+    assert.equal(JSON.parse(fs.readFileSync(path.join(directory, 'state.json'), 'utf8')).marker, 2);
+    assert.deepEqual(fs.readdirSync(directory).filter(name => name.endsWith('.tmp')), []);
+  } finally { fs.renameSync = original; router.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('startup writes outlast refusals that exceed the normal retry budget', () => {

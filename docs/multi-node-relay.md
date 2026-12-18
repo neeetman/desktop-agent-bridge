@@ -133,6 +133,20 @@
 
 新控制端显示一个包含其公钥和一次性码的二维码，由已有控制端扫码，签发新名册。建议至少登记两个控制端（例如手机 + 某台桌面上用 Windows Hello 的浏览器），否则丢失唯一的手机就只能在每个节点本地重置 mesh。
 
+### 5.3.1 电脑上的软件控制端
+
+手机控制端完成之前，可以在一台电脑上创建软件控制端（`desktop-agent-bridge relay controller create`）。它的设备密钥和“passkey”都是 DPAPI 保护的文件，产生与真实 passkey 相同格式的断言，所以节点与中继的校验不变；但它没有生物识别，UV 标志只是声明，能以该 Windows 用户身份运行代码的程序都能签发名册。应把它当作过渡方案：手机控制端可用后，用手机加入名册并吊销它。
+
+```text
+desktop-agent-bridge relay controller create --name <名称>
+RELAY_MESH_TOKEN=... desktop-agent-bridge relay controller mesh --link <入网链接> [--link ...]
+desktop-agent-bridge relay controller add --link <入网链接>
+desktop-agent-bridge relay controller revoke --node <名称> --yes
+desktop-agent-bridge relay controller status
+```
+
+状态保存在 `runtime/relay/controller/`（`controller.json` 与名册链），签名计数每次签名后立即保存。
+
 ### 5.4 吊销
 
 任一有效控制端签发把目标移入 `revoked` 的新名册。节点收到后立即：断开与被吊销成员的会话密钥、拒绝其未处理的命令、在审计日志记录。中继收到新名册后拒绝被吊销成员登录，并删除发给它的未取信封。
@@ -257,7 +271,7 @@ MCP 工具的变化：
 
 ### 8.4 P1 实现范围
 
-- MCP 的 `bridge_send` 仍只列跨应用的 `toApp`，所以跨机同应用暂时不能从 MCP 发起；router 已按 8.2 处理，放开 schema 留到后续。
+- MCP 的 `bridge_send` 与 `bridge_read_thread` 的 `toApp` 列出全部应用：带 `toNode` 时可以发给或读取另一台机器上的同一种应用；不带 `toNode` 的同应用调用仍以 `SAME_APP_FORBIDDEN` 拒绝。
 - 跨机的 decision 与 `create_task` 返回 `REMOTE_DECISION_UNSUPPORTED` / `REMOTE_TASK_UNSUPPORTED`，留到 P2/P3。
 - 接收方给远程消息加一行说明：来自哪台机器、只有 peer 身份、不带授权。投递头带 `fromNode`/`fromNodeName`。
 - 回复跨机时不携带本机的消费回执（其中的消息 ID 对对方无意义）。
@@ -278,6 +292,7 @@ queued → relayed → accepted → delivered → consumed → replied
 - `relayed`：中继已存储（收到 `stored`）。
 - `accepted`：对方 router 已把消息持久化，回传 `receipt`。
 - `delivered` 及之后的状态与本机含义相同，由对方 router 回传 `receipt`。
+- 跨机回复同样回传 `accepted`、`delivered`、`completed` 等回执，所以发送方保存的回复副本也会走到终态，可以归档。
 
 ### 9.2 去重与重放
 
@@ -407,7 +422,7 @@ desktop-agent-bridge relay status     # 配置、公钥、链路状态与暴露�
 desktop-agent-bridge relay reset --yes
 ```
 
-入网链接的形式是 `<relayOrigin>/#enroll=<base64url>`，内容为 `{v, relayUrl, nodeId, name, signPub, boxPub, code}`，不含私钥；`#` 之后的部分不会发给服务器。节点在中继上用 `enroll.wait` 帧等待（签名证明持有 `signPub` 对应的私钥），控制端用 `enroll.offer {nodeId, payload:{chain, mac}}` 发来名册链。入网成功后 `config.json` 写入 `meshId`，supervisor 随后才会启动 relay-link（心跳文件 `runtime/relay/heartbeat.json`）。
+入网链接的形式是 `<relayOrigin>/#enroll=<base64url>`，内容为 `{v, relayUrl, nodeId, name, signPub, boxPub, code}`，不含私钥；`#` 之后的部分不会发给服务器。节点在中继上用 `enroll.wait` 帧等待（签名证明持有 `signPub` 对应的私钥），控制端用 `enroll.offer {nodeId, payload:{chain, mac}}` 发来名册链。入网成功后 `config.json` 写入 `meshId`；supervisor 每轮检查这一项，此后自动启动 relay-link（心跳文件 `runtime/relay/heartbeat.json`），不需要重启 supervisor。
 
 relay-link 与 router 之间的本机接口（都需 router token）：`/v1/relay/status`、`/v1/relay/pending`、`/v1/relay/outbound`（`sealed`/`relayed`/`failed`；router 保存已封装的信封，崩溃后重发同一个 `eid`）、`/v1/relay/inbound`。MCP 侧另有 `/v1/relay/nodes` 与 `/v1/relay/threads`。
 

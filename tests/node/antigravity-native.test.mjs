@@ -302,7 +302,8 @@ test('router queues messages for a closed Antigravity desktop and delivers them 
   const router = new PeerRouter({directory, backendRequest, pollMs: 1e9, delegationPath: path.join(directory, 'none.json')});
   try {
     const message = await router.send({from: {app: 'codex', threadId: 'c'}, to: {app: 'antigravity', threadId: ID}, text: 'hello antigravity'});
-    await router.tick();
+    // send() starts a tick; its dispatch first waits for the write-ahead save.
+    for (let i = 0; i < 400 && router.delivery(message).stage !== 'waiting_for_connection'; i++) await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(router.delivery(message).stage, 'waiting_for_connection');
     assert.equal(sends.length, 0);
     running = true; await router.tick();

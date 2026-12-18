@@ -29,7 +29,7 @@ export async function callPeerTool(name, args, { request, self, identity, caller
       return { results: results.map((r, i) => r.status === 'fulfilled' ? r.value : { app: apps[i], error: r.reason.message }) };
     }
     case 'bridge_read_thread': {
-      if (knownCaller && args.toApp === knownCaller) throw sameAppError(knownCaller, 'bridge_read_thread');
+      if (knownCaller && args.toApp === knownCaller && !args.toNode) throw sameAppError(knownCaller, 'bridge_read_thread');
       if (args.toNode) return request('/v1/relay/thread', { node: args.toNode, app: args.toApp, threadId: args.toThreadId, turnLimit: args.turnLimit });
       return request('/v1/native', { app: args.toApp, route: `/v1/threads/${encodeURIComponent(args.toThreadId)}` });
     }
@@ -45,7 +45,7 @@ export async function callPeerTool(name, args, { request, self, identity, caller
       return request('/v1/create-task',{from:await self(args),app:args.toApp,input,idempotencyKey:args.idempotencyKey});
     }
     case 'bridge_send': {
-      if (knownCaller && args.toApp === knownCaller) throw sameAppError(knownCaller, 'bridge_send');
+      if (knownCaller && args.toApp === knownCaller && !args.toNode) throw sameAppError(knownCaller, 'bridge_send');
       const from = await self(args);
       const messageId = args.messageId ?? crypto.randomUUID();
       try {

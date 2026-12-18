@@ -22,6 +22,16 @@ test('read results shorten long strings and drop older turns to fit one envelope
   assert.equal(boundedTurns(undefined).returnedTurns, 0);
 });
 
+test('bounding a very long chat stays fast (it runs on the router main thread)', () => {
+  const turns = Array.from({ length: 10 }, (_, i) => ({ id: 't' + i, items: Array.from({ length: 400 }, (_, j) => ({ text: '字'.repeat(3000) + j })) }));
+  const started = performance.now();
+  const result = boundedTurns(turns, { turnLimit: 20 });
+  assert.ok(performance.now() - started < 500, `took ${performance.now() - started} ms`);
+  assert.equal(result.returnedTurns, 1);
+  assert.equal(result.turns[0].items.at(-1).text.endsWith('399'), true);
+  assert.ok(Buffer.byteLength(JSON.stringify(result.turns)) <= READ_LIMITS.maxBytes);
+});
+
 test('exposure accepts read and still rejects unknown actions', () => {
   validateExposure({ version: 1, rules: [{ peers: ['*'], app: 'codex', threads: ['t'], allow: ['read'] }] });
   assert.throws(() => validateExposure({ version: 1, rules: [{ peers: ['*'], app: 'codex', threads: ['t'], allow: ['write'] }] }), /allow/);
