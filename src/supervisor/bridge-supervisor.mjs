@@ -64,9 +64,10 @@ export class Supervisor {
   constructor(){
     const previous=read(path.join(DIRECTORY,'state.json'),{});
     this.state={pid:process.pid,logonId,startedAt:new Date().toISOString(),lastTickAt:Date.now(),services:{},apps:{},paused:false,recoveries:previous.recoveries??0};
-    this.services=new Map(SERVICES.filter(service=>(service.name!=='deepseek'||config.apps.deepseek)&&(service.name!=='antigravity'||config.services?.antigravity?.enabled)&&(service.name!=='relay-link'||relayJoined())).map(service=>[service.name,{...service,failures:0,restarts:previous.services?.[service.name]?.restarts??0,nextStart:0,startedAt:Date.now()}]));
+    this.services=new Map(SERVICES.filter(service=>(service.name!=='deepseek'||config.apps.deepseek)&&(service.name!=='antigravity'||config.services?.antigravity?.enabled)).map(service=>[service.name,{...service,failures:0,restarts:previous.services?.[service.name]?.restarts??0,nextStart:0,startedAt:Date.now()}]));
     this.apps=new Map(Object.entries(config.apps).map(([name,value])=>[name,restoreAppState(name,value,previous.apps,previous.logonId===logonId)]));
     this.ticking=false;this.lastDeepProbe=0;this.deepBusy=false;this.nativeFailures={codex:0,claude:0,deepseek:0};this.appWatcher=null;this.appWatcherKey='';
+    this.terminated=new Map();
   }
   persist(){
     this.state.lastTickAt=Date.now();
@@ -96,6 +97,10 @@ export class Supervisor {
     const row=rows.get(service.pid),script=sourcePath(ROOT,service.script);
     if(!matchesScript(row,script,true))throw Error('PID identity changed; refusing termination');
     process.kill(service.pid);record('service.terminated',{name:service.name,pid:service.pid,reason});
+    // On Windows process.kill is TerminateProcess(pid, 1): the service exits with code 1
+    // and cannot write anything itself, so say in its own log who ended it and why.
+    this.terminated.set(service.pid,reason);
+    try{fs.appendFileSync(path.join(DIRECTORY,'logs',`${service.name}.stderr.log`),`[supervisor ${new Date().toISOString()}] terminated pid ${service.pid}: ${reason} (Windows reports exit code 1)\n`);}catch{}
     service.retiredPid=service.pid;service.pid=null;service.child=null;service.state='recovering';service.nextStart=Date.now()+500;
     service.restarts++;this.state.recoveries++;
   }
@@ -125,6 +130,8 @@ export class Supervisor {
     }
     if(service.child&&service.child.exitCode===null&&Date.now()-service.startedAt<90000){service.state='starting';return;}
     if(service.pid){record('service.exited',{name:service.name,pid:service.pid});service.pid=null;service.child=null;service.restarts++;this.state.recoveries++;}
+    // relay-link starts once this machine has joined a mesh; checked every tick so enrolling needs no supervisor restart.
+    if(service.name==='relay-link'&&!relayJoined()){service.state='not_joined';return;}
     service.state='waiting';if(Date.now()<service.nextStart)return;
     if(service.app&&!this.apps.get(service.app)?.pid)return;
     if(service.name==='claude'){
@@ -140,7 +147,11 @@ export class Supervisor {
     const child=this.launch(service.python?config.pythonw:config.node,args,service.name);
     service.child=child;service.pid=child.pid;service.retiredPid=null;service.startedAt=Date.now();service.state='starting';service.failures++;
     service.nextStart=Date.now()+backoffMs(service.failures);
-    child.on('exit',(code,signal)=>{service.lastError=code===0?null:`Exited ${code??signal}`;record('service.process_exit',{name:service.name,pid:child.pid,code,signal});});
+    child.on('exit',(code,signal)=>{
+      const terminated=this.terminated.get(child.pid);this.terminated.delete(child.pid);
+      service.lastError=code===0?null:terminated?`Terminated by supervisor (${terminated})`:`Exited ${code??signal}`;
+      record('service.process_exit',{name:service.name,pid:child.pid,code,signal,...terminated?{terminatedBy:'supervisor',reason:terminated}:{}});
+    });
     record('service.started',{name:service.name,pid:child.pid});
   }
   updateAppWatcher(){

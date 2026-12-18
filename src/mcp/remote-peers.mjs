@@ -34,17 +34,22 @@ export function boundedTurns(turns, { turnLimit = READ_LIMITS.defaultTurns, limi
   const wanted = Math.min(Math.max(1, Number.isSafeInteger(turnLimit) ? turnLimit : limits.defaultTurns), limits.maxTurns);
   let kept = (Array.isArray(turns) ? turns : []).slice(0, wanted).map(shorten);
   const available = Array.isArray(turns) ? turns.length : 0;
-  const size = value => Buffer.byteLength(JSON.stringify(value));
-  while (kept.length > 1 && size(kept) > limits.maxBytes) kept = kept.slice(0, -1);
-  // The newest turn alone is too large: keep its latest items so the newest replies stay visible.
+  // Linear: every turn and item is measured once (this runs on the router's main thread,
+  // and repeated JSON.stringify of a long chat blocked it for seconds).
+  const bytes = value => Buffer.byteLength(JSON.stringify(value));
+  const sizes = kept.map(bytes);
+  let total = 2, count = 0; // "[" + "]"
+  while (count < kept.length && total + sizes[count] + (count ? 1 : 0) <= limits.maxBytes) { total += sizes[count] + (count ? 1 : 0); count++; }
   let droppedItems = 0;
-  if (kept.length === 1 && size(kept) > limits.maxBytes && Array.isArray(kept[0].items)) {
-    // The counter is part of the measured object so the final size includes it.
-    const turn = { ...kept[0], items: [...kept[0].items], droppedEarlierItems: 0 };
-    while (turn.items.length > 1 && size([turn]) > limits.maxBytes) { turn.items.shift(); turn.droppedEarlierItems = ++droppedItems; }
-    kept = [turn];
-  }
-  if (kept.length && size(kept) > limits.maxBytes) kept = [];
+  if (count === 0 && kept.length && Array.isArray(kept[0].items)) {
+    // The newest turn alone is too large: keep its latest items so the newest replies stay visible.
+    const items = kept[0].items, itemSizes = items.map(bytes);
+    const shell = bytes({ ...kept[0], items: [], droppedEarlierItems: items.length }) + 2; // + "[" "]" around the turn list
+    let used = shell, first = items.length;
+    while (first > 0 && used + itemSizes[first - 1] + (first < items.length ? 1 : 0) <= limits.maxBytes) { used += itemSizes[first - 1] + (first < items.length ? 1 : 0); first--; }
+    if (first < items.length) { droppedItems = first; kept = [{ ...kept[0], items: items.slice(first), droppedEarlierItems: first }]; }
+    else kept = [];
+  } else kept = kept.slice(0, count);
   return { turns: kept, returnedTurns: kept.length, availableTurns: available, truncatedStrings, droppedItems,
     truncated: truncatedStrings > 0 || droppedItems > 0 || kept.length < Math.min(wanted, available) };
 }
@@ -52,7 +57,9 @@ const error = (status, code, message) => Object.assign(new Error(message), { sta
 const sameThread = (a, b) => a.app === b.app && a.threadId === b.threadId;
 
 export class RemotePeers {
-  constructor(router, { relayDirectory, queryTimeoutMs = 15000 } = {}) {
+  // Reading a long, active native chat can take tens of seconds on the other machine; both waits stay under
+  // the MCP client's 65 s router timeout. Tests pass a short queryTimeoutMs.
+  constructor(router, { relayDirectory, queryTimeoutMs } = {}) {
     this.router = router; this.queryTimeoutMs = queryTimeoutMs;
     this.relayDirectory = relayDirectory ?? path.resolve(router.directory, '..', 'relay');
     router.state.relay ??= {};
@@ -198,6 +205,9 @@ export class RemotePeers {
     const reply = this.router.prepareMessage({ from: { node: fromNode, app: inner.from.app, threadId: inner.from.threadId }, to: original.from, text: inner.body.text,
       replyTo: original.id, messageId: `reply:${original.id}`, expectReply: false, ...(original.taskVersion ? { taskVersion: original.taskVersion } : {}) }, 'reply');
     reply.fromNodeName = this.nodeEntry(fromNode)?.name ?? null;
+    // Replies report their delivery back too; otherwise the sender's copy stays 'relayed' forever and cannot be archived.
+    Object.assign(reply, { remoteId: inner.id, remoteOrigin: true, lastReportedStage: 'accepted' });
+    this.receipt(reply, 'accepted');
     original.replyMessageId = reply.id; original.status = 'replied'; original.responseMode = 'explicit';
     original.consumption = original.consumption?.acknowledgedAt ? original.consumption
       : { status: 'acknowledged', acknowledgedAt: new Date().toISOString(), turnId: null, evidence: 'remote-reply' };
@@ -267,13 +277,13 @@ export class RemotePeers {
     };
   }
 
-  async ask(node, body) {
+  async ask(node, body, timeoutMs = this.queryTimeoutMs ?? 30000) {
     const nodeId = this.resolveNode(node);
     if (!nodeId) throw error(400, 'LOCAL_NODE', 'This is the local node; omit node for local threads');
     const id = crypto.randomUUID();
     const answer = new Promise(resolve => {
       this.waiters.set(id, resolve);
-      setTimeout(() => { if (this.waiters.delete(id)) resolve(null); }, this.queryTimeoutMs).unref?.();
+      setTimeout(() => { if (this.waiters.delete(id)) resolve(null); }, timeoutMs).unref?.();
     });
     this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body }, QUERY_TTL_MS);
     this.router.save();
@@ -288,7 +298,7 @@ export class RemotePeers {
   // MCP: bridge_read_thread({toNode}).
   async readThread({ node, app, threadId, turnLimit }) {
     if (!APPS.includes(app) || typeof threadId !== 'string' || !threadId) throw error(400, 'BAD_ADDRESS', 'app and threadId are required');
-    const { nodeId, body } = await this.ask(node, { what: 'thread', app, threadId, turnLimit });
+    const { nodeId, body } = await this.ask(node, { what: 'thread', app, threadId, turnLimit }, this.queryTimeoutMs ?? 55000);
     if (!body) throw error(504, 'NODE_NO_ANSWER', 'The node did not answer in time (offline or slow); nothing was read.');
     if (body.error) throw error(body.error === 'THREAD_NOT_EXPOSED' ? 404 : 502, body.error, body.error === 'THREAD_NOT_EXPOSED'
       ? `Thread ${threadId} on ${node} is not exposed to this machine for reading (or does not exist).` : `The node could not read the thread (${body.error}).`);
@@ -318,7 +328,7 @@ export class RemotePeers {
     let changed = false;
     for (const message of Object.values(this.router.state.messages)) {
       const job = this.router.state.jobs[message.id];
-      if (message.remoteOrigin && message.kind === 'message' && job) {
+      if (message.remoteOrigin && ['message', 'reply'].includes(message.kind) && job) {
         let stage = this.router.delivery(message).stage;
         if (stage === 'delivered' && job.status === 'completed') stage = 'completed';
         if (RECEIPT_STAGES.has(stage) && stage !== message.lastReportedStage) {

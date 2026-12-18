@@ -43,6 +43,25 @@ export function replaceFile(temporary, file, { attempts = 8, sleep = ms => Atomi
   }
 }
 
+// Services that answer requests while they write use this variant: the rename is
+// still one synchronous metadata call, but the waits between refused attempts
+// yield to the event loop instead of stopping it. `proceed` is checked right
+// before every rename; returning false abandons the write (the caller has
+// written a newer copy some other way) and reports 0.
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+export async function replaceFileAsync(temporary, file, { attempts = 8, sleep = delay, rename = fs.renameSync, proceed = () => true } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    if (!proceed()) return 0;
+    try {
+      rename(temporary, file);
+      return attempt;
+    } catch (error) {
+      if (!TRANSIENT_REPLACE.has(error.code) || attempt >= attempts) throw error;
+      await sleep(Math.min(25 * 2 ** (attempt - 1), 400));
+    }
+  }
+}
+
 // Startup writes (connection files that every client reads constantly) happen
 // before a service accepts requests, so a long blocking retry is harmless there.
 export const STARTUP_REPLACE = { attempts: 40 };
@@ -51,17 +70,35 @@ export function writeStartupJson(file, value) {
 }
 
 export function writeJson(file, value, options) {
+  return writeText(file, JSON.stringify(value, null, 2) + '\n', options);
+}
+
+export function writeText(file, text, options) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     // Atomic replacement alone can publish a filename before its contents
     // survive an unexpected shutdown.
-    fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', {
-      flag: 'wx', mode: 0o600, flush: true,
-    });
+    fs.writeFileSync(temporary, text, { flag: 'wx', mode: 0o600, flush: true });
     replaceFile(temporary, file, options);
   } catch (error) {
     try { fs.rmSync(temporary, { force: true }); } catch {}
+    throw error;
+  }
+}
+
+// Same staging, flushing and atomic replacement as writeText, without blocking
+// the event loop while the bytes are written or while a refused rename waits.
+export async function writeTextAsync(file, text, options = {}) {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fs.promises.writeFile(temporary, text, { flag: 'wx', mode: 0o600, flush: true });
+    const attempts = await replaceFileAsync(temporary, file, options);
+    if (!attempts) await fs.promises.rm(temporary, { force: true });
+    return attempts;
+  } catch (error) {
+    try { await fs.promises.rm(temporary, { force: true }); } catch {}
     throw error;
   }
 }

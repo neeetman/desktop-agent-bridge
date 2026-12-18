@@ -42,6 +42,8 @@ HTTP 使用本机 Bearer token，拒绝带 Origin 的浏览器请求。凭证只
 
 SSE 游标、消息去重、任务与决策持久化在本机 runtime。断线时结果不确定的操作保留 unknown，不自动重放。受保护会话和待批准请求不会被桥接器替代审批。
 
+router 状态（`runtime/router/state.json`）由 `router-state-store.mjs` 写入，不阻塞事件循环：同一时刻只有一次写入，期间的所有修改合并到下一次；文件照旧先写临时文件、刷盘、再原子替换，被 Windows 拒绝（EPERM/EACCES/EBUSY）的替换以异步退避重试。原生投递前的 `dispatching` 记录必须先落盘才会发出请求，落盘失败则任务留在队列、什么也不发；HTTP 写操作在其修改落盘后才应答。超过 24 小时、已结束且不再等待回复的本机消息会连同任务一起冻结并缓存其 JSON 文本，保存时不再重新序列化；修改这类消息的路径（确认、归档、回复、删除）先取可变副本，漏掉的写入会抛错而不是被静默丢弃。消息不会自动删除，删除仍由所有者执行（见 README）。
+
 Codex helperRevision 绑定桥接源码字节，桌面文件哈希绑定应用构建，两者用途不同。修改 helper 源码后需重新计算其内容 revision 并运行 `npm run check`；修改桌面兼容清单必须附新的原生契约验证。
 
 桌面更新使用 `compatibility.mjs` 统一选择已核验 profile、进程代次和安装身份；Python 监控通过 compat-service 接入同一状态。helper-binding 在原生入口检查身份与选用代次。候选/旧适配代码保存在本机不可变快照中。具体命令和限制见 [P0/P1 运维说明](update-operations.md)，后续目标见 [更新适配设计](update-resilience.md)。

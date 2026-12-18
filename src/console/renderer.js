@@ -1208,11 +1208,12 @@ void loadRelay();
 void loadSetup();
 setInterval(() => { if (!document.hidden) void loadRelay(); }, 15000);
 setInterval(() => { if (!document.hidden) void queue(); }, 3000);
-// Polling stops while the window is minimized; catch up as soon as it is visible again.
-document.addEventListener("visibilitychange", () => {
-  if (document.hidden) return;
-  void queue();
-  void maintenanceStatus();
-});
 setInterval(() => { if (!document.hidden && !locked()) desktops(); }, 60000);
 setInterval(() => { if (!document.hidden) renderNav(); }, 30000);
+// The timers above skip hidden windows, so a console restored from the tray
+// would show its last snapshot (possibly days old) until the next tick.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  queue(); void maintenanceStatus(); void loadRelay(); renderNav();
+  if (!locked()) desktops();
+});

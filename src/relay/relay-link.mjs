@@ -35,7 +35,7 @@ export function routerClient(connectionFile) {
   };
 }
 
-function openSocket(url, WebSocketImpl) {
+export function openSocket(url, WebSocketImpl = WebSocket) {
   const socket = new WebSocketImpl(url), frames = [], waiters = [];
   socket.on('message', data => {
     let frame; try { frame = JSON.parse(data.toString()); } catch { return; }

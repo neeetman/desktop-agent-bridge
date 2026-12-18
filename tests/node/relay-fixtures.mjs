@@ -1,6 +1,7 @@
 // Test-only helpers: a software WebAuthn authenticator and roster builders.
 import { WebSocket } from 'ws';
-import { b64u, fromB64u, utf8, concat, sha256Bytes, randomBytes } from '../../src/relay/encoding.mjs';
+import { b64u, fromB64u } from '../../src/relay/encoding.mjs';
+import { createAuthenticatorState, passkeyEntry, assertWith } from '../../src/relay/soft-authenticator.mjs';
 import { generateNodeIdentity, loadNodeKeys, generateControllerDevice } from '../../src/relay/keys.mjs';
 import { rosterChallenge, DEFAULT_POLICY, rosterHash } from '../../src/relay/roster.mjs';
 import { commandChallenge } from '../../src/relay/commands.mjs';
@@ -8,44 +9,12 @@ import { commandChallenge } from '../../src/relay/commands.mjs';
 const subtle = globalThis.crypto.subtle;
 export const RP_ID = 'relay.example.net', ORIGIN = 'https://relay.example.net';
 
-function cborHead(major, value) {
-  if (value < 24) return Uint8Array.of((major << 5) | value);
-  if (value < 256) return Uint8Array.of((major << 5) | 24, value);
-  return Uint8Array.of((major << 5) | 25, value >> 8, value & 255);
-}
-function cborEncode(value) {
-  if (Number.isInteger(value)) return value >= 0 ? cborHead(0, value) : cborHead(1, -1 - value);
-  if (value instanceof Uint8Array) return concat(cborHead(2, value.length), value);
-  if (value instanceof Map) return concat(cborHead(5, value.size), ...[...value].flatMap(([k, v]) => [cborEncode(k), cborEncode(v)]));
-  throw new Error('unsupported');
-}
-function rawToDer(raw) {
-  const integer = bytes => {
-    let value = bytes; while (value.length > 1 && value[0] === 0 && !(value[1] & 0x80)) value = value.slice(1);
-    if (value[0] & 0x80) value = concat(Uint8Array.of(0), value);
-    return concat(Uint8Array.of(2, value.length), value);
-  };
-  const body = concat(integer(raw.slice(0, 32)), integer(raw.slice(32)));
-  return concat(Uint8Array.of(0x30, body.length), body);
-}
-
 export async function createAuthenticator({ rpId = RP_ID, origin = ORIGIN, counting = true } = {}) {
-  const pair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-  const point = new Uint8Array(await subtle.exportKey('raw', pair.publicKey));
-  const cose = cborEncode(new Map([[1, 2], [3, -7], [-1, 1], [-2, point.slice(1, 33)], [-3, point.slice(33)]]));
-  const credentialId = b64u(randomBytes(16));
-  let counter = 0;
+  const state = await createAuthenticatorState({ rpId, origin });
+  const privateKey = await subtle.importKey('pkcs8', fromB64u(state.privateKeyPkcs8), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
   return {
-    passkey: { credentialId, publicKeyCose: b64u(cose), rpId, origins: [origin] },
-    async assert(challenge, { flags = 0x05, clientOrigin = origin, type = 'webauthn.get', count } = {}) {
-      if (counting) counter += 1;
-      const signCount = count ?? (counting ? counter : 0);
-      const authData = concat(await sha256Bytes(utf8(rpId)), Uint8Array.of(flags), Uint8Array.of(signCount >>> 24, (signCount >> 16) & 255, (signCount >> 8) & 255, signCount & 255));
-      const clientDataJSON = utf8(JSON.stringify({ type, challenge: b64u(challenge), origin: clientOrigin, crossOrigin: false }));
-      const signed = concat(authData, await sha256Bytes(clientDataJSON));
-      const raw = new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, signed));
-      return { credentialId, authenticatorData: b64u(authData), clientDataJSON: b64u(clientDataJSON), signature: b64u(rawToDer(raw)) };
-    },
+    passkey: passkeyEntry(state),
+    assert: (challenge, options = {}) => assertWith(state, privateKey, challenge, counting ? options : { count: 0, ...options }),
   };
 }
 
