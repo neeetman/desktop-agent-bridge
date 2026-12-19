@@ -124,6 +124,7 @@ test('the console opens on the space and explains a selected message where it st
     {id: 'msg-2', callerId: 'plan', kind: 'message', from: local('codex', 'cx-1'), to: local('claude', 'local_aaaa1111-x'), stage: 'unknown', jobStatus: 'unknown', createdAt: new Date().toISOString()},
   ];
   const f = rendererFixture({
+    reviewMessage: async () => ({ok: true}), deleteMessage: async () => ({deleted: 0}),
     queue: async () => ({messages: rows}),
     desktops: async () => ({apps: {codex: {phase: 'attached', profileId: 'codex-test', capabilities: ['read'], runningBuild: {pid: 1}}}, profiles: [], workers: []}),
     relay: async () => ({phase: 'connected', self: {nodeId: 'n_self', name: 'desk'}, relayHost: 'relay.example', nodes: [{nodeId: NODE, name: 'laptop', online: true}], online: 1,
@@ -153,6 +154,15 @@ test('the console opens on the space and explains a selected message where it st
   f.api().select({type: 'message', id: 'msg-2'});
   assert.match(f.element('inspector').innerHTML, /停在这里/);
   assert.doesNotMatch(f.element('inspector').innerHTML, /data-delete/, 'a message with an unknown outcome cannot be deleted from the console');
+
+  assert.match(f.element('inspector').innerHTML, /<form class="review" data-review="msg-2">/, 'the owner can record a conclusion');
+  assert.match(f.element('inspector').innerHTML, /value="confirmed_delivered"[\s\S]*value="confirmed_not_delivered"[\s\S]*value="ignored"/);
+  assert.match(f.element('inspector').innerHTML, /不会重发或重放/);
+  rows[1].review = '已确认没有送达：目标会话里没有'; rows[1].reviewOutcome = 'confirmed_not_delivered';
+  f.api().select({type: 'message', id: 'msg-2'});
+  assert.match(f.element('inspector').innerHTML, /data-delete="msg-2"/, 'a reviewed unknown message can be deleted');
+  assert.match(f.element('inspector').innerHTML, /data-review-archive="msg-2"[\s\S]*data-review-clear="msg-2"/);
+  assert.doesNotMatch(f.element('inspector').innerHTML, /<form class="review"/);
 
   f.api().page('messages');
   assert.equal(f.element('sheet').hidden, false, 'management pages are sheets over the space');

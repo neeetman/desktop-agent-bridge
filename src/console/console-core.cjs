@@ -88,6 +88,7 @@ async function cli(...args) {
     [path.join(root, "bin/desktop-agent-bridge.mjs"), ...args],
   );
 }
+const REVIEW_LABELS = { confirmed_delivered: "已确认送达或已执行", confirmed_not_delivered: "已确认没有送达", ignored: "忽略" };
 async function queueWithReviews() {
       const queue = await local("runtime/router/connection.json", "/v1/queue", 20000);
       const reviews = await read("runtime/console-reviews.json").catch(error => {
@@ -95,6 +96,9 @@ async function queueWithReviews() {
         throw error;
       });
       for (const row of queue.messages) {
+        // The router's record wins; console-reviews.json holds notes written before it had one.
+        if (row.review) { row.reviewOutcome = row.review.outcome; row.reviewNote = row.review.note; row.reviewedAt = row.review.reviewedAt;
+          row.review = REVIEW_LABELS[row.review.outcome] + (row.review.note ? "：" + row.review.note : ""); continue; }
         const review = reviews[row.id];
         if (review && review.stage === row.stage && review.jobStatus === row.jobStatus && review.reason === row.reason)
           row.review = review.note;
@@ -391,6 +395,22 @@ handlers["delete-message"] = async (id) => {
   if (!await confirm("删除这条消息？", "消息 " + id + linked + "\n删除前会把原文归档到 archive/ 目录；删除后无法用同一 messageId 重新发送。")) return { deleted: 0, cancelled: true };
   const result = await localPost(file, route, { messageIds: [id], apply: true, reason: "console delete" });
   return { deleted: result.deleted, archive: result.archive };
+};
+// The owner's conclusion about a message that needs a check. It is stored by the router,
+// so every controller sees it. Recording one never resends or replays anything.
+handlers["review-message"] = async (id, action, outcome, note) => {
+  if (typeof id !== "string" || !/^[\w:-]{1,128}$/.test(id)) throw Error("Invalid message ID");
+  const route = "/v1/admin/review-message", file = "runtime/router/connection.json";
+  if (action === "record") {
+    if (!Object.hasOwn(REVIEW_LABELS, outcome)) throw Error("Invalid review outcome");
+    if (note !== undefined && (typeof note !== "string" || note.length > 512)) throw Error("Invalid review note");
+    await localPost(file, route, { id, outcome, note: note ?? "" });
+  } else if (action === "clear") await localPost(file, route, { id, clear: true });
+  else if (action === "archive") {
+    if (!await confirm("归档这条消息？", "消息 " + id + "\n归档后目标会话的收件箱不再列出它，记录和处理结论仍然保留。归档不会重发消息。")) return { cancelled: true };
+    await localPost(file, route, { id, archive: true });
+  } else throw Error("Unknown review action");
+  return { ok: true };
 };
 handlers["maintenance"] = () => updating && {...updating};
 handlers["desktops"] = async () => {

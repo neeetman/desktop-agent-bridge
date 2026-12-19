@@ -514,6 +514,40 @@ function deletionFixture(t) {
   t.after(() => { f.close(); fs.rmSync(archiveDirectory, { recursive: true, force: true }); });
   return { ...f, archiveDirectory };
 }
+test('an owner conclusion makes an unknown outcome reviewable, archivable and deletable without resending it', async t => {
+  const f = deletionFixture(t);
+  const lost = await f.router.send({ from, to, text: 'maybe delivered', expectReply: false, messageId: 'lost-1' });
+  f.setUnknown(true); await f.tick(); await f.tick();
+  assert.equal(f.router.delivery(lost).stage, 'unknown');
+  const sent = f.sends.length;
+  assert.equal(f.router.deleteMessages({ messageIds: [lost.id] }).skipped[0].reason, 'outcome unknown and not reviewed by the owner');
+  assert.throws(() => f.router.archiveMessages({ from: to, messageIds: [lost.id], reason: 'tidy' }), /Only terminal messages/);
+  assert.throws(() => f.router.reviewMessage({ id: lost.id, outcome: 'resend' }), /outcome must be/);
+  assert.throws(() => f.router.reviewMessage({ id: lost.id, archive: true }), /outcome must be/);
+  const done = await f.router.send({ from, to, text: 'fine', expectReply: false }); f.setUnknown(false); await f.tick();
+  assert.throws(() => f.router.reviewMessage({ id: done.id, outcome: 'ignored' }), /Only messages that need a check/);
+  const recorded = f.router.reviewMessage({ id: lost.id, outcome: 'confirmed_not_delivered', note: ' target chat shows nothing ' });
+  assert.equal(recorded.delivery.stage, 'unknown', 'the job keeps its state');
+  assert.deepEqual([recorded.delivery.review.outcome, recorded.delivery.review.note], ['confirmed_not_delivered', 'target chat shows nothing']);
+  await f.tick(); await f.tick();
+  assert.equal(f.sends.filter(send => send.key?.includes(lost.id) || send.body?.text?.includes?.('maybe delivered')).length <= sent, true);
+  assert.equal(f.router.state.jobs[lost.id].status, 'unknown', 'a review never retries the job');
+  assert.equal(f.router.reviewMessage({ id: lost.id, clear: true }).delivery.review, undefined);
+  f.router.reviewMessage({ id: lost.id, outcome: 'ignored' });
+  assert.ok(f.router.reviewMessage({ id: lost.id, archive: true }).delivery.archivedAt);
+  assert.throws(() => f.router.reviewMessage({ id: lost.id, clear: true }), /archived review cannot be withdrawn/);
+  assert.deepEqual(f.router.archiveMessages({ from: to, messageIds: [lost.id], reason: 'tidy' }).archivedMessageIds, [lost.id]);
+  const applied = f.router.deleteMessages({ messageIds: [lost.id], apply: true, reason: 'owner reviewed' });
+  assert.equal(applied.deleted, 1);
+  assert.equal(JSON.parse(fs.readFileSync(applied.archive, 'utf8')).records[0].message.review.outcome, 'ignored');
+});
+test('the review route is an admin route and no MCP tool reaches it', async () => {
+  const router = fs.readFileSync(new URL('../../src/mcp/peer-router.mjs', import.meta.url), 'utf8');
+  assert.match(router, /case '\/v1\/admin\/review-message':return reply\(200,router\.reviewMessage\(data\)\);/);
+  for (const file of ['peer-call.mjs', 'peer-catalog.mjs', 'remote-peers.mjs'])
+    assert.doesNotMatch(fs.readFileSync(new URL('../../src/mcp/' + file, import.meta.url), 'utf8'), /review-message|reviewMessage/, file);
+});
+
 test('owner deletion previews first, archives before deleting, and keeps unfinished work', async t => {
   const f = deletionFixture(t);
   const done = await f.router.send({ from, to, text: 'finished notice', expectReply: false, messageId: 'notice-1' }); await f.tick();

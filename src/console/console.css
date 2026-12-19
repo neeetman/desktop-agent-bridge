@@ -220,7 +220,7 @@ i svg { width: 18px; height: 18px; }
 /* ---------- Sheets: management pages laid over the space ---------- */
 .scrim { position: fixed; inset: var(--titlebar) 0 0 0; background: rgb(10 12 16 / 22%); z-index: 20; }
 .sheet { position: fixed; top: var(--titlebar); right: 0; bottom: 0; width: min(920px, calc(100vw - 96px)); z-index: 21; display: flex; flex-direction: column;
-  background: var(--sheet); border-left: 1px solid var(--line-strong); border-top-left-radius: var(--r-zone); box-shadow: var(--shadow-flyout); backdrop-filter: blur(28px) saturate(1.4); animation: sheet-in var(--t-move) var(--ease); }
+  background: var(--sheet); border-left: 1px solid var(--line-strong); box-shadow: var(--shadow-flyout); backdrop-filter: blur(28px) saturate(1.4); animation: sheet-in var(--t-move) var(--ease); }
 @keyframes sheet-in { from { transform: translateX(28px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .sheet { animation: none; } }
 .sheet-head { display: flex; align-items: center; gap: 12px; padding: 16px 16px 12px 24px; }
@@ -510,7 +510,7 @@ time { color: var(--sub); font-variant-numeric: tabular-nums; font-size: var(--t
   .belt-side .muted { display: none; }
   .cell { padding: 4px 8px; }
   .belt .join { display: none; }
-  .sheet { width: 100vw; border-radius: 0; }
+  .sheet { width: 100vw; }
   .sheet-body { padding: 4px 16px 24px; }
   .rule-edit { grid-template-columns: minmax(0, 1fr); }
   .rule { grid-template-columns: minmax(0, 1fr); }
@@ -530,3 +530,12 @@ pre.diff .add { color: var(--ok); }
 pre.diff .del { color: var(--bad); }
 pre.diff .hunk { color: var(--sub); }
 pre.diff .meta { color: var(--sub); font-weight: 600; }
+
+/* ---------- Owner review of a message that needs a check ---------- */
+.review { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-panel); background: var(--layer-2); }
+.review label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.review label input { margin-top: 3px; accent-color: var(--accent); }
+.review label span { display: grid; }
+.review label small { color: var(--sub); font-size: var(--t-xs); }
+.review textarea { resize: vertical; min-height: 44px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--layer); color: var(--ink); font: inherit; }
+.review textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

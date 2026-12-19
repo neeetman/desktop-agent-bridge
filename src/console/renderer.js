@@ -1038,14 +1038,23 @@ function inspectMessage(id) {
   const fields = [["消息 ID", r.id], ["调用方 ID", r.callerId], ["队列状态", r.jobStatus],
     ...(r.crossNode ? [["线路", r.from?.node ? "从另一台机器经中继送达本机" : "经中继发往另一台机器"]] : []),
     ...(d ? [["需要回复", d.expectReply ? "是" : "否"]] : []), ...(d?.taskVersion ? [["任务版本", d.taskVersion]] : []),
-    ...(d?.expiresAt ? [["过期时间", time(d.expiresAt)]] : []), ...(r.review ? [["复核记录", r.review]] : [])];
-  const deletable = typeof window.bridge.deleteMessage === "function" && !PENDING.includes(r.stage) && r.stage !== "unknown";
+    ...(d?.expiresAt ? [["过期时间", time(d.expiresAt)]] : []), ...(r.review ? [["处理结论", r.review]] : []),
+    ...(r.reviewedAt ? [["处理时间", time(r.reviewedAt)]] : []), ...(r.archivedAt ? [["归档时间", time(r.archivedAt)]] : [])];
+  // A message whose outcome is unknown can be deleted only after the owner has recorded a conclusion.
+  const deletable = typeof window.bridge.deleteMessage === "function" && !PENDING.includes(r.stage) && (r.stage !== "unknown" || !!r.reviewOutcome);
+  const canReview = typeof window.bridge.reviewMessage === "function" && failed;
+  const reviewForm = !canReview ? "" : r.reviewOutcome
+    ? '<div class="detail-actions">' + (r.archivedAt ? "" : '<button class="secondary" data-review-archive="' + esc(r.id) + '">归档</button><button class="secondary" data-review-clear="' + esc(r.id) + '">撤销结论</button>') + "</div>"
+    : '<form class="review" data-review="' + esc(r.id) + '"><b>核对目标会话后，记录处理结论</b>' +
+      REVIEW_OUTCOMES.map(([value, label, hint]) => '<label><input type="radio" name="outcome" value="' + value + '" required><span>' + label + "<small>" + hint + "</small></span></label>").join("") +
+      '<textarea name="note" maxlength="512" rows="2" placeholder="备注（可选）：你核对到了什么" aria-label="备注"></textarea>' +
+      '<div class="detail-actions"><button class="primary">记录结论</button></div><p class="muted small">只做记录，不会重发或重放这条消息。</p></form>';
   if (!d) void loadDetail(id);
   return inspHead(kinds[r.kind] ?? r.kind, esc(r.callerId || "消息"), stagePill(r)) +
     '<div class="detail-route' + (r.crossNode ? " cross" : "") + '">' + endpointBlock(r.from, r.fromNodeName, "发出") + '<span class="arrow">→</span>' + endpointBlock(r.to, r.toNodeName, "送往") + "</div>" +
     '<ol class="track">' + track + "</ol>" +
     (r.reason || code ? '<p class="detail-error">' + (code ? "<b>" + esc(CODES[code] ?? code) + "</b>" : "") + esc(r.reason ?? code) + "</p>" : "") +
-    (failed && !r.review ? '<p class="muted small">核对目标会话后在复核记录中说明；结果未知的消息不会自动重放。</p>' : "") +
+    reviewForm +
     '<dl class="facts">' + fields.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + "</dl>" +
     '<div class="detail-actions"><button class="secondary" data-copy-text="' + esc(r.id) + '">复制消息 ID</button>' + (r.replyId ? '<button class="secondary" data-id="' + esc(r.replyId) + '">查看关联回复</button>' : "") +
     (deletable ? '<button class="secondary danger" data-delete="' + esc(r.id) + '">删除消息</button>' : "") + "</div>" + '<p class="muted" id="delete-result"></p>';
@@ -1231,6 +1240,16 @@ function openLedger(scope) {
   $("search").value = scope.search ?? "";
   page("messages");
 }
+const REVIEW_OUTCOMES = [["confirmed_delivered", "已确认送达或已执行", "目标会话里能看到这条消息或它的结果"],
+  ["confirmed_not_delivered", "已确认没有送达", "目标会话里没有它；需要的话由发出方重新发一条新消息"], ["ignored", "忽略", "不再需要核对"]];
+async function reviewMessage(id, action, outcome, note) {
+  try {
+    const result = await window.bridge.reviewMessage(id, action, outcome, note);
+    if (result?.cancelled) return;
+    toast(action === "record" ? "已记录处理结论。" : action === "archive" ? "已归档。" : "已撤销结论。");
+    await queue();
+  } catch (error) { toast("没有完成：" + error.message); }
+}
 async function deleteMessage(button) {
   button.disabled = true;
   try {
@@ -1246,6 +1265,9 @@ document.addEventListener("click", (e) => {
   if (copy) return void window.bridge.copy(copy.dataset.copyText).then(() => toast("已复制"), (err) => toast(err.message));
   const remove = pick("[data-delete]");
   if (remove) return void deleteMessage(remove);
+  const archive = pick("[data-review-archive]"), clear = pick("[data-review-clear]");
+  if (archive) return void reviewMessage(archive.dataset.reviewArchive, "archive");
+  if (clear) return void reviewMessage(clear.dataset.reviewClear, "clear");
   if (pick("[data-clear]")) { const back = state.returnTo; select(null); if (back) page(back); return; }
   const ledger = pick("[data-ledger]");
   if (ledger) return openLedger(JSON.parse(ledger.dataset.ledger));
@@ -1460,4 +1482,11 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   queue(); void maintenanceStatus(); void loadRelay(); renderNav();
   if (!locked()) desktops();
+});
+document.addEventListener("submit", (e) => {
+  const form = e.target.closest?.("form[data-review]");
+  if (!form) return;
+  e.preventDefault();
+  const data = new FormData(form);
+  void reviewMessage(form.dataset.review, "record", data.get("outcome"), String(data.get("note") ?? "").trim());
 });

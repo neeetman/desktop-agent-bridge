@@ -37,6 +37,7 @@
     system: () => invoke("system_look"),
     onSystem: (update) => tauri.event.listen("bridge:system", (event) => update(event.payload)),
     copy: (value) => invoke("copy_text", { value }),
+    reviewMessage: (id, action, outcome, note) => call("review-message", id, action, outcome, note),
     deleteMessage: (id) => call("delete-message", id),
   };
   // The frameless window has no native caption: the title bar drags and double-click zooms.
