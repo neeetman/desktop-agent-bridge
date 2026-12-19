@@ -1,16 +1,21 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'"><title>Bridge 状态预览</title>
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'"><title>Bridge 状态</title>
 <link rel="stylesheet" href="tokens.css">
 <style>
-*{box-sizing:border-box}html,body{height:100%}body{margin:0;padding:14px 16px;display:flex;flex-direction:column;gap:12px;font:13px/1.45 var(--font);background:var(--panel);color:var(--ink);border:1px solid var(--line)}
-header{display:flex;align-items:center;justify-content:space-between}header strong{font:600 14px var(--font-display)}
+*{box-sizing:border-box}html,body{height:100%}
+body{margin:0;padding:14px;display:flex;flex-direction:column;gap:10px;font:13px/1.45 var(--font);background:var(--layer);color:var(--ink)}
+:root[data-material] body{background:transparent}
+header{display:flex;align-items:center;justify-content:space-between;padding:0 2px}header strong{font:600 13.5px var(--font-display)}
 #label{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--sub)}#label::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok)}#label.off::before{background:var(--bad)}
-ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}li{display:flex;align-items:center;gap:8px;font-size:12.5px}li i{width:7px;height:7px;border-radius:50%;background:var(--idle);flex:none}li span{flex:1}li small{color:var(--sub)}
-li.ok i{background:var(--ok)}li.warn i{background:var(--warn)}li.warn small{color:var(--warn)}li.bad i{background:var(--bad)}li.bad small{color:var(--bad)}li.remote i{background:var(--remote)}li.remote small{color:var(--remote)}
-#relay{border-top:1px solid var(--line);padding-top:6px}
-section{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}section div{background:var(--panel-2);border-radius:8px;padding:6px 10px;display:grid}section small{color:var(--sub);font-size:11.5px}b{font:600 18px var(--font-display);font-variant-numeric:tabular-nums}#issues.hot{color:var(--bad)}
-footer{display:flex;gap:8px;margin-top:auto}button{cursor:pointer;border:0;border-radius:7px;padding:6px 12px;font:inherit}#open{flex:1;background:var(--wire);color:var(--wire-ink);font-weight:600}#quit{background:transparent;color:var(--sub)}#quit:hover{background:var(--panel-2);color:var(--ink)}button:focus-visible{outline:2px solid var(--wire);outline-offset:2px}
+ul{list-style:none;margin:0;padding:6px 10px;display:flex;flex-direction:column;gap:5px;background:var(--layer-2);border:1px solid var(--line);border-radius:var(--r-panel)}
+ul:empty{display:none}
+li{display:flex;align-items:center;gap:8px;font-size:12.5px}li i{width:7px;height:7px;border-radius:50%;background:var(--idle);flex:none}li span{flex:1}li small{color:var(--sub)}
+li.ok i{background:var(--ok)}li.warn i{background:var(--warn)}li.warn small{color:var(--warn)}li.bad i{background:var(--bad)}li.bad small{color:var(--bad)}li.remote i{background:var(--remote)}li.remote small{color:var(--remote)}li.info i{background:var(--wire)}
+section{display:grid;grid-template-columns:repeat(3,1fr);background:var(--layer-2);border:1px solid var(--line);border-radius:var(--r-panel);padding:4px}
+section div{padding:5px 10px;display:grid}section small{color:var(--sub);font-size:11.5px}b{font:600 19px/1.25 var(--font-display);font-variant-numeric:tabular-nums}#pending{color:var(--wire)}#issues.hot{color:var(--bad)}
+footer{display:flex;gap:8px;margin-top:auto}button{cursor:pointer;border:0;border-radius:var(--r-control);padding:6px 12px;font:inherit}
+#open{flex:1;background:var(--accent);color:var(--accent-ink);font-weight:600}#quit{background:transparent;color:var(--sub)}#quit:hover{background:var(--layer-3);color:var(--ink)}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style></head><body><header><strong>Desktop Agent Bridge</strong><span id="label" role="status">正在读取…</span></header>
+<section><div><small>在途</small><b id="pending">—</b></div><div><small>已读</small><b id="read">—</b></div><div><small>需检查</small><b id="issues">—</b></div></section>
 <ul id="apps"></ul>
 <ul id="relay" hidden></ul>
-<section><div><small>待处理</small><b id="pending">—</b></div><div><small>已确认</small><b id="read">—</b></div><div><small>需检查</small><b id="issues">—</b></div></section>
-<footer><button id="open">打开控制台</button><button id="quit">退出控制台</button></footer></body></html>
+<footer><button id="open">打开协作空间</button><button id="quit">退出控制台</button></footer></body></html>

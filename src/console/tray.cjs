@@ -9,7 +9,7 @@ const {
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 
-function previewBounds(area, point, width = 340, height = 288) {
+function previewBounds(area, point, width = 344, height = 312) {
   return {
     x: Math.max(area.x, Math.min(point.x - width, area.x + area.width - width)),
     y: Math.max(
@@ -20,13 +20,13 @@ function previewBounds(area, point, width = 340, height = 288) {
     height,
   };
 }
-function installTray(main, loadStatus) {
+function installTray(main, material, loadStatus) {
   const tray = new Tray(path.join(__dirname, "bridge.ico"));
   let preview,
     quitting = false,
     request = 0;
   let loading;
-  const url = pathToFileURL(path.join(__dirname, "tray.html")).href;
+  const url = pathToFileURL(path.join(__dirname, "tray.html")).href + (material ? "?material=" + material : "");
   function show() {
     preview?.hide();
     if (main.isMinimized()) main.restore();
@@ -36,16 +36,15 @@ function installTray(main, loadStatus) {
   async function showPreview() {
     if (!preview) {
       preview = new BrowserWindow({
-        width: 340,
-        height: 288,
+        width: 344,
+        height: 312,
         frame: false,
         resizable: false,
         skipTaskbar: true,
         alwaysOnTop: true,
         show: false,
-        backgroundColor: nativeTheme.shouldUseDarkColors
-          ? "#15191d"
-          : "#fafbf9",
+        backgroundColor: material ? "#00000000" : nativeTheme.shouldUseDarkColors ? "#181c20" : "#fbfcfb",
+        ...(material ? { backgroundMaterial: material, roundedCorners: true } : {}),
         webPreferences: {
           preload: path.join(__dirname, "tray-preload.cjs"),
           sandbox: true,

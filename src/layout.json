@@ -105,6 +105,7 @@
     "relay-sidecar.mjs": "scripts/dev/relay-sidecar.mjs",
     "relay-view.cjs": "src/console/relay-view.cjs",
     "tokens.css": "src/console/tokens.css",
+    "space-model.js": "src/console/space-model.js",
     "soft-controller.mjs": "src/relay/soft-controller.mjs",
     "soft-authenticator.mjs": "src/relay/soft-authenticator.mjs",
     "rpc.mjs": "src/relay/rpc.mjs",

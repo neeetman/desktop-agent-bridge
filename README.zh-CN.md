@@ -1,12 +1,12 @@
 # Desktop Agent Bridge
 
-运行 `desktop-agent-bridge console`（源码安装使用 `node bin/desktop-agent-bridge.mjs console`）打开本机控制台。可按消息 ID、会话或状态筛选队列，检查匹配的桌面适配配置、从 GitHub 查找匹配当前构建的适配包或导入可信本地包，并在空闲时激活。控制台采用 Electron，首页是线路图：本机路由、各桌面应用、中继和其他机器一屏可见，下方是逐个应用的诊断；另有可筛选的消息队列（可只看跨机消息）和逐条投递时间线。安装时请保留 npm 可选依赖。未知构建需要经过验证的匹配配置。
+运行 `desktop-agent-bridge console`（源码安装使用 `node bin/desktop-agent-bridge.mjs console`）打开本机控制台。可按消息 ID、会话或状态筛选队列，检查匹配的桌面适配配置、从 GitHub 查找匹配当前构建的适配包或导入可信本地包，并在空闲时激活。控制台打开后是一个协作空间，而不是聊天列表：每台机器是一个区域，每个桌面会话是所属应用里的一个节点，消息是节点之间的线，线上的圆点停在哪里，消息就处在哪个阶段（排队、已交给中继、对方已接收、已投递）。标题栏的状态灯概括路由、服务、适配、接入和中继；底部的阶段带统计各阶段的消息数；可筛选的消息台账、适配管理、多机设置和接入以侧页的形式盖在空间上。详见[控制台设计](docs/console-design.md)。安装时请保留 npm 可选依赖。未知构建需要经过验证的匹配配置。
 
 在控制台「适配管理 → 未知版本 · 生成与验收」绑定两条专用测试会话，即可在检测到新指纹时自动生成候选并验收。通过后可导入消息适配包。[运行条件及命令](docs/unknown-builds.md)。
 
 「多机」页显示本机是否已加入中继 mesh、与中继的连接、名册里的其他节点及在线状态，以及最近的跨机消息（含 `relayed`、`accepted` 阶段和 `RECIPIENT_NOT_EXPOSED` 等拒收原因）。暴露清单 `runtime/relay/exposure.json` 可在这里查看和编辑，保存前会校验格式、检查文件是否被改动并弹窗确认。尚未入网时，页面给出 `desktop-agent-bridge relay init` 和 `relay enroll` 的步骤。私钥和路由令牌只留在主进程，不会显示。协议见 [docs/multi-node-relay.md](docs/multi-node-relay.md)。
 
-关闭控制台后会收进 Windows 系统托盘。左键图标恢复窗口，右键可预览队列或退出控制台。主窗口与预览都会随系统即时切换浅色或深色主题。
+关闭控制台后会收进 Windows 系统托盘。左键图标恢复窗口，右键可预览队列或退出控制台。主窗口与托盘面板都会跟随系统的浅色 / 深色主题和强调色，在 Windows 11 上使用 Mica 与 acrylic 背景材质。
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 

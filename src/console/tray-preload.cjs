@@ -22,6 +22,8 @@ function summary(row) {
   return ["idle", "未附着"];
 }
 window.addEventListener("DOMContentLoaded", () => {
+  const material = new URLSearchParams(location.search).get("material");
+  if (material) document.documentElement.dataset.material = material;
   for (const id of ["open", "quit"])
     document.getElementById(id).onclick = () =>
       ipcRenderer.send("tray:action", id);

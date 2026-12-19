@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, clipboard, nativeTheme, Notification } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, clipboard, nativeTheme, Notification, systemPreferences } = require("electron");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { tmpdir } = require("node:os");
@@ -242,6 +242,15 @@ async function supervisorStatus() {
 }
 let lastSnapshot = null;
 
+// What the renderer needs to look like part of the system: the user's accent colour and
+// whether the window sits on a backdrop material (Mica needs Windows 11, build 22000+).
+const material = process.platform === "win32" && Number(require("node:os").release().split(".")[2]) >= 22000 ? "mica" : "";
+function systemLook() {
+  let accent = "";
+  try { accent = "#" + systemPreferences.getAccentColor().slice(0, 6); } catch {}
+  return { accent, material, dark: nativeTheme.shouldUseDarkColors };
+}
+
 function checkedApp(v) {
   if (!["codex", "claude"].includes(v)) throw Error("Invalid desktop");
   return v;
@@ -282,7 +291,12 @@ async function checkUnknown() {
 }
 function notify(title,body){
   logLine("Notification:",title,body);
-  try{if(Notification.isSupported())new Notification({title:"桌面桥接："+title,body}).show();}catch(e){logLine("Notification failed:",e.message);}
+  try{
+    if(!Notification.isSupported())return;
+    const toast=new Notification({title:"桌面桥接："+title,body});
+    toast.on("click",()=>trayControl?.show());
+    toast.show();
+  }catch(e){logLine("Notification failed:",e.message);}
 }
 const stalledFile=path.join(root,"runtime/candidates/stalled-alerts.json");
 async function checkStalled() {
@@ -497,6 +511,7 @@ if (!app.requestSingleInstanceLock()) {
       }
       return {source: nativeTheme.themeSource, dark: nativeTheme.shouldUseDarkColors};
     });
+    bind("system", systemLook);
     bind("relay", relayStatus);
     bind("relay-exposure", relayExposure);
     bind("message-detail", messageDetail);
@@ -586,7 +601,8 @@ if (!app.requestSingleInstanceLock()) {
       icon: path.join(__dirname, "bridge.ico"),
       minWidth: 820,
       minHeight: 600,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#0e1114" : "#eceeea",
+      backgroundColor: material ? "#00000000" : nativeTheme.shouldUseDarkColors ? "#101316" : "#eef0ee",
+      ...(material ? { backgroundMaterial: material } : {}),
       autoHideMenuBar: true,
       show: false,
       webPreferences: {
@@ -597,7 +613,7 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
     const notifySize = () => window.webContents.send("bridge:maximized", window.isMaximized());
-    trayControl=require("./tray.cjs").installTray(window,async()=>{
+    trayControl=require("./tray.cjs").installTray(window,material?"acrylic":"",async()=>{
       const {messages}=await queueWithReviews();
       const apps=Object.entries(lastSnapshot?.apps??{}).map(([app,row])=>({app,phase:row.phase,
         monitor:lastSnapshot.monitors?.[app]?.state??null,health:lastSnapshot.health?.[app]?.status??null,
@@ -608,6 +624,9 @@ if (!app.requestSingleInstanceLock()) {
         read:messages.filter(m=>["acknowledged","replied"].includes(m.stage)).length,
         issues:messages.filter(m=>["unknown","failed","interrupted"].includes(m.stage)&&!m.review).length};
     });
+    const notifyLook = () => { if (!window.isDestroyed()) window.webContents.send("bridge:system", systemLook()); };
+    systemPreferences.on("accent-color-changed", notifyLook);
+    nativeTheme.on("updated", notifyLook);
     window.on("maximize", notifySize);
     window.on("unmaximize", notifySize);
     window.removeMenu();

@@ -103,17 +103,16 @@ const kinds = { message: "消息", reply: "回复", health: "健康通知", deci
 const PENDING = ["queued", "waiting_for_adapter", "waiting_for_contract", "waiting_for_connection", "dispatching", "awaiting_ack", "relayed", "accepted"];
 const FILTERS = [["", "全部"], ["pending", "待处理"], ["delivered", "已投递"], ["read", "已读 / 已回复"], ["issue", "需检查"], ["reviewed", "已复核"]];
 const PAGES = {
-  overview: ["总览", "桌面连接、适配与消息的当前状态"],
-  messages: ["消息", "跨会话投递记录与回执"],
+  messages: ["消息台账", "全部投递记录：筛选、复核记录与删除"],
   relay: ["多机", "经公网中继连接的其他机器与暴露清单"],
-  compat: ["适配", "桌面构建与适配包、能力验收"],
-  health: ["健康", "健康探测与后台服务"],
+  compat: ["适配", "桌面构建与适配包、未知版本的验收与导入"],
+  health: ["健康", "应用诊断、健康探测与后台服务"],
   setup: ["接入", "各应用的 MCP 配置与 desktop-bridge skill"],
   settings: ["设置", "外观与启动偏好"],
 };
 
 const state = {
-  page: "overview", rows: [], index: 0, selected: null, filter: "", busy: false,
+  page: "space", rows: [], index: 0, sel: null, detail: null, returnTo: null, scope: null, filter: "", busy: false,
   snapshot: null, queueError: "", adapterError: "", certifyApp: null, maintenance: null,
   setup: null, setupError: "", setupLoading: false,
   relay: null, relayError: "", crossOnly: false, exposureDraft: null, exposureBase: null,
@@ -353,11 +352,10 @@ function counts() {
   return { all: state.rows.length, pending: by("pending"), issue: by("issue"), read: by("read"), delivered: by("delivered"), reviewed: by("reviewed"),
     cross: state.rows.filter((row) => row.crossNode).length };
 }
-/* ---------- Route map: this machine's router, its apps, the relay and other nodes ---------- */
+/* ---------- The space: machines as zones, sessions as nodes, messages as flows ---------- */
 const svgEsc = esc;
 const clip = (value, max) => { const text = String(value ?? ""); return text.length > max ? text.slice(0, max - 1) + "…" : text; };
 const nodeLabel = (id, name) => name || (id ? id.slice(0, 10) + "…" : "");
-const pendingRows = () => state.rows.filter((row) => PENDING.includes(row.stage) && !row.review);
 const RELAY_PHASES = {
   not_initialized: { tone: "idle", label: "未入网", sub: "这台机器还没有多机身份" },
   not_enrolled: { tone: "idle", label: "等待入网", sub: "已生成身份，尚未加入 mesh" },
@@ -368,97 +366,176 @@ const RELAY_PHASES = {
 };
 const relayPhase = () => (state.relay ? RELAY_PHASES[state.relay.phase] ?? { tone: "idle", label: state.relay.phase, sub: "" } : null);
 const joined = () => !!state.relay && !["not_initialized", "not_enrolled"].includes(state.relay.phase);
-function pulse(d, remote) {
-  return '<circle r="3.6" class="pulse' + (remote ? " remote" : "") + '"><animateMotion dur="2.2s" repeatCount="indefinite" path="' + d + '"/></circle>';
+
+// space-model.js is loaded before this file; without it (unit tests of this file alone) the space stays empty.
+const Space = typeof SpaceModel === "undefined" ? null : SpaceModel;
+const shortId = (threadId) => String(threadId ?? "").replace(/^local_/, "").slice(0, 8);
+const locate = (address) => Space?.locate(address) ?? { key: "" };
+const flowKey = (row) => [locate(row.from).key, locate(row.to).key].sort().join(" ~ ");
+const nodeName = (id) => state.relay?.nodes?.find((node) => node.nodeId === id)?.name ?? nodeLabel(id);
+const placeApp = (key) => (key.startsWith("dock|") ? key.slice(5) : key.includes("|") && !key.startsWith("zone|") ? key.split("|")[1] : "");
+const placeNode = (key) => (key.startsWith("zone|") ? key.slice(5) : key.startsWith("dock|") || key === "router" ? "" : key.split("|")[0]);
+const placeThread = (key) => (key === "router" || key.startsWith("dock|") || key.startsWith("zone|") ? "" : key.split("|").slice(2).join("|"));
+function placeLabel(key) {
+  if (key === "router") return "本机路由";
+  const node = placeNode(key), app = placeApp(key), thread = placeThread(key);
+  return [app ? appName(app) : "", thread ? shortId(thread) : "", node ? "@" + nodeName(node) : ""].filter(Boolean).join(" ") || "本机";
 }
-function countBadge(x, y, n, remote) {
-  if (!n) return "";
-  const w = n > 99 ? 32 : n > 9 ? 26 : 20;
-  return '<g class="count' + (remote ? " remote" : "") + '"><rect x="' + (x - w / 2) + '" y="' + (y - 9) + '" width="' + w + '" height="18" rx="9"/><text x="' + x + '" y="' + (y + 4) + '" text-anchor="middle">' + n + "</text></g>";
-}
-function routeMap() {
-  const ids = appIds(), relay = state.relay, nodes = relay?.nodes ?? [];
-  const shown = nodes.slice(0, nodes.length > 5 ? 4 : 5), extra = nodes.length - shown.length;
-  const rows = Math.max(ids.length, shown.length + (extra ? 1 : 0), 4);
-  const H = 28 + rows * 58, cy = H / 2, pending = pendingRows();
-  const parts = [];
-  // Hub
-  const hubX = 410, hubW = 180, down = !!state.queueError;
-  ids.forEach((id, i) => {
-    const y = 14 + 29 + i * ((H - 28) / ids.length) + ((H - 28) / ids.length - 58) / 2, d = diagnose(id);
-    const hy = cy + (i - (ids.length - 1) / 2) * 12;
-    const path = "M216 " + y + " C318 " + y + " 318 " + hy + " " + hubX + " " + hy;
-    const back = "M" + hubX + " " + hy + " C318 " + hy + " 318 " + y + " 216 " + y;
-    const n = pending.filter((row) => row.to?.app === id && !row.to?.node).length;
-    parts.push('<path class="wire ' + esc(d.tone) + '" d="' + path + '"/>' + (n ? pulse(back) : "") + countBadge(318, (y + hy) / 2, n));
-    parts.push('<g class="port ' + esc(d.tone) + '" data-app-card="' + esc(id) + '" tabindex="0" role="button" aria-label="' + esc(appName(id) + "：" + d.label) + '">' +
-      '<rect x="16" y="' + (y - 23) + '" width="200" height="46" rx="9"/><line class="tick" data-hue="' + esc(meta(id).hue) + '" x1="30" y1="' + (y - 11) + '" x2="30" y2="' + (y + 11) + '"/>' +
-      '<text class="lbl" x="44" y="' + (y - 3) + '">' + svgEsc(clip(appName(id), 16)) + '</text><text class="sub" x="44" y="' + (y + 13) + '">' + svgEsc(clip(d.label, 14)) + "</text>" +
-      '<circle class="state" cx="200" cy="' + y + '" r="4.5"/></g>');
-  });
-  parts.push('<g class="hub' + (down ? " down" : "") + '" data-goto="messages" tabindex="0" role="button" aria-label="本机路由，查看消息">' +
-    '<rect x="' + hubX + '" y="' + (cy - 46) + '" width="' + hubW + '" height="92" rx="14"/>' +
-    '<text class="lbl" x="' + (hubX + 18) + '" y="' + (cy - 14) + '">' + (down ? "路由离线" : "本机路由") + "</text>" +
-    '<text class="sub" x="' + (hubX + 18) + '" y="' + (cy + 6) + '">' + svgEsc(down ? "无法读取消息队列" : state.rows.length + " 条消息") + "</text>" +
-    '<text class="sub" x="' + (hubX + 18) + '" y="' + (cy + 24) + '">' + svgEsc(relay?.self?.name ? "节点 " + clip(relay.self.name, 14) : "仅本机") + "</text></g>");
-  // Relay uplink
-  const phase = relayPhase(), live = relay?.phase === "connected";
-  const outbound = pending.filter((row) => row.to?.node);
-  const up = "M" + (hubX + hubW) + " " + cy + " L650 " + cy;
-  parts.push('<path class="wire uplink' + (live ? " remote" : " off") + '" d="' + up + '"/>' + (live && outbound.length ? pulse(up, true) : "") + countBadge(620, cy, outbound.length, true));
-  const relayClass = !relay || !joined() ? " ghost" : live ? "" : " offline";
-  parts.push('<g class="relay' + relayClass + '" data-goto="relay" tabindex="0" role="button" aria-label="中继：' + esc(phase?.label ?? "正在读取") + '">' +
-    '<rect x="650" y="' + (cy - 28) + '" width="150" height="56" rx="28"/>' +
-    '<text class="lbl" x="725" y="' + (cy - 3) + '" text-anchor="middle">' + svgEsc(joined() ? "中继 · " + (phase?.label ?? "") : phase?.label ?? "中继") + "</text>" +
-    '<text class="sub" x="725" y="' + (cy + 14) + '" text-anchor="middle">' + svgEsc(clip(joined() ? relay.relayHost ?? "" : "点击查看如何加入", 22)) + "</text></g>");
-  // Other nodes
-  const slots = shown.length + (extra ? 1 : 0);
-  shown.forEach((node, i) => {
-    const y = cy + (i - (slots - 1) / 2) * 52, n = outbound.filter((row) => row.to.node === node.nodeId).length;
-    const d = "M800 " + cy + " C826 " + cy + " 826 " + y + " 852 " + y;
-    parts.push('<path class="wire remote' + (live && node.online ? "" : " off") + '" d="' + d + '"/>' + (live && node.online && n ? pulse(d, true) : ""));
-    parts.push('<g class="node' + (node.online ? " online" : "") + '" data-goto="relay" tabindex="0" role="button" aria-label="' + esc(node.name + (node.online ? " 在线" : " 离线")) + '">' +
-      '<rect x="852" y="' + (y - 20) + '" width="140" height="40" rx="8"/><circle class="state" cx="868" cy="' + y + '" r="4"/>' +
-      '<text class="lbl" x="880" y="' + (y - 2) + '">' + svgEsc(clip(node.name, 12)) + '</text><text class="sub" x="880" y="' + (y + 13) + '">' + (node.online ? "在线" : "离线") + (n ? " · " + n + " 条待送" : "") + "</text></g>");
-  });
-  if (extra) {
-    const y = cy + (slots - 1 - (slots - 1) / 2) * 52;
-    parts.push('<g class="node" data-goto="relay" tabindex="0" role="button"><rect x="852" y="' + (y - 20) + '" width="140" height="40" rx="8"/><text class="sub" x="922" y="' + (y + 4) + '" text-anchor="middle">另有 ' + extra + " 个节点</text></g>");
+const beltCell = (key) => Space?.BELT.find((cell) => cell.key === key);
+const inStage = (row, key) => { const cell = beltCell(key); return !!cell && cell.stages.includes(row.stage) && (key !== "issue" || !row.review); };
+
+// What the current selection lights up: the flows it travels and the places they join.
+function focusOf(model) {
+  const sel = state.sel;
+  if (!sel || !model) return null;
+  const flows = new Set(), places = new Set(), ids = new Set();
+  const take = (flow) => { flows.add(flow.key); flow.ends.forEach((end) => places.add(end)); };
+  if (sel.type === "message") {
+    const row = state.rows.find((item) => item.id === sel.id);
+    if (!row) return null;
+    ids.add(row.id);
+    places.add(locate(row.from).key).add(locate(row.to).key);
+    flows.add(flowKey(row));
+  } else if (sel.type === "flow") model.flows.filter((flow) => flow.key === sel.key).forEach(take);
+  else if (sel.type === "session") { places.add(sel.key); model.flows.filter((flow) => flow.ends.includes(sel.key)).forEach(take); }
+  else if (sel.type === "app") { places.add("dock|" + sel.id); model.flows.filter((flow) => flow.ends.some((end) => !placeNode(end) && placeApp(end) === sel.id)).forEach(take); }
+  else if (sel.type === "node") { places.add("zone|" + sel.id); model.flows.filter((flow) => flow.ends.some((end) => placeNode(end) === sel.id)).forEach(take); }
+  else if (sel.type === "router") { places.add("router"); model.flows.filter((flow) => flow.ends.includes("router")).forEach(take); }
+  else if (sel.type === "gate") model.flows.filter((flow) => flow.cross).forEach(take);
+  else if (sel.type === "stage") {
+    for (const row of state.rows) if (inStage(row, sel.key)) { ids.add(row.id); flows.add(flowKey(row)); places.add(locate(row.from).key).add(locate(row.to).key); }
   }
-  if (!nodes.length) parts.push('<text class="sub" x="852" y="' + (cy + 4) + '">' + (!joined() ? "其他机器" : ["connected", "offline"].includes(relay.phase) ? "名册里没有其他机器" : "链路就绪后显示其他机器") + "</text>");
-  return '<svg class="route-map" viewBox="0 0 1000 ' + H + '" role="img">' + parts.join("") + "</svg>";
+  return { flows, places, ids };
 }
-function renderOverview() {
-  const ids = appIds(), diagnoses = ids.map((id) => [id, diagnose(id)]);
-  const attention = diagnoses.filter(([, d]) => ["warn", "bad"].includes(d.tone));
-  const c = counts(), relay = state.relay, phase = relayPhase();
-  const relayTrouble = joined() && ["bad", "warn"].includes(phase?.tone);
-  const worst = state.queueError || diagnoses.some(([, d]) => d.tone === "bad") ? "bad" : attention.length || relayTrouble ? "warn" : state.snapshot ? "ok" : "idle";
-  const headline = state.queueError ? ["路由离线", "无法读取消息队列，消息暂停流转"]
-    : !state.snapshot ? ["正在检查桌面", "首次检查需要几秒"]
-    : attention.length ? [attention.length + " 个应用需要处理", attention.map(([id, d]) => appName(id) + "：" + d.label).join("，")]
-    : relayTrouble ? ["本机正常，" + phase.label, phase.sub]
-    : ["线路畅通", ids.length + " 个应用接入本机路由" + (joined() ? "，" + relay.online + " / " + relay.nodes.length + " 台其他机器在线" : "")];
-  $("route-map").innerHTML = routeMap();
-  const cross = c.cross;
-  $("hero-side").innerHTML =
-    '<div class="verdict ' + worst + '"><b>' + esc(headline[0]) + "</b><small>" + esc(headline[1]) + "</small></div>" +
-    '<button class="tally' + (c.pending ? "" : " zero") + '" data-filter="pending"><span>待投递</span><b>' + c.pending + "</b></button>" +
-    '<button class="tally' + (c.issue ? " bad" : " zero") + '" data-filter="issue"><span>需检查</span><b>' + c.issue + "</b></button>" +
-    '<button class="tally' + (cross ? " remote" : " zero") + '" data-cross="1"><span>跨机消息</span><b>' + cross + "</b></button>";
-  $("app-grid").innerHTML = ids.map(appCard).join("");
-  const items = attention.map(([id, d]) => '<li><span class="sev ' + d.tone + '"></span><div><b>' + esc(appName(id) + "：" + (d.issue?.title ?? d.label)) + "</b><small>" + esc(d.issue?.next ?? "") + "</small></div>" +
-    (d.issue?.actions?.[0] ? actionButtons(id, [{ ...d.issue.actions[0], primary: false }]) : "") + "</li>");
-  if (relayTrouble) items.push('<li><span class="sev ' + (phase.tone === "bad" ? "bad" : "warn") + '"></span><div><b>多机线路：' + esc(phase.label) + "</b><small>" + esc(phase.sub) + "。本机消息不受影响。</small></div>" +
-    '<button class="secondary" data-goto="relay">查看多机</button></li>');
-  if (c.issue) items.push('<li><span class="sev bad"></span><div><b>' + c.issue + " 条消息结果未知或失败</b><small>核对目标会话后在复核记录中说明，不会自动重放。</small></div>" +
-    '<button class="secondary" data-filter="issue">查看</button></li>');
-  if (state.queueError) items.push('<li><span class="sev bad"></span><div><b>消息路由不可用</b><small>' + esc(state.queueError) + "</small></div></li>");
-  $("attention").innerHTML = items.join("") || '<li class="all-clear"><span class="sev"></span><div><b>没有需要处理的事项</b><small>新的问题会显示在这里。</small></div></li>';
-  const recent = state.rows.slice(0, 6);
-  $("recent").innerHTML = recent.length
-    ? '<table class="table compact"><tbody>' + recent.map(rowHtml).join("") + "</tbody></table>"
-    : '<p class="empty">' + (state.queueError ? "队列暂不可用" : "还没有消息") + "</p>";
+function countPill(x, y, n, tone) {
+  const w = n > 99 ? 28 : n > 9 ? 23 : 18;
+  return '<g class="count ' + tone + '"><rect x="' + (x - w) + '" y="' + (y - 8) + '" width="' + w + '" height="16" rx="8"/><text x="' + (x - w / 2) + '" y="' + (y + 4) + '" text-anchor="middle">' + n + "</text></g>";
+}
+function chipSvg(chip, focus) {
+  const cls = ["seat", chip.issue ? "has-issue" : chip.pending ? "has-pending" : "", chip.remote ? "remote" : "",
+    state.sel?.type === "session" && state.sel.key === chip.key ? "sel" : "", focus && !focus.places.has(chip.key) ? "dim" : ""].filter(Boolean).join(" ");
+  const note = chip.issue ? chip.issue + " 条需检查" : chip.pending ? chip.pending + " 条在途" : chip.total + " 条消息";
+  const cy = chip.y + chip.h / 2, room = chip.w - 30 - (chip.issue || chip.pending ? 26 : chip.worker ? 14 : 0);
+  return '<g class="' + cls + '" data-session="' + esc(chip.key) + '" tabindex="0" role="button" aria-label="' + esc(appName(chip.app) + " 会话 " + shortId(chip.threadId) + "，" + note) + '">' +
+    '<rect x="' + chip.x + '" y="' + chip.y + '" width="' + chip.w + '" height="' + chip.h + '" rx="8"/>' +
+    '<line class="tick" data-hue="' + esc(meta(chip.app).hue) + '" x1="' + (chip.x + 9) + '" y1="' + (cy - 7) + '" x2="' + (chip.x + 9) + '" y2="' + (cy + 7) + '"/>' +
+    '<text class="id" x="' + (chip.x + 18) + '" y="' + (cy + 4) + '">' + svgEsc(clip(shortId(chip.threadId), Math.max(4, Math.floor(room / 7)))) + "</text>" +
+    (chip.issue ? countPill(chip.x + chip.w - 6, cy, chip.issue, "bad") : chip.pending ? countPill(chip.x + chip.w - 6, cy, chip.pending, chip.remote ? "remote" : "wire")
+      : chip.worker ? '<circle class="live" cx="' + (chip.x + chip.w - 12) + '" cy="' + cy + '" r="3"><title>MCP 进程在线</title></circle>' : "") + "</g>";
+}
+function moreSvg(more, focus, target) {
+  const lit = !focus || more.keys.some((key) => focus.places.has(key));
+  return '<g class="seat more' + (lit ? "" : " dim") + '" ' + target + ' tabindex="0" role="button" aria-label="另有 ' + more.count + ' 个会话">' +
+    '<rect x="' + more.x + '" y="' + more.y + '" width="' + more.w + '" height="' + more.h + '" rx="8"/>' +
+    '<text class="id" x="' + (more.x + 12) + '" y="' + (more.y + more.h / 2 + 4) + '">另有 ' + more.count + " 个会话</text>" +
+    (more.issue ? countPill(more.x + more.w - 6, more.y + more.h / 2, more.issue, "bad") : more.pending ? countPill(more.x + more.w - 6, more.y + more.h / 2, more.pending, more.remote ? "remote" : "wire") : "") + "</g>";
+}
+function spaceSvg(model) {
+  const focus = focusOf(model), parts = [], lines = [], seats = [], sel = state.sel, relay = state.relay, phase = relayPhase(), down = !!state.queueError;
+  const { local, gate, hub } = model;
+  // Zones
+  parts.push('<rect class="zone" x="' + local.x + '" y="' + local.y + '" width="' + local.w + '" height="' + local.h + '" rx="14"/>' +
+    '<text class="zone-name" x="' + (local.x + 16) + '" y="' + (local.y + 27) + '">本机' + (relay?.self?.name ? " · " + svgEsc(clip(relay.self.name, 20)) : "") + "</text>" +
+    '<text class="zone-sub" x="' + (local.x + local.w - 16) + '" y="' + (local.y + 27) + '" text-anchor="end">' + svgEsc(down ? "路由离线，消息暂停流转" : model.sessions + " 个会话 · " + state.rows.length + " 条消息") + "</text>");
+  // Flows are drawn over the zones and docks but under every session, the gate and the router.
+  for (const flow of model.flows) {
+    const cls = ["flow", flow.tone, flow.live ? "live" : "", focus && !focus.flows.has(flow.key) ? "dim" : "", sel?.type === "flow" && sel.key === flow.key ? "sel" : "", focus?.flows.has(flow.key) ? "lit" : ""].filter(Boolean).join(" ");
+    lines.push('<g class="' + cls + '" data-flow="' + esc(flow.key) + '" tabindex="0" role="button" aria-label="' + esc(flow.ends.map(placeLabel).join(" 与 ") + " 之间 " + flow.count + " 条消息") + '">' +
+      '<path class="hit" d="' + flow.d + '"/><path class="line" data-sw="' + flow.weight + '" d="' + flow.d + '"/></g>');
+  }
+  // Relay gate
+  const live = relay?.phase === "connected", gateTone = !relay || !joined() ? "ghost" : live ? "remote" : phase.tone;
+  seats.push('<g class="gate ' + gateTone + (sel?.type === "gate" ? " sel" : "") + '" data-gate="1" tabindex="0" role="button" aria-label="中继：' + esc(phase?.label ?? "正在读取") + '">' +
+    '<rect class="rail" x="' + (gate.x - 4) + '" y="' + (gate.y + 62) + '" width="8" height="' + (gate.h - 62) + '" rx="4"/>' +
+    '<rect class="plate" x="' + (gate.x - 33) + '" y="' + gate.y + '" width="66" height="50" rx="10"/>' +
+    '<text class="lbl" x="' + gate.x + '" y="' + (gate.y + 21) + '" text-anchor="middle">中继</text>' +
+    '<text class="sub" x="' + gate.x + '" y="' + (gate.y + 38) + '" text-anchor="middle">' + svgEsc(clip(phase?.label ?? "读取中", 6)) + "</text></g>");
+  // Local docks
+  for (const dock of model.docks) {
+    const d = dock.info ?? { tone: "idle", label: "" };
+    const dim = focus && !focus.places.has("dock|" + dock.app) && ![...dock.chips.map((chip) => chip.key), ...(dock.more?.keys ?? [])].some((key) => focus.places.has(key));
+    const cls = esc(d.tone) + (sel?.type === "app" && sel.id === dock.app ? " sel" : "") + (dim ? " dim" : "");
+    const label = 'data-app="' + esc(dock.app) + '" tabindex="0" role="button" aria-label="' + esc(appName(dock.app) + "：" + d.label) + '"';
+    parts.push('<g class="dock ' + cls + '" ' + label + '><rect class="box" x="' + dock.x + '" y="' + dock.y + '" width="' + dock.w + '" height="' + dock.h + '" rx="10"/>' +
+      (dock.chips.length || dock.more ? "" : '<text class="hint" x="' + (dock.x + 24) + '" y="' + (dock.y + 62) + '">还没有消息往来</text>') + "</g>");
+    // The dock's name and state sit above the flows so a line never strikes them out.
+    seats.push('<g class="dock head ' + cls + '" data-app="' + esc(dock.app) + '" aria-hidden="true">' +
+      '<rect class="hue" data-hue="' + esc(meta(dock.app).hue) + '" x="' + (dock.x + 12) + '" y="' + (dock.y + 13) + '" width="4" height="16" rx="2"/>' +
+      '<text class="lbl" x="' + (dock.x + 24) + '" y="' + (dock.y + 26) + '">' + svgEsc(clip(appName(dock.app), 14)) + "</text>" +
+      '<text class="sub" x="' + (dock.x + dock.w - 32) + '" y="' + (dock.y + 26) + '" text-anchor="end">' + svgEsc(clip([d.label, subtitle(dock.app)].filter(Boolean).join(" · "), Math.max(6, Math.floor((dock.w - 150) / 8)))) + "</text>" +
+      '<circle class="state" cx="' + (dock.x + dock.w - 20) + '" cy="' + (dock.y + 21) + '" r="4.5"/></g>');
+    for (const chip of dock.chips) seats.push(chipSvg(chip, focus));
+    if (dock.more) seats.push(moreSvg(dock.more, focus, 'data-app="' + esc(dock.app) + '"'));
+  }
+  // Router
+  seats.push('<g class="hub' + (down ? " down" : "") + (sel?.type === "router" ? " sel" : "") + (focus && !focus.places.has("router") ? " dim" : "") + '" data-router="1" tabindex="0" role="button" aria-label="本机路由">' +
+    '<rect x="' + hub.x + '" y="' + hub.y + '" width="' + hub.w + '" height="' + hub.h + '" rx="12"/>' +
+    '<circle class="state" cx="' + (hub.x + hub.w / 2) + '" cy="' + (hub.y + 22) + '" r="5"/>' +
+    '<text class="lbl" x="' + (hub.x + hub.w / 2) + '" y="' + (hub.y + 50) + '" text-anchor="middle">路由</text>' +
+    '<text class="sub" x="' + (hub.x + hub.w / 2) + '" y="' + (hub.y + 68) + '" text-anchor="middle">' + (down ? "离线" : "在线") + "</text></g>");
+  // Other machines
+  for (const zone of model.zones) {
+    const dim = focus && !focus.places.has("zone|" + zone.nodeId) && ![...zone.chips.map((chip) => chip.key), ...(zone.more?.keys ?? [])].some((key) => focus.places.has(key));
+    parts.push('<g class="zone-remote' + (zone.online ? " online" : "") + (sel?.type === "node" && sel.id === zone.nodeId ? " sel" : "") + (dim ? " dim" : "") + '" data-node="' + esc(zone.nodeId) + '" tabindex="0" role="button" aria-label="' + esc(zone.name + (zone.online ? " 在线" : " 离线")) + '">' +
+      '<rect class="zone" x="' + zone.x + '" y="' + zone.y + '" width="' + zone.w + '" height="' + zone.h + '" rx="14"/>' +
+      '<circle class="state" cx="' + (zone.x + 20) + '" cy="' + (zone.y + 22) + '" r="4.5"/>' +
+      '<text class="zone-name" x="' + (zone.x + 32) + '" y="' + (zone.y + 27) + '">' + svgEsc(clip(zone.name, 16)) + "</text>" +
+      '<text class="zone-sub" x="' + (zone.x + zone.w - 14) + '" y="' + (zone.y + 27) + '" text-anchor="end">' + (zone.known ? (zone.online ? "在线" : "离线") : "不在名册") + "</text>" +
+      (zone.chips.length || zone.more ? "" : '<text class="hint" x="' + (zone.x + 20) + '" y="' + (zone.y + 64) + '">还没有跨机消息</text>') + "</g>");
+    for (const chip of zone.chips) seats.push(chipSvg(chip, focus));
+    if (zone.more) seats.push(moreSvg(zone.more, focus, 'data-node="' + esc(zone.nodeId) + '"'));
+  }
+  if (model.overflow) {
+    const box = model.overflow;
+    parts.push('<g class="zone-remote more" data-page="relay" tabindex="0" role="button"><rect class="zone" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="14"/>' +
+      '<text class="zone-name" x="' + (box.x + 32) + '" y="' + (box.y + box.h / 2 + 5) + '">另有 ' + box.count + " 台机器</text>" +
+      '<text class="zone-sub" x="' + (box.x + box.w - 14) + '" y="' + (box.y + box.h / 2 + 5) + '" text-anchor="end">' + box.online + " 台在线</text></g>");
+  }
+  if (model.ghost) {
+    const box = model.ghost, lines = !relay ? ["正在读取多机状态"] : !joined() ? ["这台机器还没有加入多机线路。", "加入后，名册里的其他机器", "会作为区域出现在这里。"]
+      : ["connected", "offline"].includes(relay.phase) ? ["名册里还没有其他机器。"] : ["中继链路就绪后，", "这里显示名册里的其他机器。"];
+    parts.push('<g class="zone-remote ghost" data-page="relay" tabindex="0" role="button" aria-label="其他机器：查看多机"><rect class="zone" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="14"/>' +
+      '<text class="zone-name" x="' + (box.x + 20) + '" y="' + (box.y + 27) + '">其他机器</text>' +
+      lines.map((line, i) => '<text class="hint" x="' + (box.x + 20) + '" y="' + (box.y + 64 + i * 20) + '">' + svgEsc(line) + "</text>").join("") + "</g>");
+  }
+  parts.push(...lines, ...seats);
+  // Messages standing on their lines: the position is the stage.
+  for (const flow of model.flows) {
+    for (const packet of flow.packets) {
+      const single = packet.ids.length === 1, hit = focus?.ids.size ? packet.ids.some((id) => focus.ids.has(id)) : false;
+      const cls = ["packet", packet.tone, packet.moving ? "moving" : "", focus && !focus.flows.has(flow.key) ? "dim" : "", hit ? "sel" : ""].filter(Boolean).join(" ");
+      const stageNames = [...new Set(packet.ids.map((id) => stages[state.rows.find((row) => row.id === id)?.stage] ?? ""))].filter(Boolean).join("、");
+      parts.push('<g class="' + cls + '" ' + (single ? 'data-id="' + esc(packet.ids[0]) + '"' : 'data-flow="' + esc(flow.key) + '"') + ' tabindex="0" role="button" aria-label="' + esc(packet.ids.length + " 条消息：" + stageNames) + '">' +
+        "<title>" + svgEsc(packet.ids.length + " 条 · " + stageNames) + "</title>" +
+        (packet.moving ? '<circle class="halo" cx="' + packet.x + '" cy="' + packet.y + '" r="7"/>' : "") +
+        '<circle class="body" cx="' + packet.x + '" cy="' + packet.y + '" r="' + (single ? 5.5 : 8) + '"/>' +
+        (single ? (packet.tone === "bad" ? '<path class="glyph" d="M' + packet.x + " " + (packet.y - 2.6) + "v2.8m0 2v.4" + '"/>' : "")
+          : '<text x="' + packet.x + '" y="' + (packet.y + 3.6) + '" text-anchor="middle">' + packet.ids.length + "</text>") + "</g>");
+    }
+  }
+  return '<svg class="space-map" width="' + model.width + '" height="' + model.height + '" viewBox="0 0 ' + model.width + " " + model.height + '" role="group" aria-label="协作空间">' + parts.join("") + "</svg>";
+}
+let spaceModel = null;
+function renderSpace() {
+  if (!Space) return;
+  const box = $("space"), snap = state.snapshot ?? {};
+  spaceModel = Space.build({
+    width: box.clientWidth, height: box.clientHeight, rows: state.rows,
+    apps: appIds().map((id) => { const d = diagnose(id); return { id, tone: d.tone, label: d.label }; }),
+    nodes: state.relay?.nodes ?? [], workers: snap.workers ?? [],
+  });
+  box.innerHTML = spaceSvg(spaceModel);
+}
+function renderBelt() {
+  if (!Space) return;
+  const cells = Space.belt(state.rows), c = counts();
+  $("belt").innerHTML = '<div class="belt-track">' + cells.map((cell, i) => {
+    const active = state.sel?.type === "stage" && state.sel.key === cell.key;
+    return '<button class="cell ' + cell.tone + (cell.count ? "" : " zero") + (active ? " active" : "") + '" data-stage="' + cell.key + '" aria-pressed="' + active + '">' +
+      "<span>" + esc(cell.label) + "</span><b>" + cell.count + (cell.crossCount && !cell.cross ? "<small>" + cell.crossCount + " 条跨机</small>" : "") + "</b></button>" +
+      (i < 5 ? '<i class="join" aria-hidden="true">›</i>' : i === 5 ? '<i class="gap" aria-hidden="true"></i>' : "");
+  }).join("") + "</div>" +
+    '<div class="belt-side"><span class="muted small">' + (c.reviewed ? "已复核 " + c.reviewed + " 条<br>" : "") + "共 " + c.all + ' 条</span><button class="secondary" data-page="messages">消息台账</button></div>';
 }
 function endpoint(address, name) {
   return tag(address?.app ?? "?") + (address?.node ? '<span class="at-node">@' + esc(nodeLabel(address.node, name)) + "</span>" : "");
@@ -475,7 +552,9 @@ function renderMessages() {
   $("cross-only").setAttribute("aria-pressed", String(state.crossOnly));
   $("cross-count").textContent = c.cross;
   const q = $("search").value.trim().toLowerCase();
-  const filtered = state.rows.filter((r) => (!state.filter || queueGroup(r) === state.filter) && (!state.crossOnly || r.crossNode) && (!q || JSON.stringify(r).toLowerCase().includes(q)));
+  const scope = state.scope?.stage;
+  $("scope-chips").innerHTML = scope ? '<button class="toggle-chip" data-unscope aria-pressed="true">阶段：' + esc(beltCell(scope)?.label ?? scope) + " ×</button>" : "";
+  const filtered = state.rows.filter((r) => (!state.filter || queueGroup(r) === state.filter) && (!state.crossOnly || r.crossNode) && (!scope || inStage(r, scope)) && (!q || JSON.stringify(r).toLowerCase().includes(q)));
   const size = 20;
   state.index = Math.min(state.index, Math.max(0, Math.ceil(filtered.length / size) - 1));
   const start = state.index * size;
@@ -525,6 +604,7 @@ function renderCompat() {
 }
 function renderHealth() {
   const snap = state.snapshot ?? {}, sup = snap.supervisor;
+  $("app-grid").innerHTML = appIds().map(appCard).join("");
   const services = Object.entries(sup?.services ?? {});
   const unhealthy = services.filter(([, s]) => s.state !== "healthy").length;
   $("supervisor").innerHTML =
@@ -867,29 +947,23 @@ function renderRelay() {
   renderExposureView();
   if (!state.exposureDraft) renderExposureEditor();
 }
-
+/* ---------- Status lamps: the title bar says whether the system is well ---------- */
+function lamp(target, tone, name, value) {
+  return '<button class="lamp ' + esc(tone) + (state.page === target ? " active" : "") + '" data-page="' + target + '"><i class="dot"></i><span>' + esc(name) + "</span><b>" + esc(value) + "</b></button>";
+}
 function renderNav() {
+  const snap = state.snapshot, c = counts(), phase = relayPhase();
   const ids = appIds(), diagnoses = ids.map(diagnose);
   const appIssues = diagnoses.filter((d) => ["warn", "bad"].includes(d.tone));
-  const setBadge = (id, count, tone) => { const el = $(id); el.textContent = count || ""; el.className = count ? tone : ""; };
-  setBadge("nav-overview", appIssues.length, appIssues.some((d) => d.tone === "bad") ? "bad" : "warn");
-  const c = counts();
-  setBadge("nav-messages", c.issue || c.pending, c.issue ? "bad" : "info");
-  const compatIssues = Object.keys(state.snapshot?.apps ?? {}).map(diagnose).filter((d) => ["warn", "bad"].includes(d.tone)).length;
-  setBadge("nav-compat", compatIssues, "warn");
-  const svc = Object.values(state.snapshot?.supervisor?.services ?? {}).filter((s) => s.state !== "healthy").length;
-  setBadge("nav-health", svc, "warn");
-  setBadge("nav-setup", setupPending(state.setup), state.setup?.errors?.length ? "bad" : "warn");
-  const phase = relayPhase(), outbound = state.rows.filter((row) => row.to?.node && PENDING.includes(row.stage)).length;
-  if (joined() && ["bad", "warn"].includes(phase.tone)) setBadge("nav-relay", "!", phase.tone);
-  else setBadge("nav-relay", outbound, "remote");
-  $("router-dot").className = "dot " + (state.queueError ? "bad" : state.rows ? "ok" : "");
-  $("router-label").textContent = state.queueError ? "路由离线" : "路由在线";
-  $("router-meta").textContent = state.queueError ? "无法读取消息队列" : "本机，" + c.all + " 条消息";
-  $("relay-dot").className = "dot " + (!phase ? "" : phase.tone === "remote" ? "remote" : joined() ? phase.tone : "");
-  $("relay-label").textContent = phase ? "中继" + (joined() ? "：" + phase.label : "") : "中继";
-  $("relay-meta").textContent = state.relayError ? "无法读取多机状态" : !state.relay ? "正在读取" : joined() ? state.relay.online + " / " + state.relay.nodes.length + " 台其他机器在线" : phase.label;
-  $("checked-at").textContent = state.snapshot?.checkedAt ? "桌面检查于 " + ago(state.snapshot.checkedAt) : "";
+  const services = Object.values(snap?.supervisor?.services ?? {}), unhealthy = services.filter((s) => s.state !== "healthy").length;
+  const pending = setupPending(state.setup);
+  $("lamps").innerHTML =
+    lamp("messages", state.queueError ? "bad" : c.issue ? "warn" : "ok", "路由", state.queueError ? "离线" : c.issue ? c.issue + " 条需检查" : c.pending ? c.pending + " 条在途" : "在线") +
+    lamp("health", !snap ? "idle" : !snap.supervisor ? "bad" : unhealthy ? "warn" : "ok", "服务", !snap ? "检查中" : !snap.supervisor ? "监督器不可用" : services.length - unhealthy + " / " + services.length + " 正常") +
+    lamp("compat", !snap ? "idle" : appIssues.some((d) => d.tone === "bad") ? "bad" : appIssues.length ? "warn" : "ok", "适配", !snap ? "检查中" : appIssues.length ? appIssues.length + " 个应用需处理" : ids.length + " 个应用就绪") +
+    lamp("setup", state.setupError || state.setup?.errors?.length ? "bad" : !state.setup ? "idle" : pending ? "warn" : "ok", "接入", state.setupError ? "无法检查" : !state.setup ? "检查中" : pending ? pending + " 项待更新" : "当前版本") +
+    lamp("relay", !phase ? "idle" : phase.tone, "中继", state.relayError ? "无法读取" : !phase ? "读取中" : joined() && state.relay.phase === "connected" ? state.relay.online + " / " + state.relay.nodes.length + " 台在线" : phase.label);
+  $("checked-at").textContent = snap?.checkedAt ? "检查于 " + ago(snap.checkedAt) : "";
 }
 function renderAbout() {
   const snap = state.snapshot ?? {};
@@ -906,37 +980,14 @@ function hydrate() {
   document.querySelectorAll("[data-hue]").forEach((el) => el.style.setProperty("--hue", el.dataset.hue));
   document.querySelectorAll("[data-n]").forEach((el) => el.style.setProperty("--n", el.dataset.n));
   document.querySelectorAll("[data-w]").forEach((el) => (el.style.width = el.dataset.w + "%"));
-}
-function render() {
-  renderNav();
-  renderOverview();
-  renderMessages();
-  renderRelay();
-  renderCompat();
-  renderHealth();
-  renderSetup();
-  renderAbout();
-  hydrate();
-}
-function page(name, options = {}) {
-  state.page = name;
-  state.index = 0;
-  if (options.filter !== undefined) state.filter = options.filter;
-  document.querySelectorAll("[data-view]").forEach((section) => (section.hidden = section.dataset.view !== name));
-  document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("active", b.dataset.page === name));
-  $("page-title").textContent = PAGES[name][0];
-  $("page-sub").textContent = PAGES[name][1];
-  render();
-  document.querySelector("main").scrollTo(0, 0);
-  if (name === "setup" && !state.setupLoading) void loadSetup();
-  if (name === "relay") void loadRelay();
+  document.querySelectorAll("[data-sw]").forEach((el) => el.style.setProperty("--sw", el.dataset.sw));
 }
 
-/* ---------- Message detail drawer ---------- */
+/* ---------- Inspector: whatever is selected in the space, explained ---------- */
 const STEP_LABELS = { queued: "已入队", received: "经中继收到", relayed: "已交给中继", accepted: "对方节点已接收", delivered: "桌面接受", acknowledged: "对方确认读取", replied: "已回复" };
 const REMOTE_STEPS = ["received", "relayed", "accepted"];
 let detailRequest = 0;
-// Fallback timeline from the queue row; the main process adds relay stages and timing.
+// Fallback track from the queue row; the main process adds relay stages and timing.
 function rowSteps(r) {
   return [
     { key: r.from?.node ? "received" : "queued", at: r.createdAt, reached: true },
@@ -947,55 +998,184 @@ function rowSteps(r) {
 }
 function endpointBlock(address, nodeName, side) {
   const where = address?.node ? "节点 " + nodeLabel(address.node, nodeName) : "本机";
-  return "<div><small>" + esc(side + "，" + where) + "</small>" + tag(address?.app ?? "?") + '<span class="uid" title="' + esc(address?.threadId ?? "") + '">' + esc(address?.threadId ?? "—") + "</span></div>";
+  const key = locate(address).key;
+  return '<button class="end" data-session="' + esc(placeThread(key) ? key : "") + '"><small>' + esc(side + "，" + where) + "</small>" + tag(address?.app ?? "?") +
+    '<span class="uid" title="' + esc(address?.threadId ?? "") + '">' + esc(address?.threadId ?? "—") + "</span></button>";
 }
-function details(id) {
+function msgItem(r) {
+  return '<button class="msg" data-id="' + esc(r.id) + '"><span class="msg-title">' + esc(r.callerId || kinds[r.kind] || r.kind) + "</span>" + stagePill(r) +
+    '<span class="msg-route">' + esc(placeLabel(locate(r.from).key) + " → " + placeLabel(locate(r.to).key)) + "</span><time>" + time(r.createdAt) + "</time></button>";
+}
+function msgList(rows, empty, scope) {
+  if (!rows.length) return '<p class="empty">' + esc(empty) + "</p>";
+  const shown = rows.slice(0, 12);
+  return '<div class="msgs">' + shown.map(msgItem).join("") + "</div>" +
+    (rows.length > shown.length || scope ? '<button class="link" data-ledger="' + esc(JSON.stringify(scope ?? {})) + '">在台账中查看全部 ' + rows.length + " 条</button>" : "");
+}
+function inspHead(kicker, title, extra = "") {
+  return '<header class="insp-head">' + (state.sel ? '<button class="link back" data-clear>' + (state.returnTo ? "‹ 返回" + PAGES[state.returnTo][0] : "‹ 概览") + "</button>" : "") +
+    "<small>" + esc(kicker) + "</small><h2>" + title + "</h2>" + extra + "</header>";
+}
+function inspectMessage(id) {
   const r = state.rows.find((x) => x.id === id);
-  if (!r) return;
-  if (state.selected !== id) state.detail = null;
-  state.selected = id;
+  if (!r) return inspHead("消息", "这条消息已不在队列中") + '<p class="muted">它可能已被删除。</p>';
   const d = state.detail?.id === id ? state.detail : null;
   const steps = d?.steps ?? rowSteps(r), failed = group(r.stage) === "issue", code = d?.errorCode ?? r.errorCode;
-  const timeline = steps.map((step) => '<li class="' + (step.reached ? "reached" : "") + (REMOTE_STEPS.includes(step.key) ? " remote" : "") + '"><span>' + esc(STEP_LABELS[step.key] ?? step.key) + "</span><time>" + (step.at ? time(step.at) : step.reached ? "" : "—") + "</time></li>").join("") +
-    (failed ? '<li class="failed"><span>' + esc(stages[r.stage] ?? r.stage) + "</span><time></time></li>" : "");
+  const waiting = PENDING.includes(r.stage), firstOpen = steps.findIndex((step) => !step.reached);
+  const track = steps.map((step, i) => '<li class="' + (step.reached ? "reached" : waiting && i === firstOpen ? "next" : "") + (REMOTE_STEPS.includes(step.key) ? " remote" : "") + '"><span>' + esc(STEP_LABELS[step.key] ?? step.key) +
+    (waiting && i === firstOpen ? "<em>正在等这一步</em>" : "") + "</span><time>" + (step.at ? time(step.at) : "") + "</time></li>").join("") +
+    (failed ? '<li class="failed"><span>' + esc(stages[r.stage] ?? r.stage) + "<em>停在这里</em></span><time></time></li>" : "");
   const fields = [["消息 ID", r.id], ["调用方 ID", r.callerId], ["队列状态", r.jobStatus],
     ...(r.crossNode ? [["线路", r.from?.node ? "从另一台机器经中继送达本机" : "经中继发往另一台机器"]] : []),
     ...(d ? [["需要回复", d.expectReply ? "是" : "否"]] : []), ...(d?.taskVersion ? [["任务版本", d.taskVersion]] : []),
     ...(d?.expiresAt ? [["过期时间", time(d.expiresAt)]] : []), ...(r.review ? [["复核记录", r.review]] : [])];
   const deletable = typeof window.bridge.deleteMessage === "function" && !PENDING.includes(r.stage) && r.stage !== "unknown";
-  $("detail-body").innerHTML = "<div>" + stagePill(r) + " " + esc(kinds[r.kind] ?? r.kind) + "</div>" +
-    '<div class="detail-route' + (r.crossNode ? " cross" : "") + '">' + endpointBlock(r.from, r.fromNodeName, "发出") + '<span class="arrow">→</span>' + endpointBlock(r.to, r.toNodeName, "送往") + "</div>" +
-    '<ol class="timeline">' + timeline + '</ol><dl class="facts">' + fields.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + "</dl>" +
-    (r.reason || code ? '<p class="detail-error">' + (code ? "<b>" + esc(CODES[code] ?? code) + "</b>" : "") + esc(r.reason ?? code) + "</p>" : "") +
-    '<div class="detail-actions"><button class="secondary" data-copy>复制消息 ID</button>' + (r.replyId ? '<button class="secondary" data-reply="' + esc(r.replyId) + '">查看关联回复</button>' : "") +
-    (deletable ? '<button class="secondary danger" data-delete>删除消息</button>' : "") + "</div>" + '<p class="muted" id="delete-result"></p>';
-  hydrate();
-  if (!$("detail").open) $("detail").showModal();
   if (!d) void loadDetail(id);
+  return inspHead(kinds[r.kind] ?? r.kind, esc(r.callerId || "消息"), stagePill(r)) +
+    '<div class="detail-route' + (r.crossNode ? " cross" : "") + '">' + endpointBlock(r.from, r.fromNodeName, "发出") + '<span class="arrow">→</span>' + endpointBlock(r.to, r.toNodeName, "送往") + "</div>" +
+    '<ol class="track">' + track + "</ol>" +
+    (r.reason || code ? '<p class="detail-error">' + (code ? "<b>" + esc(CODES[code] ?? code) + "</b>" : "") + esc(r.reason ?? code) + "</p>" : "") +
+    (failed && !r.review ? '<p class="muted small">核对目标会话后在复核记录中说明；结果未知的消息不会自动重放。</p>' : "") +
+    '<dl class="facts">' + fields.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + "</dl>" +
+    '<div class="detail-actions"><button class="secondary" data-copy-text="' + esc(r.id) + '">复制消息 ID</button>' + (r.replyId ? '<button class="secondary" data-id="' + esc(r.replyId) + '">查看关联回复</button>' : "") +
+    (deletable ? '<button class="secondary danger" data-delete="' + esc(r.id) + '">删除消息</button>' : "") + "</div>" + '<p class="muted" id="delete-result"></p>';
 }
 async function loadDetail(id) {
+  if (typeof window.bridge.messageDetail !== "function") return;
   const ticket = ++detailRequest;
   try {
     const detail = await window.bridge.messageDetail(id);
-    if (ticket === detailRequest && state.selected === id && $("detail").open) { state.detail = detail; details(id); }
+    if (ticket === detailRequest && state.sel?.type === "message" && state.sel.id === id) { state.detail = detail; renderInspector(); }
   } catch {} // the queue row is enough to show the record
 }
-$("detail-body").onclick = async (e) => {
-  if (e.target.hasAttribute("data-copy")) { await window.bridge.copy(state.selected); e.target.textContent = "已复制"; }
-  if (e.target.dataset.reply) details(e.target.dataset.reply);
-  // Owner deletion (main process confirms and archives); only offered when the main process provides it.
-  if (e.target.hasAttribute("data-delete")) {
-    e.target.disabled = true;
-    try {
-      const result = await window.bridge.deleteMessage(state.selected);
-      if (result.deleted) { $("detail").close(); await queue(); }
-      else $("delete-result").textContent = result.cancelled ? "" : "未删除：" + result.reason;
-    } catch (error) { $("delete-result").textContent = "删除失败：" + error.message; }
-    finally { e.target.disabled = false; }
+const rowsAt = (test) => state.rows.filter((row) => test(locate(row.from).key) || test(locate(row.to).key));
+function inspectSession(key) {
+  const app = placeApp(key), node = placeNode(key), thread = placeThread(key), rows = rowsAt((place) => place === key);
+  const snap = state.snapshot ?? {}, worker = !node && (snap.workers ?? []).find((w) => w.app === app && w.threadId === thread);
+  const facts = [["所在机器", node ? nodeName(node) : "本机" + (state.relay?.self?.name ? "（" + state.relay.self.name + "）" : "")], ["应用", appName(app)],
+    ...(worker ? [["MCP 进程", "在线 · " + (!worker.revision ? "版本未知" : worker.revision === snap.installedRevision ? "当前版本" : "建议重载")]] : node ? [] : [["MCP 进程", "没有已核实的进程"]]),
+    ["消息", rows.length + " 条，其中 " + rows.filter((row) => PENDING.includes(row.stage) && !row.review).length + " 条在途"]];
+  return inspHead("会话", tag(app) + " " + esc(shortId(thread))) +
+    '<div class="command"><code title="' + esc(thread) + '">' + esc(thread) + '</code><button class="icon-button" data-copy-text="' + esc(thread) + '" title="复制会话 ID" aria-label="复制会话 ID">' + icon("copy") + "</button></div>" +
+    '<dl class="facts">' + facts.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl>" +
+    "<h3>经过这个会话的消息</h3>" + msgList(rows, "还没有消息", { search: thread });
+}
+function inspectFlow(key) {
+  const rows = state.rows.filter((row) => flowKey(row) === key), ends = key.split(" ~ ");
+  return inspHead("线路", esc(ends.map(placeLabel).join(" ⇄ "))) +
+    '<p class="muted">' + rows.length + " 条消息走过这条线" + (ends.some((end) => placeNode(end)) ? "，经中继跨机。" : "，都在本机。") + "</p>" + msgList(rows, "没有消息");
+}
+function inspectApp(id) {
+  const rows = rowsAt((place) => !placeNode(place) && placeApp(place) === id);
+  return inspHead("本机应用", esc(appName(id))) + appCard(id) +
+    '<div class="detail-actions"><button class="secondary" data-page="compat">适配包</button><button class="secondary" data-page="health">健康与服务</button><button class="secondary" data-page="setup">MCP 接入</button></div>' +
+    "<h3>最近消息</h3>" + msgList(rows, "还没有消息");
+}
+function inspectNode(id) {
+  const node = state.relay?.nodes?.find((item) => item.nodeId === id), rows = rowsAt((place) => placeNode(place) === id);
+  const rules = (state.relay?.exposure?.rules ?? []).filter((rule) => rule.peers.includes("*") || rule.peers.includes(id) || (node && rule.peers.includes(node.name)));
+  return inspHead("其他机器", esc(node?.name ?? nodeLabel(id)), badge(node?.online ? "remote" : "idle", node ? (node.online ? "在线" : "离线") : "不在名册")) +
+    '<div class="command"><code title="' + esc(id) + '">' + esc(id) + '</code><button class="icon-button" data-copy-text="' + esc(id) + '" title="复制节点 ID" aria-label="复制节点 ID">' + icon("copy") + "</button></div>" +
+    '<p class="muted">' + (rules.length ? "暴露清单里有 " + rules.length + " 条规则允许它访问本机会话。" : "暴露清单没有向它开放任何本机会话。") + "</p>" +
+    '<div class="detail-actions"><button class="secondary" data-page="relay">多机与暴露清单</button></div>' +
+    "<h3>与它往来的消息</h3>" + msgList(rows, "还没有跨机消息");
+}
+function inspectRouter() {
+  const sup = state.snapshot?.supervisor, services = Object.values(sup?.services ?? {}), unhealthy = services.filter((s) => s.state !== "healthy").length;
+  const rows = rowsAt((place) => place === "router");
+  return inspHead("本机", "消息路由", badge(state.queueError ? "bad" : "ok", state.queueError ? "离线" : "在线")) +
+    '<dl class="facts"><dt>队列</dt><dd>' + state.rows.length + " 条消息，" + counts().pending + " 条在途</dd><dt>后台服务</dt><dd>" + (sup ? services.length - unhealthy + " / " + services.length + " 正常，累计自动恢复 " + (sup.recoveries ?? 0) + " 次" : "无法读取监督器") +
+    "</dd><dt>最近巡检</dt><dd>" + esc(sup ? ago(sup.lastTickAt) : "—") + "</dd></dl>" +
+    (state.queueError ? '<p class="detail-error">' + esc(state.queueError) + "</p>" : "") +
+    '<div class="detail-actions"><button class="secondary" data-page="messages">消息台账</button><button class="secondary" data-page="health">健康与服务</button></div>' +
+    "<h3>桥接自己发出的通知</h3>" + msgList(rows, "没有健康通知");
+}
+function inspectGate() {
+  const relay = state.relay, phase = relayPhase(), rows = state.rows.filter((row) => row.crossNode);
+  return inspHead("多机线路", "中继", phase ? badge(phase.tone, phase.label) : "") +
+    '<p class="muted">' + esc(phase?.sub ?? (state.relayError || "正在读取")) + "</p>" +
+    (relay ? '<dl class="facts"><dt>中继</dt><dd>' + esc(relay.relayHost ?? "未配置") + "</dd><dt>本机节点</dt><dd>" + esc(relay.self?.name ?? "尚未创建") + "</dd><dt>名册</dt><dd>" +
+      esc(relay.rosterVersion != null ? "第 " + relay.rosterVersion + " 版，" + relay.online + " / " + relay.nodes.length + " 台其他机器在线" : "尚未入网") + "</dd></dl>" : "") +
+    '<div class="detail-actions"><button class="secondary" data-page="relay">' + (joined() ? "节点与暴露清单" : "如何加入") + "</button></div>" +
+    "<h3>跨机消息</h3>" + msgList(rows, "还没有跨机消息", { cross: true });
+}
+function inspectStage(key) {
+  const cell = beltCell(key), rows = state.rows.filter((row) => inStage(row, key));
+  return inspHead("阶段", esc(cell?.label ?? key)) +
+    '<p class="muted">' + rows.length + " 条消息停在这一阶段，空间里已标出它们走的线。</p>" + msgList(rows, "没有消息停在这里", { stage: key });
+}
+function inspectOverview() {
+  const ids = appIds(), diagnoses = ids.map((id) => [id, diagnose(id)]);
+  const attention = diagnoses.filter(([, d]) => ["warn", "bad"].includes(d.tone));
+  const c = counts(), relay = state.relay, phase = relayPhase();
+  const relayTrouble = joined() && ["bad", "warn"].includes(phase?.tone);
+  const worst = state.queueError || diagnoses.some(([, d]) => d.tone === "bad") ? "bad" : attention.length || relayTrouble || c.issue ? "warn" : state.snapshot ? "ok" : "idle";
+  const headline = state.queueError ? ["路由离线", "无法读取消息队列，消息暂停流转"]
+    : !state.snapshot ? ["正在检查桌面", "首次检查需要几秒"]
+    : attention.length ? [attention.length + " 个应用需要处理", attention.map(([id, d]) => appName(id) + "：" + d.label).join("，")]
+    : relayTrouble ? ["本机正常，" + phase.label, phase.sub]
+    : c.issue ? [c.issue + " 条消息需检查", "应用和线路都正常"]
+    : ["一切正常", ids.length + " 个应用接入本机路由" + (joined() ? "，" + relay.online + " / " + relay.nodes.length + " 台其他机器在线" : "")];
+  const items = attention.map(([id, d]) => '<li><span class="sev ' + d.tone + '"></span><div><b>' + esc(appName(id) + "：" + (d.issue?.title ?? d.label)) + "</b><small>" + esc(d.issue?.next ?? "") + "</small>" +
+    '<div class="actions"><button class="link" data-app="' + esc(id) + '">在空间中查看</button>' + (d.issue?.actions?.[0] ? actionButtons(id, [{ ...d.issue.actions[0], primary: false }]) : "") + "</div></div></li>");
+  if (relayTrouble) items.push('<li><span class="sev ' + (phase.tone === "bad" ? "bad" : "warn") + '"></span><div><b>多机线路：' + esc(phase.label) + "</b><small>" + esc(phase.sub) + "。本机消息不受影响。</small>" +
+    '<div class="actions"><button class="link" data-page="relay">查看多机</button></div></div></li>');
+  if (c.issue) items.push('<li><span class="sev bad"></span><div><b>' + c.issue + " 条消息结果未知或失败</b><small>核对目标会话后在复核记录中说明，不会自动重放。</small>" +
+    '<div class="actions"><button class="link" data-stage="issue">在空间中标出</button></div></div></li>');
+  if (state.queueError) items.push('<li><span class="sev bad"></span><div><b>消息路由不可用</b><small>' + esc(state.queueError) + "</small></div></li>");
+  return '<div class="verdict ' + worst + '"><b>' + esc(headline[0]) + "</b><small>" + esc(headline[1]) + "</small></div>" +
+    "<h3>需要处理</h3>" + '<ul class="attention">' + (items.join("") || '<li class="all-clear"><span class="sev"></span><div><b>没有需要处理的事项</b><small>新的问题会显示在这里。</small></div></li>') + "</ul>" +
+    "<h3>最近消息</h3>" + msgList(state.rows.slice(0, 6), state.queueError ? "队列暂不可用" : "还没有消息") +
+    '<p class="muted small hint-line">点空间里的会话、线或线上的圆点，这里会说明它。</p>';
+}
+function renderInspector() {
+  const sel = state.sel;
+  $("inspector").innerHTML = !sel ? inspectOverview()
+    : sel.type === "message" ? inspectMessage(sel.id) : sel.type === "session" ? inspectSession(sel.key) : sel.type === "flow" ? inspectFlow(sel.key)
+    : sel.type === "app" ? inspectApp(sel.id) : sel.type === "node" ? inspectNode(sel.id) : sel.type === "router" ? inspectRouter()
+    : sel.type === "gate" ? inspectGate() : inspectStage(sel.key);
+  hydrate();
+}
+function select(sel, keepReturn = false) {
+  if (!keepReturn) state.returnTo = null;
+  if (sel?.type !== "message" || sel.id !== state.detail?.id) state.detail = null;
+  state.sel = sel;
+  renderSpace();
+  renderBelt();
+  renderInspector();
+}
+
+function render() {
+  renderNav();
+  renderSpace();
+  renderBelt();
+  renderInspector();
+  renderMessages();
+  renderRelay();
+  renderCompat();
+  renderHealth();
+  renderSetup();
+  renderAbout();
+  hydrate();
+}
+// "space" is home. Every other page is a sheet laid over the space from the right.
+function page(name, options = {}) {
+  state.page = name;
+  state.index = 0;
+  if (options.filter !== undefined) state.filter = options.filter;
+  const open = name !== "space";
+  $("sheet").hidden = !open;
+  $("scrim").hidden = !open;
+  document.querySelectorAll("[data-view]").forEach((section) => (section.hidden = section.dataset.view !== name));
+  if (open) {
+    $("page-title").textContent = PAGES[name][0];
+    $("page-sub").textContent = PAGES[name][1];
+    $("sheet-body").scrollTo(0, 0);
   }
-};
-$("close").onclick = () => $("detail").close();
-$("detail").onclick = (e) => { if (e.target === $("detail")) $("detail").close(); };
+  render();
+  if (name === "setup" && !state.setupLoading) void loadSetup();
+  if (name === "relay") void loadRelay();
+}
 
 /* ---------- Events ---------- */
 let toastTimer;
@@ -1027,40 +1207,93 @@ async function runAction(kind, id) {
     render();
   }
 }
+// A message is always shown in the space: leave the sheet, light its line and explain it.
+function showMessage(id) {
+  const from = state.page !== "space" ? state.page : state.returnTo;
+  if (state.page !== "space") page("space");
+  state.returnTo = from;
+  select({ type: "message", id }, true);
+}
+function openLedger(scope) {
+  state.filter = "";
+  state.crossOnly = !!scope.cross;
+  state.scope = scope.stage ? { stage: scope.stage } : null;
+  $("search").value = scope.search ?? "";
+  page("messages");
+}
+async function deleteMessage(button) {
+  button.disabled = true;
+  try {
+    const result = await window.bridge.deleteMessage(button.dataset.delete);
+    if (result.deleted) { toast("已删除，原文已归档。"); select(null); await queue(); }
+    else $("delete-result").textContent = result.cancelled ? "" : "未删除：" + result.reason;
+  } catch (error) { $("delete-result").textContent = "删除失败：" + error.message; }
+  finally { button.disabled = false; }
+}
 document.addEventListener("click", (e) => {
-  const nav = e.target.closest(".nav");
-  if (nav) return page(nav.dataset.page);
-  const goto = e.target.closest("[data-goto]");
-  if (goto) return page(goto.dataset.goto);
-  const copy = e.target.closest("[data-copy-text]");
+  const pick = (selector) => e.target.closest(selector);
+  const copy = pick("[data-copy-text]");
   if (copy) return void window.bridge.copy(copy.dataset.copyText).then(() => toast("已复制"), (err) => toast(err.message));
-  const port = e.target.closest("[data-app-card]");
-  if (port) return void focusApp(port.dataset.appCard);
-  const filter = e.target.closest("[data-filter]");
-  if (filter) { state.filter = filter.dataset.filter; state.crossOnly = false; if (state.page !== "messages") page("messages"); else { state.index = 0; render(); } return; }
-  if (e.target.closest("[data-cross]")) { state.filter = ""; state.crossOnly = true; return page("messages"); }
-  const action = e.target.closest("button[data-kind]");
+  const remove = pick("[data-delete]");
+  if (remove) return void deleteMessage(remove);
+  if (pick("[data-clear]")) { const back = state.returnTo; select(null); if (back) page(back); return; }
+  const ledger = pick("[data-ledger]");
+  if (ledger) return openLedger(JSON.parse(ledger.dataset.ledger));
+  const action = pick("button[data-kind]");
   if (action) return void runAction(action.dataset.kind, action.dataset.app);
-  const row = e.target.closest("tr[data-id]");
-  if (row) details(row.dataset.id);
+  const filter = pick("#filters [data-filter]");
+  if (filter) { state.filter = filter.dataset.filter; state.index = 0; return render(); }
+  if (pick("[data-unscope]")) { state.scope = null; state.index = 0; return render(); }
+  const message = pick("[data-id]");
+  if (message) return showMessage(message.dataset.id);
+  const target = pick("[data-page]");
+  if (target) return page(state.page === target.dataset.page ? "space" : target.dataset.page);
+  if (e.target === $("scrim") || pick("#sheet-close")) return page("space");
+  const stage = pick("[data-stage]");
+  if (stage) return select(state.sel?.type === "stage" && state.sel.key === stage.dataset.stage ? null : { type: "stage", key: stage.dataset.stage });
+  const session = pick("[data-session]");
+  if (session?.dataset.session) return select({ type: "session", key: session.dataset.session }, true);
+  const flow = pick("[data-flow]");
+  if (flow) return select({ type: "flow", key: flow.dataset.flow });
+  const app = pick("[data-app]:not(select):not(button[data-kind])");
+  if (app && (app.closest("#space") || app.closest("#inspector"))) return select({ type: "app", id: app.dataset.app });
+  const node = pick("[data-node]");
+  if (node) return select({ type: "node", id: node.dataset.node });
+  if (pick("[data-router]")) return select({ type: "router" });
+  if (pick("[data-gate]")) return select({ type: "gate" });
+  // A click on empty space lets go of the selection.
+  if (pick("#space") && state.sel) select(null);
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.target.matches?.("tr[data-id]")) details(e.target.dataset.id);
-  // Route-map elements are SVG groups with role=button.
+  if (e.key === "Escape") { if (state.page !== "space") page("space"); else if (state.sel) select(null); return; }
+  if (e.key === "Enter" && e.target.matches?.("tr[data-id]")) showMessage(e.target.dataset.id);
+  // Things in the space are SVG groups with role=button.
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("svg [role=button]")) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent("click", { bubbles: true })); }
 });
-function focusApp(id) {
-  const card = [...$("app-grid").children].find((el) => el.dataset.card === id);
-  if (!card) return;
-  card.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
-  card.classList.add("flash");
-  setTimeout(() => card.classList.remove("flash"), 1400);
-}
 $("cross-only").onclick = () => { state.crossOnly = !state.crossOnly; state.index = 0; render(); };
 $("search").oninput = () => { state.index = 0; render(); };
 $("prev").onclick = () => { state.index--; render(); };
 $("next").onclick = () => { state.index++; render(); };
 $("certify-app").onchange = () => (state.certifyApp = $("certify-app").value);
+// The space is laid out in real pixels, so it follows the window.
+if (typeof ResizeObserver === "function") {
+  let frame = 0;
+  new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => { renderSpace(); hydrate(); }); }).observe($("space"));
+}
+
+/* ---------- System look: accent colour and backdrop material come from the shell ---------- */
+function applySystem(info) {
+  const root = document.documentElement;
+  if (!root || !info) return;
+  if (info.material) root.dataset.material = info.material; else delete root.dataset.material;
+  const hex = /^#?([0-9a-f]{6})/i.exec(info.accent ?? "")?.[1];
+  if (!hex) return;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  root.style.setProperty("--accent", "#" + hex);
+  root.style.setProperty("--accent-ink", (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6 ? "#111111" : "#ffffff");
+}
+if (typeof window.bridge.system === "function") window.bridge.system().then(applySystem, () => {});
+window.bridge.onSystem?.(applySystem);
 
 /* ---------- Window chrome ---------- */
 const maximize = document.querySelector('[data-window="toggleMaximize"]');
@@ -1148,12 +1381,12 @@ void watchStatus();
 void maintenanceStatus();
 setInterval(() => { if (!document.hidden) void maintenanceStatus(); }, 1000);
 setInterval(() => { if (!document.hidden && !$("canary-watch").disabled) void watchStatus(); }, 30000);
-
 /* ---------- Data loading ---------- */
 function errors() {
   const msg = [state.queueError, state.adapterError].filter(Boolean).join(" · ");
   $("alert").hidden = !msg;
   $("alert").textContent = msg;
+  $("alert").title = msg;
 }
 let fetching = false, inspecting = false;
 async function queue() {
@@ -1164,7 +1397,7 @@ async function queue() {
     const changed = JSON.stringify(messages) !== JSON.stringify(state.rows) || state.queueError;
     state.rows = messages;
     state.queueError = "";
-    if (changed) { render(); if ($("detail").open) { state.detail = null; details(state.selected); } }
+    if (changed) { state.detail = null; render(); }
   } catch (e) {
     state.queueError = "无法读取队列。" + e.message;
     render();
@@ -1202,7 +1435,7 @@ async function loadRelay() {
   } finally { relayLoading = false; }
 }
 $("refresh").onclick = () => { queue(); desktops(); loadRelay(); if (state.page === "setup") loadSetup(); };
-page("overview");
+page("space");
 queue();
 desktops();
 void loadRelay();
