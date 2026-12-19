@@ -22,7 +22,8 @@ import { enrollmentLink } from './enroll-link.mjs';
 const RETRYABLE_ROUTER = new Set([502, 503, 504]);
 const RETRY_PUT = new Set(['MAILBOX_FULL', 'INTERNAL']);
 // §6.4 / §12: how often the state slot is refreshed, and how often an open alert is repeated.
-export const SLOT_POLICY = Object.freeze({ checkMs: 30000, refreshMs: 12 * 3600 * 1000, ttlMs: 7 * 24 * 3600 * 1000, alertRepeatMs: 6 * 3600 * 1000, alertTtlMs: 24 * 3600 * 1000 });
+// countsMs: a change in queue counts alone (ordinary local traffic) waits this long; anything else goes out at the next check.
+export const SLOT_POLICY = Object.freeze({ checkMs: 30000, countsMs: 10 * 60 * 1000, refreshMs: 12 * 3600 * 1000, ttlMs: 7 * 24 * 3600 * 1000, alertRepeatMs: 6 * 3600 * 1000, alertTtlMs: 24 * 3600 * 1000 });
 
 export function routerClient(connectionFile) {
   return async (route, body) => {
@@ -266,15 +267,19 @@ export class RelayLink {
       try { ({ state } = await this.router('/v1/relay/state', { controller: controller.controllerId })); }
       catch (error) { if (!RETRYABLE_ROUTER.has(error.status)) this.log({ event: 'router.state_failed', error: error.message }); return; }
       const hash = await sha256B64u(state), alerts = alertsFrom(state);
+      const { queue: { counts, ...queue } = {}, relay: { pendingOut, ...relay } = {}, ...rest } = state;
+      const keyHash = await sha256B64u({ ...rest, queue, relay });
       const mine = record.controllers[controller.controllerId] ??= { seq: 0, hash: null, publishedAt: 0, alerts: {} };
-      if (mine.hash !== hash || now - mine.publishedAt >= this.slotPolicy.refreshMs) {
+      const due = mine.keyHash !== keyHash || now - mine.publishedAt >= this.slotPolicy.refreshMs ||
+        (mine.hash !== hash && now - mine.publishedAt >= (this.slotPolicy.countsMs ?? 0));
+      if (due) {
         // seq never goes backwards, even when slots.json is lost: it is at least the clock.
         const seq = Math.max(mine.seq + 1, now);
         mine.seq = seq; writeJson(this.files.slots, record);
         const env = await sealEnvelope({ meshId: this.config.meshId, sender: this.keys, recipient: controller, ttlMs: this.slotPolicy.ttlMs, slot: 'state', seq,
           inner: { kind: 'state', id: crypto.randomUUID(), from: { node: this.keys.id }, at: new Date(now).toISOString(), body: state } });
         const answer = await this.putDirect(env);
-        if (answer?.t === 'stored') Object.assign(mine, { hash, publishedAt: now });
+        if (answer?.t === 'stored') Object.assign(mine, { hash, keyHash, publishedAt: now });
         else this.log({ event: 'slot.failed', controller: controller.controllerId, code: answer?.code ?? 'TIMEOUT' });
       }
       for (const [alertId, alert] of Object.entries(alerts)) {
