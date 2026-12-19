@@ -72,3 +72,27 @@ export function connect(url) {
   };
 }
 export { fromB64u };
+
+// A passkey the way the controller sees one: register() returns a 'none' attestation
+// that goes through passkeyFromRegistration; assert() signs like a platform authenticator.
+export async function webAuthenticator({ rpId = RP_ID, origin = ORIGIN, counting = false } = {}) {
+  const { passkeyFromRegistration, registrationOptions, noneAttestation } = await import('../../src/controller/passkey.mjs');
+  const state = await createAuthenticatorState({ rpId, origin });
+  const privateKey = await subtle.importKey('pkcs8', fromB64u(state.privateKeyPkcs8), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const calls = [];
+  return {
+    state, calls,
+    async register({ userName }) {
+      const options = registrationOptions({ rpId, userName });
+      const clientDataJSON = b64u(new TextEncoder().encode(JSON.stringify({ type: 'webauthn.create', challenge: b64u(options.challenge), origin, crossOrigin: false })));
+      const attestationObject = b64u(await noneAttestation({ rpId, credentialId: state.credentialId, publicKeyCose: state.publicKeyCose }));
+      return passkeyFromRegistration({ attestationObject, clientDataJSON }, { rpId, origin, challenge: options.challenge });
+    },
+    // Synced passkeys (iCloud Keychain) report signCount 0; counting=true models a device-bound one.
+    async assert(challenge, { credentialId } = {}) {
+      calls.push(credentialId ?? null);
+      if (credentialId && credentialId !== state.credentialId) throw new Error('no such credential');
+      return assertWith(state, privateKey, challenge, counting ? {} : { count: 0 });
+    },
+  };
+}

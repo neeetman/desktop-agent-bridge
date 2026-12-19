@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { backoffMs, childEnvironment, matchesScript, serviceProcess, shouldRecover, restoreAppState, requireProcessSnapshot, installedDesktopExecutable,runningDesktopCandidates } from './supervisor-policy.mjs';
+import { backoffMs, childEnvironment, matchesScript, serviceProcess, shouldRecover, restoreAppState, requireProcessSnapshot, installedDesktopExecutable,runningDesktopCandidates,startBlocker,confirmUnhealthy,NATIVE_PROBE,nativeProbeDue,reportProbeFailure } from './supervisor-policy.mjs';
 import { codexMcp } from '../adapters/codex/codex-mcp-control.mjs';
 import { lifecycle } from '../adapters/claude/claude-lifecycle.mjs';
 import {coordinator} from '../compat/compatibility.mjs';
@@ -24,13 +24,19 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const config=read(path.join(DIRECTORY,'config.json'));
 if(!config)throw Error('Run install-autostart.ps1 to generate the supervisor configuration');
 const environment=childEnvironment(process.env,config);
-const logonResult=await run('whoami.exe',['/logonid'],{windowsHide:true,timeout:10000,env:environment});
-const logonId=logonResult.stdout.match(/S-1-5-5-\d+-\d+/)?.[0];
-if(!logonId)throw Error('Cannot identify the interactive Windows logon session');
+const WATCHDOG=process.argv.includes('--watchdog');
+// Only the supervisor keys saved state to the logon; a slow whoami must not fail a watchdog round.
+let logonId=null;
+if(!WATCHDOG){
+  const logonResult=await run('whoami.exe',['/logonid'],{windowsHide:true,timeout:10000,env:environment});
+  logonId=logonResult.stdout.match(/S-1-5-5-\d+-\d+/)?.[0];
+  if(!logonId)throw Error('Cannot identify the interactive Windows logon session');
+}
 const existing=read(path.join(DIRECTORY,'connection.json'));
 const token=existing?.token??crypto.randomBytes(32).toString('hex');
 const journal=path.join(DIRECTORY,'events.jsonl');
-const record=(type,data)=>{fs.appendFileSync(journal,JSON.stringify({time:new Date().toISOString(),type,...data})+'\n',{mode:0o600});};
+// The journal is diagnostics: a full disk or a locked file must not end the supervisor.
+const record=(type,data)=>{try{fs.appendFileSync(journal,JSON.stringify({time:new Date().toISOString(),type,...data})+'\n',{mode:0o600});}catch{}};
 
 async function snapshot(){
   // Filter in CIM and resolve our session once, not once per process. A busy
@@ -46,15 +52,15 @@ async function request(file,route='/health',method='GET',body,timeout=2500){
   const value=await response.json();if(!response.ok)throw Object.assign(Error(value.error??`HTTP ${response.status}`),{code:value.code});return value;
 }
 const SERVICES=[
-  {name:'claude-relay',script:'claude-file-relay.mjs',connection:'runtime/claude-relay/connection.json',http:true},
+  {name:'claude-relay',script:'claude-file-relay.mjs',connection:'runtime/claude-relay/connection.json',http:true,port:43128},
   {name:'claude-attach',script:'claude-autoattach.py',connection:'runtime/claude-attach/connection.json',heartbeat:'runtime/claude-attach/heartbeat.json',python:true},
   {name:'codex-mcp',script:'codex-mcp-autoattach.py',connection:'runtime/codex-mcp/connection.json',heartbeat:'runtime/codex-mcp/heartbeat.json',python:true},
-  {name:'codex',script:'bridge.mjs',connection:'runtime/connection.json',http:true,app:'codex'},
-  {name:'claude',script:'claude-bridge.mjs',connection:'runtime/claude/connection.json',http:true,app:'claude'},
-  {name:'deepseek',script:'deepseek-bridge.mjs',connection:'runtime/deepseek/connection.json',http:true,app:'deepseek'},
+  {name:'codex',script:'bridge.mjs',connection:'runtime/connection.json',http:true,port:43127,app:'codex'},
+  {name:'claude',script:'claude-bridge.mjs',connection:'runtime/claude/connection.json',http:true,port:43129,app:'claude'},
+  {name:'deepseek',script:'deepseek-bridge.mjs',connection:'runtime/deepseek/connection.json',http:true,port:43133,app:'deepseek'},
   // Bridge service only: the supervisor never launches or restarts the Antigravity desktop.
-  {name:'antigravity',script:'antigravity-bridge.mjs',connection:'runtime/antigravity/connection.json',http:true},
-  {name:'router',script:'peer-router.mjs',connection:'runtime/router/connection.json',http:true},
+  {name:'antigravity',script:'antigravity-bridge.mjs',connection:'runtime/antigravity/connection.json',http:true,port:43134},
+  {name:'router',script:'peer-router.mjs',connection:'runtime/router/connection.json',http:true,port:43130},
   // Only after this machine joined a relay mesh (relay enroll wrote meshId).
   {name:'relay-link',script:'relay-link.mjs',connection:'runtime/relay/heartbeat.json',heartbeat:'runtime/relay/heartbeat.json'},
 ];
@@ -64,13 +70,20 @@ export class Supervisor {
   constructor(){
     const previous=read(path.join(DIRECTORY,'state.json'),{});
     this.state={pid:process.pid,logonId,startedAt:new Date().toISOString(),lastTickAt:Date.now(),services:{},apps:{},paused:false,recoveries:previous.recoveries??0};
-    this.services=new Map(SERVICES.filter(service=>(service.name!=='deepseek'||config.apps.deepseek)&&(service.name!=='antigravity'||config.services?.antigravity?.enabled)).map(service=>[service.name,{...service,failures:0,restarts:previous.services?.[service.name]?.restarts??0,nextStart:0,startedAt:Date.now()}]));
+    this.services=new Map(SERVICES.filter(service=>(service.name!=='deepseek'||config.apps.deepseek)&&(service.name!=='antigravity'||config.services?.antigravity?.enabled)).map(service=>[service.name,{...service,failures:0,restarts:previous.services?.[service.name]?.restarts??0,nextStart:0,startedAt:Date.now(),retired:new Map()}]));
     this.apps=new Map(Object.entries(config.apps).map(([name,value])=>[name,restoreAppState(name,value,previous.apps,previous.logonId===logonId)]));
-    this.ticking=false;this.lastDeepProbe=0;this.deepBusy=false;this.nativeFailures={codex:0,claude:0,deepseek:0};this.appWatcher=null;this.appWatcherKey='';
+    this.ticking=false;this.lastDeepProbe=0;this.deepBusy=false;this.nativeFailures={codex:0,claude:0,deepseek:0};this.nativeProbes={};this.appWatcher=null;this.appWatcherKey='';
     this.terminated=new Map();
   }
   persist(){
     this.state.lastTickAt=Date.now();
+    // state.json is a report for the console and watchdog. A reader holding it open
+    // (EPERM on rename) or a full disk used to throw here, out of the timer, and end
+    // the process; the watchdog then restarted the whole supervisor.
+    try{this.writeState();}
+    catch(error){if(Date.now()-(this.lastPersistErrorAt??0)>=300000){this.lastPersistErrorAt=Date.now();record('supervisor.persist_failed',{code:error.code??null,error:String(error.message??error).slice(0,300)});}}
+  }
+  writeState(){
     for(const service of this.services.values())this.state.services[service.name]={pid:service.pid??null,state:service.state??'waiting',restarts:service.restarts,failures:service.failures,lastError:service.lastError??null,nextStart:service.nextStart};
     for(const app of this.apps.values())this.state.apps[app.name]={pid:app.pid,runningExecutable:app.executable,installedExecutable:app.installedExecutable??app.executable,updatePending:!!app.pid&&!!app.installedExecutable&&app.executable!==app.installedExecutable,closedByUser:app.closedByUser,lastExitCode:app.lastExitCode??null,state:app.pid?'running':app.closedByUser?'closed_by_user':'starting'};
     atomic(path.join(DIRECTORY,'state.json'),this.state);
@@ -97,17 +110,20 @@ export class Supervisor {
     const row=rows.get(service.pid),script=sourcePath(ROOT,service.script);
     if(!matchesScript(row,script,true))throw Error('PID identity changed; refusing termination');
     process.kill(service.pid);record('service.terminated',{name:service.name,pid:service.pid,reason});
+    // Windows may list a terminated process (holding its port) for seconds; no replacement until it is gone.
+    service.retired.set(service.pid,{at:Date.now(),reason});
     // On Windows process.kill is TerminateProcess(pid, 1): the service exits with code 1
     // and cannot write anything itself, so say in its own log who ended it and why.
     this.terminated.set(service.pid,reason);
     try{fs.appendFileSync(path.join(DIRECTORY,'logs',`${service.name}.stderr.log`),`[supervisor ${new Date().toISOString()}] terminated pid ${service.pid}: ${reason} (Windows reports exit code 1)\n`);}catch{}
-    service.retiredPid=service.pid;service.pid=null;service.child=null;service.state='recovering';service.nextStart=Date.now()+500;
+    service.pid=null;service.child=null;service.state='recovering';service.nextStart=Date.now()+500;
     service.restarts++;this.state.recoveries++;
   }
   async ensureService(service,rows){
-    const connection=read(sourcePath(ROOT,service.connection));
-    const candidate=serviceProcess(rows,service.pid,connection?.pid,sourcePath(ROOT,service.script),service.retiredPid);
-    const valid=candidate?.ProcessId!==service.retiredPid&&matchesScript(candidate,sourcePath(ROOT,service.script),true);
+    const connection=read(sourcePath(ROOT,service.connection)),script=sourcePath(ROOT,service.script);
+    for(const pid of service.retired.keys())if(!matchesScript(rows.get(pid),script,true))service.retired.delete(pid);
+    const candidate=serviceProcess(rows,service.pid,connection?.pid,script,service.retired);
+    const valid=!!candidate&&!service.retired.has(candidate.ProcessId)&&matchesScript(candidate,script,true);
     if(valid){
       if(service.pid!==candidate.ProcessId){service.pid=candidate.ProcessId;service.startedAt=Date.now();record('service.adopted',{name:service.name,pid:service.pid});}
       let healthy=false;
@@ -138,14 +154,25 @@ export class Supervisor {
       try{if(!(await request(sourcePath(ROOT,'runtime/claude-relay/connection.json'))).ok){service.state='waiting_for_native';return;}}
       catch{service.state='waiting_for_native';return;}
     }
-    let args=[sourcePath(ROOT,service.script)];
+    // Never start a second instance while the previous one is still exiting or
+    // something still holds the service's fixed port: it would exit with EADDRINUSE.
+    const blocker=await startBlocker({rows,retired:service.retired,script,port:service.port});
+    if(blocker){
+      service.state=blocker.state;service.lastError=blocker.error;
+      const key=`${blocker.state}:${blocker.pids??blocker.port}`;
+      if(service.blockedBy!==key){service.blockedBy=key;record('service.start_deferred',{name:service.name,state:blocker.state,...blocker.pids?{pids:blocker.pids}:{port:blocker.port}});}
+      for(const [pid,retired] of service.retired)if(!retired.reported&&Date.now()-retired.at>=30000){retired.reported=true;record('service.termination_pending',{name:service.name,pid,reason:retired.reason});}
+      return;
+    }
+    service.blockedBy=null;
+    let args=[script];
     if(service.name==='codex'){
       const caller=read(sourcePath(ROOT,'runtime/connection.json'))?.callerThread??config.callerThread;
       args.push('--caller-thread',caller,'--state',sourcePath(ROOT,'runtime'));
     }
     if(service.name==='claude-attach'&&!this.apps.get('claude').pid&&!this.apps.get('claude').closedByUser)args.push('--launch',this.apps.get('claude').executable);
     const child=this.launch(service.python?config.pythonw:config.node,args,service.name);
-    service.child=child;service.pid=child.pid;service.retiredPid=null;service.startedAt=Date.now();service.state='starting';service.failures++;
+    service.child=child;service.pid=child.pid;service.startedAt=Date.now();service.state='starting';service.failures++;
     service.nextStart=Date.now()+backoffMs(service.failures);
     child.on('exit',(code,signal)=>{
       const terminated=this.terminated.get(child.pid);this.terminated.delete(child.pid);
@@ -219,20 +246,29 @@ export class Supervisor {
     }catch(error){record('desktop.installation_refresh_failed',{error:error.message});}
   }
   async nativeProbe(rows){
-    if(this.deepBusy||Date.now()-this.lastDeepProbe<30000)return;
+    if(this.deepBusy||Date.now()-this.lastDeepProbe<NATIVE_PROBE.failingIntervalMs)return;
     this.deepBusy=true;this.lastDeepProbe=Date.now();
     try{
       for(const app of ['codex','claude','deepseek']){
         const service=this.services.get(app);if(!this.apps.get(app)?.pid||service.state!=='healthy'||Date.now()-service.startedAt<30000)continue;
         const transition=coordinator.state().apps[app]?.transition;
         if(transition?.phase==='waitingIdle'){try{await activateProfile(app,transition.to);}catch(error){service.nativeError=error.code??'ACTIVATION_DEFERRED';}continue;}
-        try{await request(sourcePath(ROOT,service.connection),'/v1/threads?limit=1','GET',undefined,12000);this.nativeFailures[app]=0;}
+        const probe=this.nativeProbes[app]??={lastAt:0,slowReportedAt:0};
+        if(!nativeProbeDue({lastAt:probe.lastAt,failures:this.nativeFailures[app]},Date.now()))continue;
+        const started=Date.now();probe.lastAt=started;
+        try{
+          await request(sourcePath(ROOT,service.connection),'/v1/threads?limit=1','GET',undefined,NATIVE_PROBE.timeoutMs[app]);
+          const durationMs=Date.now()-started;
+          if(this.nativeFailures[app])record('native.probe_recovered',{app,failures:this.nativeFailures[app],durationMs});
+          else if(durationMs>=NATIVE_PROBE.slowMs&&started-probe.slowReportedAt>=NATIVE_PROBE.slowReportMs){probe.slowReportedAt=started;record('native.probe_slow',{app,durationMs});}
+          this.nativeFailures[app]=0;delete service.nativeError;
+        }
         catch(error){
-          const failures=++this.nativeFailures[app];record('native.probe_failed',{app,failures,error:error.message});
+          const failures=++this.nativeFailures[app];if(reportProbeFailure(failures))record('native.probe_failed',{app,failures,durationMs:Date.now()-started,error:error.message});
           service.nativeError=error.code??'TRANSPORT_UNAVAILABLE';
           // Protocol/version failures are not repaired by restarting services or pages.
           // Process/HTTP watchdog recovery remains independent of native compatibility.
-          if(failures>=3)record('native.repair_deferred',{app,code:service.nativeError,reason:'Use compatibility doctor/idle activation; no GUI refresh performed'});
+          if(failures===3||(failures>3&&reportProbeFailure(failures)))record('native.repair_deferred',{app,code:service.nativeError,reason:'Use compatibility doctor/idle activation; no GUI refresh performed'});
         }
       }
     }finally{this.deepBusy=false;}
@@ -251,9 +287,12 @@ export class Supervisor {
 }
 
 async function watchdog(){
-  const state=read(path.join(DIRECTORY,'state.json'));let healthy=false;
-  try{healthy=(await request(path.join(DIRECTORY,'connection.json'))).ok===true&&(state?.paused||Date.now()-(state?.lastTickAt??0)<60000);}catch{}
-  if(healthy)return console.log('Supervisor healthy');
+  let state=null;
+  const unhealthy=await confirmUnhealthy(async()=>{
+    state=read(path.join(DIRECTORY,'state.json'));
+    return (await request(path.join(DIRECTORY,'connection.json'))).ok===true&&(state?.paused||Date.now()-(state?.lastTickAt??0)<60000);
+  });
+  if(!unhealthy)return console.log('Supervisor healthy');
   if(state?.pid){
     // A hung process query (WMI stalls under load) cannot confirm which process is the
     // supervisor, so nothing is stopped or restarted this round; the next run retries.
@@ -264,7 +303,7 @@ async function watchdog(){
   record('watchdog.restarted_supervisor',{});
 }
 
-if(process.argv.includes('--watchdog')){try{await watchdog();}catch(error){record('watchdog.failed',{error:String(error.message??error).slice(0,300)});console.error('Watchdog failed:',error.message??error);process.exitCode=1;}}
+if(WATCHDOG){try{await watchdog();}catch(error){record('watchdog.failed',{error:String(error.message??error).slice(0,300)});console.error('Watchdog failed:',error.message??error);process.exitCode=1;}}
 else{
   const supervisor=new Supervisor();
   const server=http.createServer(async(req,res)=>{
@@ -273,11 +312,13 @@ else{
     if(req.url==='/health')return reply(200,{ok:supervisor.state.paused||Date.now()-supervisor.state.lastTickAt<60000,pid:process.pid});
     if(req.method==='GET'&&req.url==='/status')return reply(200,supervisor.state);
     if(req.method==='POST'&&req.url==='/pause'){supervisor.state.paused=true;supervisor.persist();return reply(200,{paused:true});}
-    if(req.method==='POST'&&req.url==='/resume'){supervisor.state.paused=false;void supervisor.tick();return reply(200,{paused:false});}
+    if(req.method==='POST'&&req.url==='/resume'){supervisor.state.paused=false;void supervisor.tick().catch(()=>{});return reply(200,{paused:false});}
     return reply(404,{error:'Unknown supervisor endpoint'});
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(43131,'127.0.0.1',resolve);});
   writeStartupJson(path.join(DIRECTORY,'connection.json'),{baseUrl:'http://127.0.0.1:43131',token,pid:process.pid});
-  record('supervisor.started',{pid:process.pid});await supervisor.tick();
-  setInterval(()=>void supervisor.tick(),3000);
+  record('supervisor.started',{pid:process.pid});
+  const tick=()=>supervisor.tick().catch(error=>record('supervisor.tick_error',{phase:'tick',code:error.code??'SUPERVISOR_ERROR',error:String(error.message??error).slice(0,300)}));
+  await tick();
+  setInterval(()=>void tick(),3000);
 }

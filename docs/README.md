@@ -16,6 +16,7 @@ The default project overview and contribution workflow are available in English.
 | [Migration](migration.md) | Chinese | Moving a live installation between directories |
 | [Update operations](update-operations.md) | Chinese | Compatibility diagnosis, activation, rollback |
 | [Update design](update-resilience.md) | Chinese | Design and implementation phases |
+| [Console design](console-design.md) | Chinese | The collaboration space, where each feature lives, shared tokens and the planned Tauri shell |
 | [Multi-node relay](multi-node-relay.md) | Chinese | Draft protocol for cross-machine messaging, the public relay and the phone controller |
 | [Validation scope](validation.md) | Chinese | Completed checks and outstanding live validation |
 | [Active-chat delivery validation](validation-message-delivery-1105.md) | English | Running-chat inputs, read recovery, queue deadlines and restart receipts |

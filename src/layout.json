@@ -97,6 +97,7 @@
     "commands.mjs": "src/relay/commands.mjs",
     "relay-server.mjs": "src/relay/relay-server.mjs",
     "exposure.mjs": "src/relay/exposure.mjs",
+    "controller-access.mjs": "src/relay/controller-access.mjs",
     "node-store.mjs": "src/relay/node-store.mjs",
     "relay-link.mjs": "src/relay/relay-link.mjs",
     "remote-peers.mjs": "src/mcp/remote-peers.mjs",
@@ -104,7 +105,19 @@
     "relay-sidecar.mjs": "scripts/dev/relay-sidecar.mjs",
     "relay-view.cjs": "src/console/relay-view.cjs",
     "tokens.css": "src/console/tokens.css",
+    "space-model.js": "src/console/space-model.js",
+    "console-core.cjs": "src/console/console-core.cjs",
+    "host.cjs": "src/console/host.cjs",
+    "bridge-tauri.js": "src/console/bridge-tauri.js",
+    "tray-view.js": "src/console/tray-view.js",
     "soft-controller.mjs": "src/relay/soft-controller.mjs",
-    "soft-authenticator.mjs": "src/relay/soft-authenticator.mjs"
+    "soft-authenticator.mjs": "src/relay/soft-authenticator.mjs",
+    "rpc.mjs": "src/relay/rpc.mjs",
+    "socket.mjs": "src/relay/socket.mjs",
+    "enroll-link.mjs": "src/relay/enroll-link.mjs",
+    "web-push.mjs": "src/relay/web-push.mjs",
+    "controller.mjs": "src/controller/controller.mjs",
+    "passkey.mjs": "src/controller/passkey.mjs",
+    "controller-store.mjs": "src/controller/store.mjs"
   }
 }

@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { readJson, writeJson } from '../lib/json-storage.mjs';
-import { b64u, fromB64u, fromUtf8, ProtocolError } from './encoding.mjs';
+import { b64u, fromB64u, ProtocolError } from './encoding.mjs';
+import { parseEnrollLink } from './enroll-link.mjs';
 import { generateControllerDevice, validateNode, sign, authPayload } from './keys.mjs';
 import { DEFAULT_POLICY, rosterHash, rosterChallenge, verifyChain, meshIdOf, enrollmentMac } from './roster.mjs';
 import { createAuthenticatorState, passkeyEntry, assertWith } from './soft-authenticator.mjs';
@@ -15,14 +16,7 @@ import { dpapiProtector, plainProtector } from './node-store.mjs';
 
 const subtle = globalThis.crypto.subtle;
 
-export function parseEnrollLink(link) {
-  const encoded = String(link).split('#enroll=')[1];
-  if (!encoded) throw new ProtocolError('BAD_LINK', 'not an enrollment link (missing #enroll=)');
-  let payload;
-  try { payload = JSON.parse(fromUtf8(fromB64u(encoded, 'enroll'))); } catch { throw new ProtocolError('BAD_LINK', 'enrollment link payload is not valid'); }
-  if (payload.v !== 1 || typeof payload.code !== 'string') throw new ProtocolError('BAD_LINK', 'unsupported enrollment link');
-  return payload;
-}
+export { parseEnrollLink };
 
 export class SoftController {
   constructor(directory, { protector = process.platform === 'win32' ? dpapiProtector : plainProtector, WebSocketImpl } = {}) {

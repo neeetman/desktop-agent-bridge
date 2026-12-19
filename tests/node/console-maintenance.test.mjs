@@ -11,16 +11,15 @@ const consoleRoot = new URL('../../src/console/', import.meta.url);
 function mainFixture() {
   let complete;
   const context = {
-    __dirname: path.dirname(fileURLToPath(new URL('main.cjs', consoleRoot))),
-    process, console,
+    __dirname: path.dirname(fileURLToPath(new URL('console-core.cjs', consoleRoot))),
+    process, console, module: {},
     require(name) {
-      if(name === 'electron')return {app:{setName(){},setPath(){},getPath:()=>process.cwd(),requestSingleInstanceLock:()=>false,quit(){}},nativeTheme:{}};
       if(name === 'node:fs/promises')return {readFile:async()=>{throw Object.assign(Error('missing'),{code:'ENOENT'});}};
       if(name === 'node:child_process')return {execFile(_exe,_args,_options,callback){complete=callback;return {stdin:{on(){},end(){}}};}};
       return require(name);
     },
   };
-  vm.runInNewContext(fs.readFileSync(new URL('main.cjs',consoleRoot),'utf8')+
+  vm.runInNewContext(fs.readFileSync(new URL('console-core.cjs',consoleRoot),'utf8')+
     '\nglobalThis.api={update,beginMaintenance,status:()=>updating};',context);
   return {...context.api,complete:(...args)=>complete(...args)};
 }

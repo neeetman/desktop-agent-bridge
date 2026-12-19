@@ -65,6 +65,9 @@ export function idempotentMessage(state, key, fingerprint, conflict) {
 // Only finished messages may be deleted. Unknown native outcomes, queued or in-flight
 // work, and messages a pending decision still points at always stay.
 const DELETABLE_JOB = new Set(['completed', 'failed', 'interrupted', 'expired']);
+// What the owner can conclude about a message that needs a check, after looking at the target chat.
+const REVIEW_OUTCOMES = new Set(['confirmed_delivered', 'confirmed_not_delivered', 'ignored']);
+const REVIEWABLE_STAGES = new Set(['unknown', 'failed', 'interrupted']);
 const DELETABLE_MESSAGE = new Set(['completed', 'replied', 'consumed', 'failed', 'interrupted', 'expired']);
 
 export class PeerRouter {
@@ -289,6 +292,8 @@ export class PeerRouter {
       stage, jobStatus:job.status, createdAt:message.createdAt, deliveredAt:message.deliveredAt ?? null,
       acknowledgedAt:message.consumption?.acknowledgedAt ?? null, replyId:message.replyMessageId ?? null,
       reason:job.error ?? job.lastError ?? job.blockedByUpdate ?? job.skippedReason ?? null,
+      ...(this.ownerReviewed(message)&&message.review.stage===stage?{review:{outcome:message.review.outcome,note:message.review.note,reviewedAt:message.review.reviewedAt}}:{}),
+      ...(message.archivedAt?{archivedAt:message.archivedAt}:{}),
       ...(job.faultSince?{faultSince:job.faultSince,faultCount:job.faultCount,faultCode:job.lastErrorCode??null}:{})};
   }
   async reply(input) {
@@ -543,10 +548,36 @@ export class PeerRouter {
       }));
   }
   receive(who, after = '',includeArchived=false,summaryOnly=false) { address(who); const rows = Object.values(this.state.messages).filter(message => equal(message.to, who)); const index = after ? rows.findIndex(row => row.id === after) : -1; const visible=rows.slice(index + 1).filter(row=>includeArchived||!row.archivedAt);return { messages:summaryOnly?visible.map(({id,kind,status,from,to,archivedAt,consumption,taskVersion})=>({id,kind,status,from,to,archivedAt,consumption,taskVersion})):visible, cursor: rows.at(-1)?.id ?? after,receipt:this.receipt(who,null) }; }
+  // An owner conclusion stands only while the job is in the state it was recorded for.
+  ownerReviewed(message){return !!message.review&&message.review.jobStatus===this.state.jobs[message.id]?.status;}
+  // Owner-only (console and CLI through /v1/admin, never an MCP tool: a session must not
+  // mark its own messages as handled). Records what the owner concluded about a message
+  // that needs a check. Nothing is dispatched, retried or replayed; the job keeps its state.
+  reviewMessage(input={}){
+    const message=this.state.messages[text(input.id,'id')];if(!message)throw bad(404,'Message not found');
+    const receipt=this.delivery(message);
+    if(input.clear===true){
+      if(message.archivedAt&&message.review)throw bad(409,'An archived review cannot be withdrawn');
+      const mutable=this.mutable(message.id);delete mutable.review;this.save();return {review:null,delivery:this.delivery(mutable)};
+    }
+    if(input.outcome!==undefined||!message.review){
+      if(!REVIEW_OUTCOMES.has(input.outcome))throw bad(400,'outcome must be confirmed_delivered, confirmed_not_delivered or ignored');
+      if(input.note!==undefined&&(typeof input.note!=='string'||input.note.length>512))throw bad(400,'note must be text up to 512 characters');
+      if(!REVIEWABLE_STAGES.has(receipt.stage))throw bad(409,`Only messages that need a check can be reviewed; this one is ${receipt.stage}`);
+      const mutable=this.mutable(message.id);
+      mutable.review={outcome:input.outcome,note:(input.note??'').trim(),reviewedAt:new Date().toISOString(),stage:receipt.stage,jobStatus:receipt.jobStatus};
+    }
+    const current=this.mutable(message.id);
+    if(input.archive===true){
+      if(!this.ownerReviewed(current))throw bad(409,'Record a conclusion before archiving');
+      if(!current.archivedAt){current.archivedAt=new Date().toISOString();current.archiveReason=`owner review: ${current.review.outcome}`;}
+    }
+    this.save();return {review:current.review,delivery:this.delivery(current)};
+  }
   archiveMessages(input){
     const who=address(input.from);text(input.reason,'reason');
     if(input.reason.length>512||!Array.isArray(input.messageIds)||input.messageIds.length<1||input.messageIds.length>100)throw bad(400,'Provide 1-100 exact messageIds and a reason up to 512 characters');
-    const rows=[...new Set(input.messageIds)].map(id=>{const row=this.state.messages[id];if(!row)throw bad(404,'Message not found');if(!equal(row.to,who))throw bad(403,'Only the recipient can archive this message');if(!['completed','failed','interrupted','expired'].includes(this.state.jobs[id]?.status)||!['completed','replied','failed','interrupted','expired'].includes(row.status))throw bad(409,'Only terminal messages may be archived; active/unknown/unconfirmed tasks remain visible');return row;});
+    const rows=[...new Set(input.messageIds)].map(id=>{const row=this.state.messages[id];if(!row)throw bad(404,'Message not found');if(!equal(row.to,who))throw bad(403,'Only the recipient can archive this message');if(!this.ownerReviewed(row)&&(!['completed','failed','interrupted','expired'].includes(this.state.jobs[id]?.status)||!['completed','replied','failed','interrupted','expired'].includes(row.status)))throw bad(409,'Only terminal messages may be archived; active/unknown/unconfirmed tasks remain visible');return row;});
     for(const row of rows)if(!row.archivedAt){const mutable=this.mutable(row.id);mutable.archivedAt=new Date().toISOString();mutable.archiveReason=input.reason;}
     this.save();return {archivedMessageIds:rows.map(row=>row.id),consumptionUnchanged:true,receipt:this.receipt(who,null)};
   }
@@ -566,8 +597,10 @@ export class PeerRouter {
     const pendingDecision = new Set(Object.values(this.state.decisions).filter(row => !['answered', 'cancelled', 'expired'].includes(row.status)).flatMap(row => [row.messageId, row.answerMessageId]).filter(Boolean));
     const blocker = message => {
       const job = jobs[message.id];
-      if (!job || !DELETABLE_JOB.has(job.status)) return `job is ${job?.status ?? 'missing'}`;
-      if (!DELETABLE_MESSAGE.has(message.status) && !(message.status === 'delivered' && input.includeUnacknowledged === true)) return message.status === 'delivered' ? 'delivered but never acknowledged (use includeUnacknowledged)' : `message is ${message.status}`;
+      // An unknown outcome may go only after the owner has recorded a conclusion for it.
+      const reviewed = !!job && this.ownerReviewed(message);
+      if (!job || !(DELETABLE_JOB.has(job.status) || reviewed)) return job?.status === 'unknown' ? 'outcome unknown and not reviewed by the owner' : `job is ${job?.status ?? 'missing'}`;
+      if (!reviewed && !DELETABLE_MESSAGE.has(message.status) && !(message.status === 'delivered' && input.includeUnacknowledged === true)) return message.status === 'delivered' ? 'delivered but never acknowledged (use includeUnacknowledged)' : `message is ${message.status}`;
       if (message.pendingTurnChecks?.length) return 'reply evidence is still being captured';
       if (pendingDecision.has(message.id)) return 'a pending decision refers to it';
       if (protectedThreads.includes(message.from.threadId) || protectedThreads.includes(message.to.threadId)) return 'protected chat';
@@ -690,6 +723,7 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         case '/v1/relay/outbound': return reply(200, router.remote.outbound(data));
         case '/v1/relay/inbound': return reply(200, await router.remote.inbound(data));
         case '/v1/relay/nodes': return reply(200, router.remote.nodes());
+        case '/v1/relay/state': return reply(200, { state: router.remote.stateSummary({ level: router.remote.controllerLevel(data.controller) }) });
         case '/v1/relay/thread': return reply(200, await router.remote.readThread(data));
         case '/v1/relay/threads': {
           if (data.app !== undefined && !['codex','claude','deepseek','antigravity'].includes(data.app)) throw bad(400, 'Unknown app');
@@ -727,6 +761,7 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         case '/v1/archive-messages':return reply(200,router.archiveMessages(data));
         // Owner maintenance for the CLI and console; deliberately absent from the MCP tool catalog.
         case '/v1/admin/delete-messages':return reply(200,router.deleteMessages(data));
+        case '/v1/admin/review-message':return reply(200,router.reviewMessage(data));
         case '/v1/decisions': return reply(200, { decisions: Object.values(router.state.decisions).filter(row => equal(row.to, address(data.who)) && (!data.status || row.status === data.status)) });
         case '/v1/outbox': return reply(200, router.outbox(data));
         case '/v1/queue': return reply(200,{messages:Object.values(router.state.messages).map(m=>router.delivery(m)).reverse()});
