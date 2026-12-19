@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { backoffMs, childEnvironment, matchesScript, serviceProcess, shouldRecover, restoreAppState, requireProcessSnapshot, installedDesktopExecutable,runningDesktopCandidates,startBlocker,confirmUnhealthy } from './supervisor-policy.mjs';
+import { backoffMs, childEnvironment, matchesScript, serviceProcess, shouldRecover, restoreAppState, requireProcessSnapshot, installedDesktopExecutable,runningDesktopCandidates,startBlocker,confirmUnhealthy,NATIVE_PROBE,nativeProbeDue,reportProbeFailure } from './supervisor-policy.mjs';
 import { codexMcp } from '../adapters/codex/codex-mcp-control.mjs';
 import { lifecycle } from '../adapters/claude/claude-lifecycle.mjs';
 import {coordinator} from '../compat/compatibility.mjs';
@@ -72,7 +72,7 @@ export class Supervisor {
     this.state={pid:process.pid,logonId,startedAt:new Date().toISOString(),lastTickAt:Date.now(),services:{},apps:{},paused:false,recoveries:previous.recoveries??0};
     this.services=new Map(SERVICES.filter(service=>(service.name!=='deepseek'||config.apps.deepseek)&&(service.name!=='antigravity'||config.services?.antigravity?.enabled)).map(service=>[service.name,{...service,failures:0,restarts:previous.services?.[service.name]?.restarts??0,nextStart:0,startedAt:Date.now(),retired:new Map()}]));
     this.apps=new Map(Object.entries(config.apps).map(([name,value])=>[name,restoreAppState(name,value,previous.apps,previous.logonId===logonId)]));
-    this.ticking=false;this.lastDeepProbe=0;this.deepBusy=false;this.nativeFailures={codex:0,claude:0,deepseek:0};this.appWatcher=null;this.appWatcherKey='';
+    this.ticking=false;this.lastDeepProbe=0;this.deepBusy=false;this.nativeFailures={codex:0,claude:0,deepseek:0};this.nativeProbes={};this.appWatcher=null;this.appWatcherKey='';
     this.terminated=new Map();
   }
   persist(){
@@ -246,20 +246,29 @@ export class Supervisor {
     }catch(error){record('desktop.installation_refresh_failed',{error:error.message});}
   }
   async nativeProbe(rows){
-    if(this.deepBusy||Date.now()-this.lastDeepProbe<30000)return;
+    if(this.deepBusy||Date.now()-this.lastDeepProbe<NATIVE_PROBE.failingIntervalMs)return;
     this.deepBusy=true;this.lastDeepProbe=Date.now();
     try{
       for(const app of ['codex','claude','deepseek']){
         const service=this.services.get(app);if(!this.apps.get(app)?.pid||service.state!=='healthy'||Date.now()-service.startedAt<30000)continue;
         const transition=coordinator.state().apps[app]?.transition;
         if(transition?.phase==='waitingIdle'){try{await activateProfile(app,transition.to);}catch(error){service.nativeError=error.code??'ACTIVATION_DEFERRED';}continue;}
-        try{await request(sourcePath(ROOT,service.connection),'/v1/threads?limit=1','GET',undefined,12000);this.nativeFailures[app]=0;}
+        const probe=this.nativeProbes[app]??={lastAt:0,slowReportedAt:0};
+        if(!nativeProbeDue({lastAt:probe.lastAt,failures:this.nativeFailures[app]},Date.now()))continue;
+        const started=Date.now();probe.lastAt=started;
+        try{
+          await request(sourcePath(ROOT,service.connection),'/v1/threads?limit=1','GET',undefined,NATIVE_PROBE.timeoutMs[app]);
+          const durationMs=Date.now()-started;
+          if(this.nativeFailures[app])record('native.probe_recovered',{app,failures:this.nativeFailures[app],durationMs});
+          else if(durationMs>=NATIVE_PROBE.slowMs&&started-probe.slowReportedAt>=NATIVE_PROBE.slowReportMs){probe.slowReportedAt=started;record('native.probe_slow',{app,durationMs});}
+          this.nativeFailures[app]=0;delete service.nativeError;
+        }
         catch(error){
-          const failures=++this.nativeFailures[app];record('native.probe_failed',{app,failures,error:error.message});
+          const failures=++this.nativeFailures[app];if(reportProbeFailure(failures))record('native.probe_failed',{app,failures,durationMs:Date.now()-started,error:error.message});
           service.nativeError=error.code??'TRANSPORT_UNAVAILABLE';
           // Protocol/version failures are not repaired by restarting services or pages.
           // Process/HTTP watchdog recovery remains independent of native compatibility.
-          if(failures>=3)record('native.repair_deferred',{app,code:service.nativeError,reason:'Use compatibility doctor/idle activation; no GUI refresh performed'});
+          if(failures===3||(failures>3&&reportProbeFailure(failures)))record('native.repair_deferred',{app,code:service.nativeError,reason:'Use compatibility doctor/idle activation; no GUI refresh performed'});
         }
       }
     }finally{this.deepBusy=false;}

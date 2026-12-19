@@ -89,3 +89,15 @@ test('the watchdog restarts the supervisor only after repeated failed health che
   assert.equal(await confirmUnhealthy(async()=>{calls++;throw Error('timeout');},{sleep}),true);
   assert.equal(calls,3);
 });
+
+test('native probes give Codex a list budget above its measured 14-16 s and pace healthy desktops',async()=>{
+  const {NATIVE_PROBE,nativeProbeDue,reportProbeFailure}=await import('../../src/supervisor/supervisor-policy.mjs');
+  assert.ok(NATIVE_PROBE.timeoutMs.codex>=30000);
+  assert.equal(NATIVE_PROBE.timeoutMs.claude,12000);
+  const now=1_000_000;
+  assert.equal(nativeProbeDue(undefined,now),true);
+  assert.equal(nativeProbeDue({lastAt:now-60000,failures:0},now),false,'a healthy desktop waits for the longer interval');
+  assert.equal(nativeProbeDue({lastAt:now-NATIVE_PROBE.healthyIntervalMs,failures:0},now),true);
+  assert.equal(nativeProbeDue({lastAt:now-NATIVE_PROBE.failingIntervalMs,failures:2},now),true,'a failing desktop is rechecked sooner');
+  assert.deepEqual([1,2,3,4,19,20,21,40].map(reportProbeFailure),[true,true,true,false,false,true,false,true]);
+});
