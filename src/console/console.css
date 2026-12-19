@@ -112,6 +112,8 @@ i svg { width: 18px; height: 18px; }
 .space-map .count rect { fill: var(--wire); }
 .space-map .count.remote rect { fill: var(--remote); }
 .space-map .count.bad rect { fill: var(--bad); }
+.space-map .count.unread rect { fill: none; stroke: var(--line-strong); }
+.space-map .count.unread text { fill: var(--sub); font-weight: 600; }
 .space-map .count text { font-size: 10.5px; font-weight: 700; fill: var(--on-ink); }
 
 .space-map .flow .hit { fill: none; stroke: transparent; stroke-width: 14; }
@@ -119,7 +121,6 @@ i svg { width: 18px; height: 18px; }
 .space-map .flow.wire .line { stroke: var(--wire); }
 .space-map .flow.remote .line { stroke: var(--remote); }
 .space-map .flow.bad .line { stroke: var(--bad); }
-.space-map .flow.ok .line { stroke: var(--ok); }
 .space-map .flow.live .line { stroke-dasharray: 7 6; animation: flow-run 1.1s linear infinite; }
 @keyframes flow-run { to { stroke-dashoffset: -13; } }
 .space-map .flow:hover .line, .space-map .flow.lit .line { stroke-width: calc(var(--sw, 1.5) * 1px + 1.6px); }

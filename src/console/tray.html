@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'"><title>Bridge 状态</title>
+<!DOCTYPE html><html lang="zh-CN" data-view="tray"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"><title>Bridge 状态</title>
 <link rel="stylesheet" href="tokens.css">
 <style>
 *{box-sizing:border-box}html,body{height:100%}
@@ -18,4 +18,7 @@ footer{display:flex;gap:8px;margin-top:auto}button{cursor:pointer;border:0;borde
 <section><div><small>在途</small><b id="pending">—</b></div><div><small>已读</small><b id="read">—</b></div><div><small>需检查</small><b id="issues">—</b></div></section>
 <ul id="apps"></ul>
 <ul id="relay" hidden></ul>
-<footer><button id="open">打开协作空间</button><button id="quit">退出控制台</button></footer></body></html>
+<footer><button id="open">打开协作空间</button><button id="quit">退出控制台</button></footer>
+<script src="bridge-tauri.js"></script>
+<script src="tray-view.js"></script>
+</body></html>

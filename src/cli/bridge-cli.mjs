@@ -103,8 +103,16 @@ export async function main(args){
   if(app&&!['codex','claude','antigravity'].includes(app))throw compatError('INVALID_ARGUMENT','--app must be codex, claude or antigravity');
   if(app==='antigravity'&&args[0]!=='doctor')throw compatError('INVALID_ARGUMENT','Antigravity is gated by contract probes, not compatibility profiles; use doctor --app antigravity');
   if(args[0]==='console'){
-   const {default:electron}=await import('electron').catch(()=>{throw Error('Install the optional Electron dependency to open the console.');});
    const env={...process.env, DESKTOP_BRIDGE_NODE:process.execPath};
+   // The Tauri host, once built (npm run build:console), replaces Electron: it stays in the
+   // tray on its own, so this command returns as soon as it has started.
+   const host=sourcePath(ROOT,'runtime/windows/console-shell/bridge-console.exe');
+   if(!args.includes('--electron')&&fs.existsSync(host)){
+    env.DESKTOP_BRIDGE_CONSOLE_HOST=path.join(ROOT,'src','console','host.cjs');
+    spawn(host,[],{detached:true,stdio:'ignore',env}).unref();
+    return;
+   }
+   const {default:electron}=await import('electron').catch(()=>{throw Error('Build the console host (npm run build:console) or install the optional Electron dependency to open the console.');});
    delete env.ELECTRON_RUN_AS_NODE;
    const child=spawn(electron,[path.join(ROOT,'src','console','main.cjs')],{stdio:'inherit',env,windowsHide:true});
    process.exitCode=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>resolve(code??1));});

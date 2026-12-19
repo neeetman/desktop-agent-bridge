@@ -411,16 +411,25 @@ function countPill(x, y, n, tone) {
   const w = n > 99 ? 28 : n > 9 ? 23 : 18;
   return '<g class="count ' + tone + '"><rect x="' + (x - w) + '" y="' + (y - 8) + '" width="' + w + '" height="16" rx="8"/><text x="' + (x - w / 2) + '" y="' + (y + 4) + '" text-anchor="middle">' + n + "</text></g>";
 }
+// Quiet lines (nothing on its way, nothing to check) appear only for a selection, and then
+// only the most recent few: a session that has talked to forty others is not forty lines.
+const QUIET_LINES = 12;
+function drawnFlows(model, focus) {
+  const quiet = model.flows.filter((flow) => flow.quiet && focus?.flows.has(flow.key)).sort((a, b) => b.last.localeCompare(a.last));
+  const keep = new Set(quiet.slice(0, QUIET_LINES).map((flow) => flow.key));
+  return { flows: model.flows.filter((flow) => !flow.quiet || keep.has(flow.key)), omitted: quiet.length - keep.size };
+}
 function chipSvg(chip, focus) {
   const cls = ["seat", chip.issue ? "has-issue" : chip.pending ? "has-pending" : "", chip.remote ? "remote" : "",
     state.sel?.type === "session" && state.sel.key === chip.key ? "sel" : "", focus && !focus.places.has(chip.key) ? "dim" : ""].filter(Boolean).join(" ");
-  const note = chip.issue ? chip.issue + " 条需检查" : chip.pending ? chip.pending + " 条在途" : chip.total + " 条消息";
-  const cy = chip.y + chip.h / 2, room = chip.w - 30 - (chip.issue || chip.pending ? 26 : chip.worker ? 14 : 0);
+  const note = chip.issue ? chip.issue + " 条需检查" : chip.pending ? chip.pending + " 条在途" : chip.unread ? chip.unread + " 条未读" : chip.total + " 条消息";
+  const cy = chip.y + chip.h / 2, room = chip.w - 30 - (chip.issue || chip.pending || chip.unread ? 32 : chip.worker ? 14 : 0);
   return '<g class="' + cls + '" data-session="' + esc(chip.key) + '" tabindex="0" role="button" aria-label="' + esc(appName(chip.app) + " 会话 " + shortId(chip.threadId) + "，" + note) + '">' +
     '<rect x="' + chip.x + '" y="' + chip.y + '" width="' + chip.w + '" height="' + chip.h + '" rx="8"/>' +
     '<line class="tick" data-hue="' + esc(meta(chip.app).hue) + '" x1="' + (chip.x + 9) + '" y1="' + (cy - 7) + '" x2="' + (chip.x + 9) + '" y2="' + (cy + 7) + '"/>' +
     '<text class="id" x="' + (chip.x + 18) + '" y="' + (cy + 4) + '">' + svgEsc(clip(shortId(chip.threadId), Math.max(4, Math.floor(room / 7)))) + "</text>" +
     (chip.issue ? countPill(chip.x + chip.w - 6, cy, chip.issue, "bad") : chip.pending ? countPill(chip.x + chip.w - 6, cy, chip.pending, chip.remote ? "remote" : "wire")
+      : chip.unread ? countPill(chip.x + chip.w - 6, cy, chip.unread, "unread") + "<title>" + chip.unread + " 条已投递、尚未读取</title>"
       : chip.worker ? '<circle class="live" cx="' + (chip.x + chip.w - 12) + '" cy="' + cy + '" r="3"><title>MCP 进程在线</title></circle>' : "") + "</g>";
 }
 function moreSvg(more, focus, target) {
@@ -436,9 +445,10 @@ function spaceSvg(model) {
   // Zones
   parts.push('<rect class="zone" x="' + local.x + '" y="' + local.y + '" width="' + local.w + '" height="' + local.h + '" rx="14"/>' +
     '<text class="zone-name" x="' + (local.x + 16) + '" y="' + (local.y + 27) + '">本机' + (relay?.self?.name ? " · " + svgEsc(clip(relay.self.name, 20)) : "") + "</text>" +
-    '<text class="zone-sub" x="' + (local.x + local.w - 16) + '" y="' + (local.y + 27) + '" text-anchor="end">' + svgEsc(down ? "路由离线，消息暂停流转" : model.sessions + " 个会话 · " + state.rows.length + " 条消息") + "</text>");
+    '<text class="zone-sub" x="' + (local.x + local.w - 16) + '" y="' + (local.y + 27) + '" text-anchor="end">' + svgEsc(down ? "路由离线，消息暂停流转" : (model.seated < model.sessions ? "显示 " + model.seated + " / " : "") + model.sessions + " 个会话 · " + state.rows.length + " 条消息") + "</text>");
   // Flows are drawn over the zones and docks but under every session, the gate and the router.
-  for (const flow of model.flows) {
+  const drawn = drawnFlows(model, focus);
+  for (const flow of drawn.flows) {
     const cls = ["flow", flow.tone, flow.live ? "live" : "", focus && !focus.flows.has(flow.key) ? "dim" : "", sel?.type === "flow" && sel.key === flow.key ? "sel" : "", focus?.flows.has(flow.key) ? "lit" : ""].filter(Boolean).join(" ");
     lines.push('<g class="' + cls + '" data-flow="' + esc(flow.key) + '" tabindex="0" role="button" aria-label="' + esc(flow.ends.map(placeLabel).join(" 与 ") + " 之间 " + flow.count + " 条消息") + '">' +
       '<path class="hit" d="' + flow.d + '"/><path class="line" data-sw="' + flow.weight + '" d="' + flow.d + '"/></g>');
@@ -500,7 +510,7 @@ function spaceSvg(model) {
   }
   parts.push(...lines, ...seats);
   // Messages standing on their lines: the position is the stage.
-  for (const flow of model.flows) {
+  for (const flow of drawn.flows) {
     for (const packet of flow.packets) {
       const single = packet.ids.length === 1, hit = focus?.ids.size ? packet.ids.some((id) => focus.ids.has(id)) : false;
       const cls = ["packet", packet.tone, packet.moving ? "moving" : "", focus && !focus.flows.has(flow.key) ? "dim" : "", hit ? "sel" : ""].filter(Boolean).join(" ");

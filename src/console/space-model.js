@@ -96,17 +96,27 @@
     return { segs: [[a, { x: a.x + k, y: a.y }, { x: b.x + k, y: b.y }, b]], forward: true };
   }
 
+  // A real queue holds weeks of sessions. Only the ones that matter now get a seat: those
+  // with a message on its way, to check or unread, a live MCP process, or recent traffic.
+  // A box with none of those still shows its latest few so it is never blank.
+  const ACTIVE_WINDOW_MS = 12 * 60 * 60 * 1000;
+  const byUrgency = (p, q) => (q.pending + q.issue) - (p.pending + p.issue) || q.unread - p.unread || Number(q.worker) - Number(p.worker) || q.last.localeCompare(p.last);
+  function seated(sessions) {
+    const sorted = [...sessions].sort(byUrgency), active = sorted.filter((item) => item.active);
+    return active.length ? active : sorted.slice(0, 3);
+  }
+
   // Session chips inside a box (an app dock or a remote machine). Busiest first; the
-  // overflow collapses into one "+N" chip that keeps their flows attached.
+  // rest collapse into one "+N" chip that keeps their flows attached.
   function placeChips(box, headerH, sessions, remote) {
     const padX = 12, gap = 8, chipH = 28;
     const cols = box.w >= 430 ? 3 : box.w >= 250 ? 2 : 1;
     const chipW = (box.w - padX * 2 - gap * (cols - 1)) / cols;
     const fit = Math.max(1, Math.floor((box.h - headerH - 6) / (chipH + gap)));
     const capacity = cols * fit;
-    const sorted = [...sessions].sort((p, q) => (q.pending + q.issue) - (p.pending + p.issue) || Number(q.worker) - Number(p.worker) || q.last.localeCompare(p.last));
-    const shown = sorted.length > capacity ? sorted.slice(0, capacity - 1) : sorted;
-    const hidden = sorted.slice(shown.length);
+    const sorted = [...sessions].sort(byUrgency), wanted = seated(sessions);
+    const shown = wanted.length < sorted.length || wanted.length > capacity ? wanted.slice(0, Math.max(1, capacity - 1)) : wanted;
+    const hidden = sorted.filter((item) => !shown.includes(item));
     const slot = (i) => ({ x: box.x + padX + (i % cols) * (chipW + gap), y: box.y + headerH + Math.floor(i / cols) * (chipH + gap), w: chipW, h: chipH });
     const chips = shown.map((session, i) => ({ ...session, ...slot(i), remote }));
     const more = hidden.length ? { ...slot(shown.length), count: hidden.length, keys: hidden.map((session) => session.key),
@@ -122,7 +132,7 @@
     // 1. Sessions seen in the queue, plus live MCP workers that have not messaged yet.
     const sessions = new Map();
     const session = (place) => {
-      if (!sessions.has(place.key)) sessions.set(place.key, { ...place, last: "", total: 0, pending: 0, issue: 0, worker: false });
+      if (!sessions.has(place.key)) sessions.set(place.key, { ...place, last: "", total: 0, pending: 0, issue: 0, unread: 0, worker: false, active: false });
       return sessions.get(place.key);
     };
     for (const row of rows) {
@@ -135,6 +145,8 @@
         if (row.review) continue;
         if (PENDING.includes(row.stage)) item.pending++;
         if (ISSUE.includes(row.stage)) item.issue++;
+        // A delivered message waits at its recipient: that is where it is counted.
+        if (row.stage === "delivered" && address === row.to) item.unread++;
       }
     }
     for (const worker of input.workers ?? []) {
@@ -142,6 +154,8 @@
       session(locate({ app: worker.app, threadId: worker.threadId })).worker = true;
     }
     const all = [...sessions.values()];
+    const since = new Date((input.now ?? Date.now()) - ACTIVE_WINDOW_MS).toISOString();
+    for (const item of all) item.active = item.pending + item.issue + item.unread > 0 || item.worker || item.last >= since;
 
     // 2. Zones. Remote machines take a column on the right; the relay gate stands between.
     const remoteIds = [...new Set(all.filter((item) => item.node).map((item) => item.node))];
@@ -164,7 +178,10 @@
     const dockW = (area.w - gap * (cols - 1)) / cols, dockH = (area.h - gap * (rowCount - 1)) / rowCount;
     // In a single column a dock is as tall as its sessions need; spare height is shared out.
     const chipCols = dockW >= 430 ? 3 : dockW >= 250 ? 2 : 1, rowH = 36, base = dockHead + 6 + rowH;
-    const wants = appIds.map((id) => Math.max(0, Math.ceil(all.filter((item) => !item.node && item.app === id).length / chipCols) - 1));
+    const wants = appIds.map((id) => {
+      const mine = all.filter((item) => !item.node && item.app === id), seats = seated(mine).length;
+      return Math.max(0, Math.ceil((seats + (seats < mine.length ? 1 : 0)) / chipCols) - 1);
+    });
     const spare = area.h - gap * (appIds.length - 1) - base * appIds.length;
     let extraRows = wants.map(() => 0);
     if (cols === 1 && spare > 0) {
@@ -238,15 +255,17 @@
         const port = (from, other) => (from.left === undefined ? from : { ...from, x: from.remote || (!other.remote && other.x < from.x - 60) ? from.left : from.right });
         const path = route(port(a, b), port(b, a), gate);
         flows.set(key, { key, ends: [from.key, to.key].sort(), segs: path.segs, d: pathOf(path.segs), cross: !!a.remote !== !!b.remote, forward: path.forward,
-          count: 0, pending: 0, issue: 0, unread: 0, ids: [], marks: new Map(), first: a });
+          count: 0, pending: 0, issue: 0, unread: 0, last: "", ids: [], marks: new Map(), first: a });
       }
       const flow = flows.get(key);
       flow.count++;
       flow.ids.push(row.id);
+      if (String(row.createdAt ?? "") > flow.last) flow.last = String(row.createdAt ?? "");
       const position = stagePosition(row);
       if (!position) continue;
+      // Delivered messages have arrived: they are counted at the recipient, not marked on the line.
+      if (position.tone === "ok") { flow.unread++; continue; }
       if (position.tone === "bad") flow.issue++;
-      else if (position.tone === "ok") flow.unread++;
       else flow.pending++;
       // The path was drawn from one end; a message sent from the other end runs backwards.
       const t = (flow.first === a) === flow.forward ? position.t : 1 - position.t;
@@ -256,12 +275,15 @@
     }
     const list = [...flows.values()].map((flow) => {
       const { marks, segs, first, forward, ...rest } = flow;
-      return { ...rest, tone: flow.issue ? "bad" : flow.pending ? (flow.cross ? "remote" : "wire") : flow.unread ? "ok" : "rest",
-        live: flow.pending > 0, weight: round(1.2 + Math.min(2.6, Math.log2(flow.count) * 0.7)),
+      // A quiet flow has nothing on its way and nothing to check. The view draws it only for
+      // a selection, so the space shows what is happening and not everything that ever did.
+      return { ...rest, tone: flow.issue ? "bad" : flow.pending ? (flow.cross ? "remote" : "wire") : "rest",
+        live: flow.pending > 0, quiet: !flow.issue && !flow.pending, weight: round(1.4 + Math.min(1.4, Math.log2(flow.count) * 0.35)),
         packets: [...marks.values()].map((mark) => ({ ...mark, x: round(mark.x), y: round(mark.y) })) };
     }).sort((p, q) => Number(p.tone !== "rest") - Number(q.tone !== "rest"));
 
-    return { width: W, height: H, local, gate, hub, docks, zones, overflow, ghost, flows: list, sessions: all.length };
+    const seatCount = [...docks, ...zones].reduce((sum, box) => sum + box.chips.length, 0);
+    return { width: W, height: H, local, gate, hub, docks, zones, overflow, ghost, flows: list, sessions: all.length, seated: seatCount };
   }
 
   return { build, belt, stagePosition, locate, shortId, BELT, PENDING, ISSUE };

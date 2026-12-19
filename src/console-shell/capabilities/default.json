@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The console pages may listen for host events. Everything else goes through the host's own commands.",
+  "windows": ["main", "tray"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

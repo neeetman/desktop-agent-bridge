@@ -142,24 +142,20 @@ test('relay-link and accepted stages count as pending for the tray', () => {
   assert.ok(!view.PENDING_STAGES.includes('delivered'));
 });
 
-// main.cjs: the exposure editor writes only after validation, an unchanged base
+// console-core.cjs: the exposure editor writes only after validation, an unchanged base
 // revision and an explicit confirmation.
 function mainFixture(root, {confirmed = true} = {}) {
   const dialogs = [];
   const context = {
     __dirname: consoleDir, process, console, URL, AbortSignal, Buffer,
     fetch: async () => { throw Error('router offline'); },
-    require(name) {
-      if (name === 'electron') return {
-        app: {isPackaged: false, setName() {}, setPath() {}, getPath: () => os.tmpdir(), requestSingleInstanceLock: () => false, quit() {}},
-        nativeTheme: {}, dialog: {showMessageBox: async (_window, options) => { dialogs.push(options); return {response: confirmed ? 1 : 0}; }},
-      };
-      return require(name);
-    },
+    require, module: {},
+    shell: {confirm: async (title, detail) => { dialogs.push({title, detail}); return confirmed; }},
   };
-  const source = fs.readFileSync(path.join(consoleDir, 'main.cjs'), 'utf8').replace(
-    /const root = app\.isPackaged[\s\S]*?;\n/, `const root = ${JSON.stringify(root)};\n`);
-  vm.runInNewContext(source + '\nglobalThis.api={relayExposure,relayStatus,beginMaintenance,status:()=>updating};', context, {importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER});
+  const source = fs.readFileSync(path.join(consoleDir, 'console-core.cjs'), 'utf8').replace(
+    /const root = process\.env\.DESKTOP_BRIDGE_ROOT[^\n]*\n/, `const root = ${JSON.stringify(root)};\n`);
+  assert.match(source, new RegExp('const root = ' + JSON.stringify(root).replace(/[\\.]/g, '\\$&')));
+  vm.runInNewContext(source + '\nattach(shell);globalThis.api={relayExposure,relayStatus,beginMaintenance,status:()=>updating};', context, {importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER});
   return {...context.api, dialogs};
 }
 function tempRoot() {

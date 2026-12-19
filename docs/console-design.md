@@ -21,10 +21,15 @@
 | 投递中、等待确认 | 本机消息在中点；跨机消息在发出方与关口之间 |
 | 已交给中继 | 正好站在关口上 |
 | 对方已接收 | 关口与对方会话之间 |
-| 已投递（未读） | 贴着接收方，空心圆 |
+| 已投递（未读） | 不在线上：记在接收方会话的未读数里 |
 | 失败 / 结果未知 | 红点；对方节点拒收时停在对方一侧，其他情况停在中点 |
 
-线的颜色只表示三件事：蓝色是本机在途，青色是跨机在途，红色是需要检查；已经送达并读过的线是灰色。在途的线是流动的虚线（系统开启“减少动态效果”时静止）。
+**默认只画正在发生的事。** 真实队列里有几周的历史（实测 51 个会话、1500 条消息），全画出来是一团线。所以：
+
+- 线只画两种：有消息在途的（蓝色是本机，青色是跨机，流动的虚线），和有消息需要检查的（红色）。
+- 已投递但还没读的消息不画线，记在接收方会话上，是一个描边的数字。
+- 已读、已回复的往来不画。选中一个会话、应用或机器时，才显示它最近的 12 条往来线。
+- 会话只有在途、需检查、未读、MCP 进程在线或 12 小时内有消息时才单独占一个节点，其余合并成“另有 N 个会话”。
 
 布局由 `space-model.js` 计算。它是纯函数，不依赖 DOM，手机控制端可以直接复用。
 
@@ -58,18 +63,39 @@
 
 ## 外壳
 
-渲染层只通过 `window.bridge` 取数据，不直接使用 Electron API。目前的外壳是 Electron（`main.cjs`、`preload.cjs`、`tray.*`）。
+渲染层只通过 `window.bridge` 取数据，不使用任何外壳的 API。与外壳无关的逻辑（读 router / supervisor、调用 CLI、适配包验收与导入、暴露清单、后台检查）都在 `console-core.cjs`，两个外壳共用它。
 
-所有者已决定改用 Tauri（Rust + 系统 WebView2），原因是内存和可移植性。迁移前的实测：打包的 Electron 控制台常驻 4 个进程，工作集约 218 MB，私有内存约 277 MB，打包目录 357 MB。
+| 外壳 | 文件 | 说明 |
+|---|---|---|
+| Tauri（首选） | `src/console-shell/`（Rust）、`host.cjs`、`bridge-tauri.js` | `npm run build:console` 构建后，`desktop-agent-bridge console` 自动使用它 |
+| Electron（后备） | `main.cjs`、`preload.cjs`、`tray.cjs`、`tray-preload.cjs` | 没有构建 Tauri 宿主时使用；`console --electron` 可强制使用 |
 
-计划中的迁移方式（尚未实施）：
+### Tauri 外壳的结构
 
-1. **Tauri 宿主只做窗口相关的事**：窗口与 Mica、托盘图标和弹出面板、系统通知、确认框和选目录对话框、登录启动项。窗口关闭后销毁 WebView，只留宿主进程。
-2. **现有 Node 逻辑保留为旁路进程**：`main.cjs` 里读取 router / supervisor、调用 CLI、适配包验收与导入、暴露清单保存等逻辑搬到一个不依赖 Electron 的 `console-host`，由宿主启动，经标准输入输出收发 JSON 请求。它不监听任何端口，所以没有 DNS rebinding 和跨站请求的问题；router 令牌只在这个进程里，不进入页面。
-3. **页面侧加一层适配**：用 Tauri 的 `invoke` 实现同名的 `window.bridge` 方法，`renderer.js` 不改。
-4. **后台任务**（未知构建自动验收、投递卡住提醒、DeepSeek 自检）随旁路进程运行，通知经宿主发出。
+- **宿主 `bridge-console.exe`**（约 4 MB）只做外壳的事：窗口、托盘图标和面板、确认框与选目录、系统通知、剪贴板、登录启动项、单实例。
+- **旁路进程 `host.cjs`**（Node）加载 `console-core.cjs`，与宿主经标准输入输出收发按行分隔的 JSON。它不监听任何端口，所以不存在 DNS rebinding 或跨站请求的问题；router 令牌只在这个进程里，不进入宿主，更不进入页面。后台检查（未知构建自动验收、投递卡住提醒、DeepSeek 自检）也在这里运行。
+- **页面适配 `bridge-tauri.js`** 用宿主的命令实现同名的 `window.bridge` 方法；Electron 下它什么也不做。
+- 宿主只转发 `METHODS` 列出的方法名，旁路进程再核对一次；需要所有者确认的操作由旁路进程向宿主发 `confirm`，只有明确的 `true` 才算确认，宿主退出等同拒绝。
+- 关闭主窗口会销毁它的 WebView，只留托盘、宿主和旁路进程；托盘面板也是用时创建、失焦销毁。
 
-需要的工具链：Rust（cargo）和 MSVC 生成工具；发布时要随包提供编译好的宿主，或让安装脚本在本机构建。
+### 实测（2026-12-19，同一台机器，1500 条消息的真实队列）
+
+| | 窗口打开 | 关到托盘 | 磁盘 |
+|---|---|---|---|
+| Electron（打包版） | 约 277 MB 私有内存，4 个进程 | 同左（窗口只是隐藏） | 357 MB |
+| Tauri | 宿主 7 MB + 旁路 79 MB + WebView2 约 250 MB | 宿主 7 MB + 旁路 80 MB | 4 MB（WebView2 用系统自带的） |
+
+窗口打开时两者相当，因为都是 Chromium 内核在渲染；差别在于控制台大部分时间待在托盘里，这时 Tauri 外壳不保留任何 WebView。
+
+### 与 Electron 外壳的差别
+
+- **背景材质默认关闭。** 在 Windows 11 build 26300 上，透明窗口没有画出 Mica，结果是深色页面叠在白色窗口上。设置环境变量 `DESKTOP_BRIDGE_CONSOLE_MATERIAL=mica` 可以打开来试；Electron 外壳的 Mica 正常。
+- **点击系统通知不会打开窗口**（通知插件在桌面端不提供点击回调）。
+- **登录启动项**写的是同一个 `DesktopAgentBridgeConsole`，指向宿主程序，所以在 Tauri 外壳里打开它会取代 Electron 的那一项。
+
+### 构建
+
+需要 Rust（`rustup`，stable-msvc）和 Visual Studio 的 C++ 生成工具。`npm run build:console` 把宿主放到 `runtime/windows/console-shell/`，并在旁边写 `console-shell.json` 记录旁路脚本和 Node 的路径。页面文件在编译时嵌入宿主，所以改了 `src/console/` 的页面要重新构建；`console-core.cjs` 等旁路进程的代码不用。
 
 ## 离线预览
 

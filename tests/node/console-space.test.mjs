@@ -9,6 +9,7 @@ const consoleRoot = new URL('../../src/console/', import.meta.url);
 const Space = require('../../src/console/space-model.js');
 
 const NODE = 'n_abcdefghijklmnopqrstuvwxyz';
+const NOW = Date.parse('2026-12-19T11:00:00Z');
 const local = (app, threadId) => ({app, threadId});
 const remote = (app, threadId) => ({node: NODE, app, threadId});
 const row = (id, from, to, stage, extra = {}) => ({id, from, to, stage, createdAt: '2026-12-19T10:00:0' + (id.length % 10) + 'Z', ...extra});
@@ -32,7 +33,7 @@ test('machines become zones, sessions sit in their app dock and cross-machine fl
     row('m3', remote('codex', 'r-1'), local('claude', 'local_aaaa1111-x'), 'acknowledged'),
     row('m4', {app: 'bridge'}, local('claude', 'local_aaaa1111-x'), 'delivered'),
   ];
-  const model = Space.build({width: 1200, height: 640, rows, apps: [{id: 'codex'}, {id: 'claude'}, {id: 'deepseek'}],
+  const model = Space.build({width: 1200, height: 640, rows, now: NOW, apps: [{id: 'codex'}, {id: 'claude'}, {id: 'deepseek'}],
     nodes: [{nodeId: NODE, name: 'laptop', online: true}], workers: [{app: 'codex', threadId: 'cx-idle'}]});
   assert.deepEqual(model.docks.map(dock => dock.app), ['codex', 'claude', 'deepseek']);
   const seats = dock => model.docks.find(item => item.app === dock).chips.map(chip => chip.threadId);
@@ -54,13 +55,36 @@ test('machines become zones, sessions sit in their app dock and cross-machine fl
 
 test('more sessions than a dock can hold collapse into one seat that keeps their flows and counts', () => {
   const rows = Array.from({length: 40}, (_, i) => row('m' + i, local('claude', 'thread-' + i), local('codex', 'cx-1'), i === 39 ? 'queued' : 'acknowledged'));
-  const model = Space.build({width: 900, height: 420, rows, apps: [{id: 'codex'}, {id: 'claude'}], nodes: []});
+  const model = Space.build({width: 900, height: 420, rows, now: NOW, apps: [{id: 'codex'}, {id: 'claude'}], nodes: []});
   const claude = model.docks.find(dock => dock.app === 'claude');
   assert.ok(claude.more, 'overflow seat exists');
   assert.equal(claude.chips.length + claude.more.count, 40);
   assert.equal(claude.chips[0].threadId, 'thread-39', 'the session with a message on its way comes first');
   assert.equal(model.flows.reduce((sum, flow) => sum + flow.count, 0), 40, 'every message is still on some line');
   assert.ok(model.ghost, 'without other machines the remote column is an invitation, not a zone');
+});
+
+test('a long history stays out of the picture: only sessions and lines that matter now are drawn', () => {
+  const old = (id, from, to, stage) => ({...row(id, from, to, stage), createdAt: '2026-11-02T08:00:00Z'});
+  const rows = [
+    ...Array.from({length: 30}, (_, i) => old('h' + i, local('claude', 'old-' + i), local('codex', 'cx-old-' + (i % 5)), 'acknowledged')),
+    row('live', local('claude', 'now-1'), local('codex', 'cx-now'), 'dispatching'),
+    old('lost', local('claude', 'old-3'), local('codex', 'cx-old-3'), 'unknown'),
+    old('waiting', local('codex', 'cx-old-1'), local('claude', 'old-7'), 'delivered'),
+  ];
+  const model = Space.build({width: 1200, height: 640, rows, now: NOW, apps: [{id: 'codex'}, {id: 'claude'}], nodes: []});
+  const claude = model.docks.find(dock => dock.app === 'claude');
+  assert.deepEqual(claude.chips.map(chip => chip.threadId), ['now-1', 'old-3', 'old-7'], 'on its way, to check, unread: in that order');
+  assert.equal(claude.chips[2].unread, 1, 'a delivered message is counted at its recipient');
+  assert.equal(claude.more.count, 28, 'idle sessions from weeks ago share one seat');
+  assert.equal(model.sessions, 37);
+  const loud = model.flows.filter(flow => !flow.quiet);
+  assert.deepEqual(loud.map(flow => flow.tone).sort(), ['bad', 'wire']);
+  assert.equal(model.flows.flatMap(flow => flow.packets).length, 2, 'no mark for delivered or read messages');
+  assert.ok(model.flows.some(flow => flow.quiet && flow.unread === 1));
+  const idle = Space.build({width: 1200, height: 640, now: NOW, apps: [{id: 'claude'}], nodes: [],
+    rows: Array.from({length: 9}, (_, i) => old('q' + i, local('claude', 'c-' + i), {app: 'bridge'}, 'acknowledged'))});
+  assert.equal(idle.docks[0].chips.length, 3, 'an app with nothing current still shows its latest sessions');
 });
 
 test('the stage belt puts every unfinished or failed message in exactly one cell', () => {
@@ -113,6 +137,7 @@ test('the console opens on the space and explains a selected message where it st
   assert.match(space, new RegExp('data-node="' + NODE + '"'));
   assert.match(space, /class="packet remote moving[^"]*" data-id="msg-1"/, 'the relayed message is marked on its line');
   assert.match(space, /class="packet bad[^"]*" data-id="msg-2"/);
+  assert.equal((space.match(/class="flow /g) ?? []).length, 2, 'only the two lines with something on them are drawn');
   assert.match(f.element('lamps').innerHTML, /中继<\/span><b>1 \/ 1 台在线/);
   assert.match(f.element('belt').innerHTML, /data-stage="relayed"[^>]*><span>已交给中继<\/span><b>1/);
   assert.match(f.element('inspector').innerHTML, /1 条消息结果未知或失败/);
@@ -132,6 +157,51 @@ test('the console opens on the space and explains a selected message where it st
   f.api().page('messages');
   assert.equal(f.element('sheet').hidden, false, 'management pages are sheets over the space');
   assert.match(f.element('rows').innerHTML, /data-id="msg-1"/);
+});
+
+test('the sidecar answers console calls, relays owner questions and refuses unknown methods', async () => {
+  const {PassThrough} = await import('node:stream');
+  const {createHost} = require('../../src/console/host.cjs');
+  const input = new PassThrough(), output = new PassThrough(), lines = [];
+  let buffered = '';
+  output.on('data', chunk => { buffered += chunk; const parts = buffered.split('\n'); buffered = parts.pop(); lines.push(...parts.map(JSON.parse)); });
+  const next = async () => { for (let i = 0; i < 50 && !lines.length; i++) await new Promise(setImmediate); return lines.shift(); };
+  let shell;
+  const host = createHost(input, output, {
+    echo: async (...args) => args,
+    risky: async () => (await shell.confirm('删除？', '细节')) ? 'done' : 'cancelled',
+    broken: async () => { throw Error('router offline'); },
+  });
+  shell = host.shell;
+  input.write('not json\n{"id":1,"method":"echo","args":["a",2]}\n');
+  assert.deepEqual(await next(), {id: 1, result: ['a', 2]});
+  input.write('{"id":2,"method":"constructor"}\n{"id":3,"method":"broken"}\n');
+  assert.deepEqual(await next(), {id: 2, error: 'Unknown console method'});
+  assert.deepEqual(await next(), {id: 3, error: 'router offline'});
+  input.write('{"id":4,"method":"risky"}\n');
+  assert.deepEqual(await next(), {ask: 1, op: 'confirm', title: '删除？', detail: '细节'});
+  input.write('{"answer":1,"value":"yes"}\n');
+  assert.deepEqual(await next(), {id: 4, result: 'cancelled'}, 'only a literal true is a confirmation');
+  input.write('{"id":5,"method":"risky"}\n');
+  assert.equal((await next()).ask, 2);
+  input.end();
+  assert.deepEqual(await next(), {id: 5, result: 'cancelled'}, 'a shell that goes away has not confirmed');
+  shell.notify('标题', '正文');
+  assert.deepEqual(await next(), {op: 'notify', title: '标题', body: '正文'});
+});
+
+test('both shells expose the same bridge and neither hands the page a credential', () => {
+  const methods = source => [...source.matchAll(/^\s+(\w+): (?:\(|\w+ =>)/gm)].map(match => match[1]).sort();
+  const electron = fs.readFileSync(new URL('preload.cjs', consoleRoot), 'utf8');
+  const tauri = fs.readFileSync(new URL('bridge-tauri.js', consoleRoot), 'utf8');
+  const bridge = tauri.slice(tauri.indexOf('window.bridge = {'), tauri.indexOf('// The frameless window'));
+  assert.deepEqual(methods(bridge), methods(electron));
+  const host = fs.readFileSync(new URL('../console-shell/src/main.rs', consoleRoot), 'utf8');
+  const allowed = /const METHODS: &\[&str\] = &\[([\s\S]*?)\];/.exec(host)[1].match(/"[\w-]+"/g).map(JSON.parse).sort();
+  const core = require('../../src/console/console-core.cjs');
+  assert.deepEqual(allowed, Object.keys(core.handlers).sort(), 'the host forwards exactly the methods the core serves');
+  assert.doesNotMatch(host, /connection\.json|Authorization|Bearer|TcpListener|bind\(/, 'the host reads no token and opens no port');
+  assert.doesNotMatch(tauri, /fetch\(|XMLHttpRequest|WebSocket/);
 });
 
 test('the shell hands the renderer only a look: accent colour, material and theme', () => {

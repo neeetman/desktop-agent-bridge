@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
     />
     <title>Desktop Agent Bridge</title>
     <link rel="stylesheet" href="tokens.css" />
@@ -50,11 +50,11 @@
       <section class="space-wrap" aria-label="协作空间：机器、会话和它们之间的消息">
         <div id="space" class="space"></div>
         <div class="legend" aria-hidden="true">
-          <span><i class="key wire"></i>本机消息</span>
-          <span><i class="key remote"></i>跨机消息</span>
+          <span><i class="key wire"></i>本机在途</span>
+          <span><i class="key remote"></i>跨机在途</span>
           <span><i class="key bad"></i>需检查</span>
-          <span><i class="key rest"></i>已送达</span>
-          <span><i class="key dot"></i>消息停在线上的位置就是它所处的阶段</span>
+          <span><i class="key dot"></i>圆点停在线上的位置就是消息所处的阶段</span>
+          <span>只画在途和需检查的消息；点一个会话可看它最近的往来</span>
         </div>
       </section>
       <aside id="inspector" class="inspector" aria-label="检查器" aria-live="polite"></aside>
@@ -244,6 +244,7 @@
         </section>
       </div>
     </aside>
+    <script src="bridge-tauri.js"></script>
     <script src="space-model.js"></script>
     <script src="renderer.js"></script>
   </body>
