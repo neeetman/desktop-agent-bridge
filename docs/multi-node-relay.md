@@ -1,6 +1,6 @@
 # 多机会话通信：中继与控制端协议
 
-状态：**P0 已实现；P1 的 relay-link、router 跨机收发、暴露清单、`bridge_nodes` 与 CLI 已实现并有离线端到端测试；控制端 PWA 与服务器部署尚未完成**。本文定义多台机器之间的会话通信、公网中继和手机控制端的协议与信任边界。实现时以本文为准；与本文冲突的改动应先修订本文。
+状态：**P0 与 P1 已实现并已部署（两台机器经公网中继互通，协议 1）。协议 2（第 6.1、6.4、7.1、8.5、11.4、12 节以及 5.3.2 节：版本协商、状态槽、提醒、统一请求与响应、命令执行结果、推送、控制端换密钥与恢复）是手机控制端的前提，尚未实现**。本文定义多台机器之间的会话通信、公网中继和手机控制端的协议与信任边界。实现时以本文为准；与本文冲突的改动应先修订本文。
 
 本文中的主机名、地址均为示例（`relay.example.net`）。具体部署的服务器地址属于运维配置，不写入仓库。
 
@@ -147,6 +147,17 @@ desktop-agent-bridge relay controller status
 
 状态保存在 `runtime/relay/controller/`（`controller.json` 与名册链），签名计数每次签名后立即保存。
 
+### 5.3.2 控制端更换设备密钥与恢复（协议 2）
+
+iOS 可能清除 PWA 的本地数据，设备签名密钥和加密密钥会随之丢失；passkey 保存在 iCloud 钥匙串中，不受影响。签发名册只需要 passkey，不需要设备密钥，所以可以用 passkey 恢复：
+
+1. PWA 发起一次可发现凭证的 WebAuthn 断言（不带 `allowCredentials`），challenge 为中继在 `challenge` 帧里给出的 `nonce` 对应的 `sha256({"purpose":"dab.recover/1","relayOrigin","nonce"})`。
+2. 登录前发送 `recover.begin {credentialId, webauthn}`。中继在所有 mesh 的**当前**名册里查找登记了这个 `credentialId` 的控制端，用其 COSE 公钥校验断言，然后回 `recover.chains {meshes:[{meshId, chain}]}`。查不到或校验失败一律回 `RECOVER_FAILED`，不区分原因。
+3. PWA 生成新的设备密钥，构造 `version+1` 的名册：删除旧的控制端条目，加入新条目（新的 `devicePub`、`boxPub`、同一个 `passkey`，因此 `controllerId` 会变），用 passkey 签名（第二次生物识别），`sig.controllerId` 写**旧**的 `controllerId`。
+4. 登录前发送 `roster.submit {meshId, chain}`。中继和节点按第 4.3 节校验：签名者是当前名册里的旧条目，passkey 断言有效；新条目的 `addedAt` 为新版本号。中继接受后广播新名册，PWA 再用新设备密钥登录。
+
+主动换密钥（例如怀疑设备被入侵）走同样的第 3、4 步。中继按 `credentialId` 查找控制端只会暴露“这个凭证属于哪个 mesh”，而 `credentialId` 只有持有 passkey 的设备知道。
+
 ### 5.4 吊销
 
 任一有效控制端签发把目标移入 `revoked` 的新名册。节点收到后立即：断开与被吊销成员的会话密钥、拒绝其未处理的命令、在审计日志记录。中继收到新名册后拒绝被吊销成员登录，并删除发给它的未取信封。
@@ -169,6 +180,21 @@ relay  → {"t":"ready","rosterVersion":7,"pending":3}
 
 签名输入为 `canonical({"purpose":"dab.relay-auth/1","relayOrigin","nonce","meshId","id","ts"})`。节点用 Ed25519 签名，控制端用设备签名密钥签名。中继按自己保存的名册校验，拒绝未知、被吊销或时间偏差过大的身份。登录只证明“谁在连接”，不代表任何授权。
 
+#### 6.1.1 版本与能力协商（协议 2）
+
+```text
+relay  → {"t":"challenge","nonce":"...","relayOrigin":"...","protocols":[1,2],"features":["slot","notify","push","recover"]}
+client → {"t":"auth", ..., "protocol":2,"features":["slot","rpc","command"]}
+relay  → {"t":"ready","protocol":2,"rosterVersion":7,"pending":3,
+          "online":[{"id":"n_...","protocol":2,"features":["slot","rpc","command"]}],
+          "push":{"vapidPublicKey":"<P-256 公钥>"}}
+```
+
+- `auth` 不带 `protocol` 时按协议 1 处理：`ready.online` 仍是 ID 数组，中继不会给它投递 v2 信封，也不接受它提交 v2 信封。
+- `protocol` 和 `features` 是签名之外的声明，只影响“对方能处理什么”，不涉及权限；中继原样转发给其他成员。`presence` 帧同样带 `protocol` 与 `features`。
+- 客户端只向声明了相应能力的成员发送新类型的载荷：`rpc`（第 8.5 节的请求与响应）、`command`（执行控制端命令，第 11.4 节）、`slot`（能接收状态槽信封）。对只支持协议 1 的节点继续使用 `query`/`query.result`。
+- `ready.push` 只发给控制端，且仅在中继配置了推送时出现。
+
 ### 6.2 帧
 
 | 帧 | 方向 | 作用 |
@@ -181,8 +207,13 @@ relay  → {"t":"ready","rosterVersion":7,"pending":3}
 | `roster {chain}` | 双向 | 提交新名册，或中继下发缺少的版本 |
 | `roster.get {fromVersion}` | 客户端 → 中继 | 索取指定版本之后的名册链 |
 | `error {code, message, ref}` | 中继 → 客户端 | 非 `put` 帧的失败；`put` 失败用 `rejected` |
-| `push.subscribe {subscription}` | 控制端 → 中继 | 登记 Web Push 订阅 |
+| `push.subscribe {subscription}` | 控制端 → 中继 | 登记 Web Push 订阅（协议 2，第 12.3 节）；回 `push.ok` |
+| `push.unsubscribe {}` | 控制端 → 中继 | 删除本控制端的订阅 |
+| `recover.begin {credentialId, webauthn}` | 控制端 → 中继（登录前） | 用 passkey 找回所在 mesh 与名册链（协议 2，第 5.3.2 节）；回 `recover.chains` |
+| `roster.submit {meshId, chain}` | 控制端 → 中继（登录前） | 提交 passkey 签名的新名册，用于更换设备密钥（第 5.3.2 节）；回 `roster.ok` |
 | `ping` / `pong` | 双向 | 30 秒心跳 |
+
+登录前允许的帧只有 `genesis`、`auth`、`enroll.wait`、`enroll.offer`、`recover.begin`、`roster.submit` 和 `ping`。`recover.begin` 与 `roster.submit` 每个连接各限一次，每个来源 IP 每分钟最多 5 次。
 
 ### 6.3 存储与限额
 
@@ -190,6 +221,17 @@ relay  → {"t":"ready","rosterVersion":7,"pending":3}
 - 中继对信封做的检查只有：外层签名有效、`from` 等于当前登录身份、`to` 在名册中且未被吊销、大小和过期时间在限额内。
 - 默认限额：单个信封 256 KiB，单个邮箱 64 MiB 或 10,000 个信封，过期时间最长 7 天。邮箱满时 `put` 返回 `MAILBOX_FULL`，发送方的消息保持在本地队列，不丢弃。
 - 中继日志只记录元数据（时间、`eid`、from、to、大小、结果），不记录密文。
+- 状态槽信封（第 6.4 节）单独计数：每对 `(from, to)` 最多 16 个槽，不占邮箱的条数和字节限额。
+
+### 6.4 状态槽（协议 2）
+
+手机控制端大部分时间不在线。如果节点把每次变化都作为事件发给它，邮箱会在几天内被填满；如果只靠实时查询，节点离线时就什么也看不到。状态槽解决这个问题：
+
+- 外层带 `slot`（名称）和 `seq`（整数）的信封是**可覆盖**的。中继对每个 `(meshId, from, to, slot)` 只保留 `seq` 最大的一份：新信封的 `seq` 更大时替换旧的，否则回 `rejected {code:"STALE_SLOT"}`。
+- 槽信封在 `take` 之后**不删除**，只在被替换或过期时删除；`taken` 回 `removed:false, kept:true`。接收方每次登录都会再次收到每个槽的最新一份，所以换了设备或本地数据被清除后，仍能立刻看到每个节点最后发布的状态。
+- 槽名匹配 `^[a-z][a-z0-9.-]{0,31}$`。协议 2 定义的槽：`state`（节点状态摘要，见第 12.1 节）。其他名称保留给以后的版本，接收方忽略不认识的槽。
+- `seq` 由发送方按 `(to, slot)` 单调递增并持久化；接收方记住每个 `(from, slot)` 见过的最大 `seq`，忽略更小或相等的。
+- 发送方在内容变化时发布，内容没变时至少每 12 小时重发一次，过期时间 7 天。槽信封最大 64 KiB。
 
 ## 7. 信封
 
@@ -210,6 +252,16 @@ relay  → {"t":"ready","rosterVersion":7,"pending":3}
   "sig": "<发送方签名>"
 }
 ```
+
+协议 2 的信封 `v` 为 2，在上面的字段之外可以带三个可选字段：
+
+| 字段 | 含义 |
+|---|---|
+| `slot` | 状态槽名称（第 6.4 节）；出现时必须同时带 `seq` |
+| `seq` | 状态槽序号，非负安全整数 |
+| `notify` | `true` 表示需要人处理（第 12.2 节）；只对发给控制端的信封有效，中继据此决定是否推送 |
+
+这三个字段和其他外层字段一样参与签名和 AAD，中继改动它们会使签名失效。它们是中继可见的元数据：中继能知道“这是一份状态”或“有一件事需要处理”，但看不到内容。没有这三个字段的信封继续使用 `v: 1`。
 
 ### 7.2 加密与签名
 
@@ -264,10 +316,13 @@ MCP 工具的变化：
 | `reply` | 节点 | 对应 `bridge_reply`，引用原消息 `id` |
 | `receipt` | 节点 | 回传状态变化（见第 9 节） |
 | `decision.request` / `decision.answer` | 节点 | 跨机决策；答案只提供方向，不能批准工具权限 |
-| `query` / `query.result` | 节点、控制端 | 只读查询：会话列表、消息状态、队列、健康 |
+| `query` / `query.result` | 节点 | 协议 1 的只读查询（会话列表、读取会话）；协议 2 的成员之间改用 `request`/`response` |
+| `request` / `response` | 节点、控制端 | 协议 2 的统一请求与响应（第 8.5 节），包括查询和控制端命令 |
+| `state` | 节点 → 控制端 | 状态槽 `state` 的内容（第 12.1 节） |
+| `alert` | 节点 → 控制端 | 需要人处理的事项及其解除（第 12.2 节），外层带 `notify` |
 | `task.create` | 节点 | 跨机建任务申请；接收节点先挂起，等待人工批准 |
-| `event` | 节点 → 控制端 | 新决策、待批任务、节点故障与恢复、未知结果 |
-| `command` | 控制端 → 节点 | 管理命令；需要人工授权的命令附 WebAuthn 断言（见第 11 节） |
+| `event` | 节点 → 控制端 | 协议 1 的设计，未实现；由协议 2 的 `state` 和 `alert` 取代 |
+| `command` | 控制端 → 节点 | 管理命令（第 11 节）；协议 2 中作为 `request` 的 `params.command` 发送，不再单独作为内层 |
 
 ### 8.4 P1 实现范围
 
@@ -275,6 +330,28 @@ MCP 工具的变化：
 - 跨机的 decision 与 `create_task` 返回 `REMOTE_DECISION_UNSUPPORTED` / `REMOTE_TASK_UNSUPPORTED`，留到 P2/P3。
 - 接收方给远程消息加一行说明：来自哪台机器、只有 peer 身份、不带授权。投递头带 `fromNode`/`fromNodeName`。
 - 回复跨机时不携带本机的消费回执（其中的消息 ID 对对方无意义）。
+
+### 8.5 请求与响应（协议 2）
+
+跨机读取、列会话、控制端查询和控制端命令都使用同一种请求与响应，替代协议 1 中各自定义的格式：
+
+```json
+{ "kind": "request", "id": "<请求 ID>", "from": { "node": "n_A" }, "to": { "node": "n_B" },
+  "method": "thread.read", "params": { "app": "codex", "threadId": "...", "turnLimit": 5 },
+  "deadline": 1765872055000 }
+
+{ "kind": "response", "id": "<响应 ID>", "from": { "node": "n_B" }, "ref": "<请求 ID>",
+  "outcome": "ok", "result": { } }
+```
+
+- `method`：`threads.list`、`thread.read`（规则同第 10 节）、`state.get`（立即生成一份第 12.1 节的状态，不等下一次发布）、`command`（`params.command` 为第 11.1 节的命令对象）。不认识的方法回 `outcome:"error", error:{code:"UNKNOWN_METHOD"}`。
+- `outcome`：
+  - `ok`：成功，结果在 `result`。
+  - `error`：没有产生任何作用，原因在 `error.code`/`error.message`。
+  - `unknown`：命令已经开始执行，但原生结果无法确认（第 9.2 节），任何一方都不自动重试。
+- `deadline` 为请求方愿意等待的截止时间；请求信封的过期时间不晚于它。接收方在截止时间之后才收到的请求直接丢弃，不执行。响应信封的过期时间为截止时间之后 5 分钟。
+- 请求 `id` 是幂等键：接收方把响应缓存到截止时间之后 1 小时，重复的请求原样返回缓存的响应，不重新执行。
+- 请求方等待超时只表示“没收到响应”，不代表对方没有执行；对 `command`，界面要显示“结果未知”，让用户先查看状态再决定。
 
 ## 9. 投递语义与状态
 
@@ -380,11 +457,59 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 
 命令 `id` 也是幂等键：同一命令重复到达只返回第一次的结果。
 
-## 12. 推送与事件
+### 11.4 命令的传输与结果（协议 2）
 
-- 节点把 `event` 分别加密后发给每个控制端。
-- 控制端离线且登记了 Web Push 订阅时，中继发送**不含内容**的推送（只有 `{"pending": n}`）。用户打开 PWA 后，再从中继取信封并在本地解密。苹果和谷歌的推送服务、以及中继本身，都看不到事件内容。
-- iOS 只有在 PWA 被添加到主屏幕后才支持 Web Push。
+- 控制端把命令放进 `request`：`method:"command"`、`params.command` 为 11.1 的对象，请求的 `deadline` 不晚于命令的 `expiresAt`。只读查询（11.2 表中的第一行）用 `state.get`、`threads.list` 等方法，不需要 passkey。
+- 节点按 11.3 校验，校验失败回 `outcome:"error"`，`error.code` 为对应的错误码（例如 `REPLAYED`、`EXPIRED`、`USER_NOT_VERIFIED`）。
+- 校验通过后先把“命令已开始”写入 `runtime/relay/commands.jsonl` 并落盘，再执行动作。执行完回 `outcome:"ok"` 与动作结果；动作需要原生派发而结果无法确认时回 `outcome:"unknown"`。节点重启时，`commands.jsonl` 中只开始没结束的命令按 `unknown` 回报，不重新执行。
+- 由命令产生的消息（`message.send`、`message.resend`、`decision.answer` 唤醒会话）把回执（第 9.1 节）发回发起命令的控制端，控制端用它们显示时间线。
+- 每条命令和结果都写入 `runtime/relay/audit.jsonl`（动作、目标、控制端、结果，不含正文）。
+
+## 12. 状态、提醒与推送（协议 2）
+
+### 12.1 状态槽 `state`
+
+每个节点为名册里的每个控制端发布一份状态槽 `state`（第 6.4 节）。内层为：
+
+```json
+{ "kind": "state", "id": "<随机>", "from": { "node": "n_A" }, "seq": 42, "generatedAt": "2026-12-19T08:00:00Z",
+  "body": {
+    "node": { "name": "desk", "protocol": 2 },
+    "health": { "router": "healthy", "services": { "codex": "healthy", "claude": "healthy" }, "adapters": { "claude": "attached" } },
+    "queue": { "counts": { "queued": 0, "unknown": 2 }, "attention": [ { "id": "<消息 ID>", "stage": "unknown", "from": {}, "to": {}, "at": "..." } ] },
+    "decisions": [ { "id": "<决策 ID>", "thread": {}, "question": "<截断到 500 字>", "options": [], "askedAt": "..." } ],
+    "tasks": [ { "id": "<待批任务 ID>", "fromNode": "n_B", "summary": "<截断>", "askedAt": "..." } ],
+    "relay": { "connected": true, "pendingOut": 0 }
+  } }
+```
+
+- 内层的 `seq` 必须等于外层的 `seq`，否则丢弃。
+- 列表最多 50 项，字符串截断后整份不超过 64 KiB；被截断时在相应位置写 `truncated: true`。
+- 受保护会话只出现状态和 ID，不出现问题或消息正文。
+- 控制端用外层 `createdAt` 和内层 `generatedAt` 显示“这是多久之前的状态”，节点离线时界面照样能看到最后一份。
+
+### 12.2 提醒 `alert`
+
+需要人处理的事项单独作为提醒发给每个控制端，外层带 `notify: true`，是普通的（不可覆盖的）信封：
+
+```json
+{ "kind": "alert", "id": "<提醒 ID>", "from": { "node": "n_A" }, "alertId": "decision:<决策 ID>",
+  "status": "open", "category": "decision", "title": "<截断到 120 字>", "at": "..." }
+```
+
+- `category`：`decision`（等待回答的决策）、`task`（等待批准的跨机任务）、`unknown`（结果未知的消息）、`failed`（失败的消息）、`node`（服务连续不健康或适配不可用）。
+- 同一件事用同一个 `alertId`。事情解决后（决策已回答、任务已处理、消息已删除或已确认）发 `status:"resolved"` 的提醒，外层不带 `notify`。控制端按 `alertId` 合并显示。
+- 节点对同一个 `alertId` 的 `open` 提醒最多每 6 小时发一次。
+
+### 12.3 推送
+
+- 控制端登录后用 `push.subscribe {subscription:{endpoint, keys:{p256dh, auth}}}` 登记 Web Push 订阅，每个控制端一个订阅，新的覆盖旧的。控制端被吊销时中继删除其订阅。
+- 中继只向主流推送服务的 https 端点发送：`web.push.apple.com`、`fcm.googleapis.com`、`updates.push.services.mozilla.com` 和 `*.notify.windows.com`，其他端点在登记时拒绝（`PUSH_ENDPOINT_REJECTED`），防止中继被利用去访问任意地址。推送服务返回 404 或 410 时删除该订阅。
+- 中继收到外层带 `notify` 的信封、接收方控制端当时不在线、且该控制端有订阅时，发送一次推送。同一控制端 60 秒内最多推送一次，合并为一条。
+- 推送内容只有 `{"pending": n}`，n 为该控制端邮箱中带 `notify` 的待取信封数，按 RFC 8291（`aes128gcm`）加密到订阅的 `p256dh`/`auth`，苹果和谷歌的推送服务看不到 n。推送用 VAPID（RFC 8292，ES256）签名，`TTL` 为 1 天。
+- VAPID 密钥对由中继首次启动时生成，保存在数据目录（仅服务账户可读），公钥通过 `ready.push.vapidPublicKey` 告诉控制端。
+- 控制端收到推送后显示“有 n 件事需要处理”，用户打开 PWA 后再从中继取信封并在本地解密。
+- iOS 只有在 PWA 被添加到主屏幕后才支持 Web Push，并且只能由用户的点按发起订阅请求。
 
 ## 13. 本地组件与文件
 
@@ -393,7 +518,8 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 | 中继服务 | `src/relay/relay-server.mjs` | 部署在服务器，Node 24 + SQLite，由 systemd 管理，前面用 Caddy 终止 TLS，只开放 443 |
 | 中继链路 | `src/relay/relay-link.mjs` | 本机独立进程，由 supervisor 管理；只建立出站连接，**不占用新的本机固定端口**；通过 router 现有 HTTP 接口和 token 与 router 通信 |
 | 协议模块 | `src/relay/encoding.mjs`、`keys.mjs`、`envelope.mjs`、`roster.mjs`、`webauthn.mjs`、`commands.mjs` | Node 与浏览器共用的纯逻辑模块，只用 WebCrypto，不依赖 Node 专有 API |
-| 控制端 PWA | `src/controller/` | 由中继服务器作为静态文件提供 |
+| 推送 | `src/relay/web-push.mjs`（协议 2） | 只在中继服务器上运行：VAPID 签名与 RFC 8291 加密 |
+| 控制端 PWA | `src/controller/` | 由中继服务器作为静态文件提供；协议与密钥部分（设备密钥存储、passkey 注册与断言、名册签发、命令签名、恢复）与界面分开，可在 Node 中离线测试 |
 | 测试 | `tests/node/relay-*.test.mjs` | 离线测试：加解密、名册链、命令校验、去重、中继存储；`relay-fixtures.mjs` 提供软件 WebAuthn 认证器 |
 
 新增源文件时同步更新 `src/layout.json`。
@@ -406,7 +532,9 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 runtime/relay/identity.json    节点密钥（DPAPI 加密）
 runtime/relay/roster/          名册链
 runtime/relay/exposure.json    暴露清单
-runtime/relay/seen.json        已处理的 eid、nonce、命令 ID
+runtime/relay/seen.json        已处理的 eid、nonce、命令 ID、各状态槽见过的最大 seq
+runtime/relay/commands.jsonl   控制端命令的开始与结果（协议 2，用于幂等和崩溃后回报 unknown）
+runtime/relay/slots.json       本节点发布状态槽用的 seq（协议 2）
 runtime/relay/link-state.json  链路状态、发件队列游标
 runtime/relay/audit.jsonl      远程命令、拒绝、名册变化的审计日志（不含正文）
 ```
@@ -439,6 +567,8 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 
 升级时只替换 `/opt/dab-relay/src/relay/` 并 `systemctl restart dab-relay`；数据库中的名册链会在启动时重新验证。
 
+协议 2 的中继在上面六个模块之外还需要 `web-push.mjs`，不需要新的 npm 依赖；启用推送时 VAPID 密钥写在数据目录。控制端 PWA 上线后，nginx 还要转发 PWA 的静态文件路径，并为它们设置内容安全策略（第 14 节）。
+
 ## 14. 威胁模型
 
 | 威胁 | 后果 | 对策 |
@@ -450,6 +580,10 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 | 手机丢失 | 拿到手机的人仍需通过生物识别才能使用 passkey | 用备用控制端吊销；授权有效期短 |
 | 会话被提示注入，诱导发送恶意消息 | 对方收到 peer 消息 | peer 内容不能产生授权；跨机建任务需人工批准；工具权限永远只能在本机批准 |
 | 消息重复执行 | 同一任务做两次 | 幂等键带节点；`unknown` 不自动重发；人工重发需显式确认风险 |
+| 中继给新设备提供旧的状态槽 | 新设备看到过时的状态 | 槽信封由节点签名且带 `seq`；已见过更大 `seq` 的设备会丢弃旧的；界面显示状态的生成时间 |
+| 中继看到 `notify` 与 `slot` | 知道某节点何时有待处理事项 | 这是推送所必需的最少元数据；内容、类别和数量（推送里的 n 经加密）都不可见 |
+| 通过推送订阅让中继访问内网地址 | 中继被用于 SSRF | 只接受主流推送服务的 https 端点 |
+| 拿到 `credentialId` 的人尝试恢复 | 查询所在 mesh | `recover.begin` 需要该 passkey 对中继 nonce 的有效断言；失败不区分原因并限速 |
 
 ## 15. 实施阶段
 
@@ -457,7 +591,8 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 |---|---|---|
 | P0 | 本文；`envelope`/`roster`/`webauthn` 模块；中继服务（登录、存储转发、在线表、名册链）；节点身份；扫码入网与吊销 | 离线测试覆盖加解密、签名、名册链验证、吊销和重放拒绝；在两台测试机之间交换测试信封 |
 | P1 | relay-link；跨机 `send`/`reply`/`ack`/`receipt`；`bridge_list_threads({node})` 与暴露清单；`bridge_nodes`；控制端只读面板 | 两台机器上的专用测试会话互发消息，状态链完整，断网恢复后不重复投递 |
-| P2 | 跨机决策；控制端回答决策、以 `human` 身份发消息；Web Push；跨机健康事件 | 手机回答决策后原会话被唤醒；推送不含正文 |
+| P2a | 协议 2：版本协商、状态槽、提醒、请求与响应、推送（中继侧）；节点发布 `state` 与 `alert`、执行控制端命令（`decision.answer` 之外的管理动作）；控制端协议与密钥核心（设备密钥、passkey 注册与断言、建 mesh、入网、吊销、恢复、命令签名） | 离线测试：槽替换与 `STALE_SLOT`、协议 1 与 2 混合的 mesh 照常收发、命令幂等与崩溃后回报 `unknown`、推送加密可被订阅方解密、恢复流程换出新设备密钥 |
+| P2b | 控制端 PWA 界面；跨机决策；控制端回答决策、以 `human` 身份发消息；用手机吊销软件控制端 | 手机回答决策后原会话被唤醒；推送不含正文 |
 | P3 | 跨机 `task.create` 与控制端批准；`message.resend`；控制台的远程节点页 | 未经批准的建任务申请不会产生会话；重发需要二次确认 |
 
 每个阶段遵守项目现有规则：测试使用专用会话，不在未授权时启动应用、发送真实消息或重启桌面；改动通信相关代码时运行 `npm test`、`npm run test:python` 和 `npm run check`。
@@ -469,3 +604,5 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 3. 附件和大段上下文的传输：分块信封，还是另设只存密文的对象存储。
 4. 控制端最终是否需要原生 App，以消除 PWA 脚本由中继下发的风险。
 5. 多个主人或团队共享 mesh 时的权限分级（本文只考虑单一主人）。
+6. 状态槽是否需要按控制端区分内容（例如备用控制端只看健康），还是所有控制端收到相同内容。
+7. 节点之间是否也发布状态槽（例如让桌面控制台显示其他机器的健康），还是只发给控制端。
