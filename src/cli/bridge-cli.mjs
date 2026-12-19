@@ -46,6 +46,30 @@ export async function relayCommand(args,{directory=sourcePath(ROOT,'runtime/rela
   if(!args.includes('--yes'))throw compatError('CONFIRMATION_REQUIRED','relay reset leaves the mesh and deletes this machine\'s relay identity; rerun with --yes',{status:400});
   store.reset();store.audit({event:'reset'});return {reset:true};
  }
+ if(args[1]==='access'){
+  // docs/multi-node-relay.md §11.5: local only; no remote command or roster change reaches this file.
+  const {validateAccess,ACCESS_LEVELS,DEFAULT_ACCESS}=await import('../relay/controller-access.mjs');
+  const {verifyChain}=await import('../relay/roster.mjs');
+  const {readJson,writeJson}=await import('../lib/json-storage.mjs');
+  const file=path.join(directory,'controller-access.json');
+  const current=validateAccess(readJson(file,null));
+  const chain=store.chain();
+  const controllers=chain.length?(await verifyChain(chain)).roster.controllers:[];
+  const view=()=>({file,default:DEFAULT_ACCESS,controllers:controllers.map(({controllerId,name})=>({controllerId,name,level:current.controllers[controllerId]?.level??DEFAULT_ACCESS,grantedAt:current.controllers[controllerId]?.grantedAt??null}))});
+  if(args[2]==='list')return view();
+  if(args[2]==='set'){
+   const wanted=required(args,'--controller'),level=required(args,'--level');
+   if(!ACCESS_LEVELS.includes(level))throw compatError('INVALID_ARGUMENT','--level must be none, peer or owner',{status:400});
+   const matches=controllers.filter(entry=>entry.controllerId===wanted||entry.name===wanted);
+   if(matches.length!==1)throw compatError('UNKNOWN_CONTROLLER',matches.length?`${wanted} names more than one controller; use its id`:`${wanted} is not a controller in this machine's roster`,{status:404});
+   const {controllerId,name}=matches[0],previous=current.controllers[controllerId]?.level??DEFAULT_ACCESS;
+   current.controllers[controllerId]={level,grantedAt:new Date().toISOString()};
+   writeJson(file,current);
+   store.audit({event:'controller.access',controller:controllerId,name,from:previous,to:level});
+   return {...view(),changed:{controllerId,name,from:previous,to:level},next:'takes effect on the next request and state refresh; no restart needed'};
+  }
+  throw compatError('INVALID_ARGUMENT','Unknown relay access command',{status:400});
+ }
  if(args[1]==='controller'){
   const {SoftController}=await import('../relay/soft-controller.mjs');
   const controller=new SoftController(path.join(directory,'controller'),protector?{protector}:{});
@@ -130,7 +154,7 @@ export async function main(args){
   }else if(args[0]==='install'){
    if(process.platform!=='win32')throw compatError('UNSUPPORTED_PLATFORM','Desktop installation requires Windows');
    const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',sourcePath(ROOT,'install.ps1'),...args.slice(1)],{stdio:'inherit',windowsHide:true});process.exitCode=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('exit',resolve);});return;
-  }else result={name:'@neeetman/desktop-agent-bridge',commands:['console','doctor [--app codex|claude|antigravity] [--probe]','compat list','compat discover --app <app>','compat certify --app <app> --codex-thread <uuid> --claude-thread <local_uuid>','compat import <local-directory>','compat plan --app <app> [--profile <id>]','compat activate --app <app> --profile <id> --when-idle','compat rollback --app <app>','compat recover --app <app>','install <PowerShell installer arguments>','script-caller setup --name <name> --project <abs-path> [--project ...] --max-per-hour <n> --authorization <owner statement> [--rotate]','script-caller list','script-caller remove --name <name>','script create-task --caller <name> --title <title> --prompt-file <file> --idempotency-key <key> [--project <abs-path>] [--model <id>] [--effort <level>]','messages delete <message-id...> [--include-unacknowledged] [--reason <text>] [--apply]','messages prune --older-than-days <n> [--thread <app>:<threadId>] [--include-unacknowledged] [--reason <text>] [--apply]','relay init --name <machine-name> --relay <wss-url> --origin <https-origin>','relay enroll','relay status','relay reset --yes','relay controller create --name <name>','relay controller mesh --link <enroll-link> [--link ...]  (RELAY_MESH_TOKEN in the environment)','relay controller add --link <enroll-link> [--link ...]','relay controller revoke --node <name> --yes','relay controller status']};
+  }else result={name:'@neeetman/desktop-agent-bridge',commands:['console','doctor [--app codex|claude|antigravity] [--probe]','compat list','compat discover --app <app>','compat certify --app <app> --codex-thread <uuid> --claude-thread <local_uuid>','compat import <local-directory>','compat plan --app <app> [--profile <id>]','compat activate --app <app> --profile <id> --when-idle','compat rollback --app <app>','compat recover --app <app>','install <PowerShell installer arguments>','script-caller setup --name <name> --project <abs-path> [--project ...] --max-per-hour <n> --authorization <owner statement> [--rotate]','script-caller list','script-caller remove --name <name>','script create-task --caller <name> --title <title> --prompt-file <file> --idempotency-key <key> [--project <abs-path>] [--model <id>] [--effort <level>]','messages delete <message-id...> [--include-unacknowledged] [--reason <text>] [--apply]','messages prune --older-than-days <n> [--thread <app>:<threadId>] [--include-unacknowledged] [--reason <text>] [--apply]','relay init --name <machine-name> --relay <wss-url> --origin <https-origin>','relay enroll','relay status','relay reset --yes','relay controller create --name <name>','relay controller mesh --link <enroll-link> [--link ...]  (RELAY_MESH_TOKEN in the environment)','relay controller add --link <enroll-link> [--link ...]','relay controller revoke --node <name> --yes','relay controller status','relay access list','relay access set --controller <name|id> --level owner|peer|none']};
   console.log(JSON.stringify(result,null,2));
  }catch(error){console.error(JSON.stringify({error:error.message,code:error.code??'BRIDGE_ERROR',dispatchNotStarted:error.dispatchNotStarted??false,...(error.status?{httpStatus:error.status}:{}),...(error.retryAfterSeconds?{retryAfterSeconds:error.retryAfterSeconds}:{})}));process.exitCode=1;}
 }

@@ -33,7 +33,7 @@
 | 角色 | 实体 | 信任 | 持有的密钥 |
 |---|---|---|---|
 | 节点（node） | 每台桌面机的 router + relay-link | 名册内的节点互相信任其“作为 peer”的身份，不信任其人工授权 | Ed25519 签名密钥、X25519 加密密钥 |
-| 控制端（controller） | 手机 PWA；建议另登记一个备用控制端 | 代表主人，是名册的签发者，也是人工授权的唯一远程来源 | passkey（WebAuthn，ES256）、设备签名密钥（ECDSA P-256）、设备加密密钥（X25519） |
+| 控制端（controller） | 手机 PWA；建议另登记一个备用控制端 | 是名册的签发者，也是人工授权的唯一远程来源；但它在每台机器上能做什么，由那台机器在本地授予（第 11.5 节），默认只等同于一个普通 peer | passkey（WebAuthn，ES256）、设备签名密钥（ECDSA P-256）、设备加密密钥（X25519） |
 | 中继（relay） | 公网服务器 | 不信任；只看到路由元数据 | TLS 证书；不持有任何会话密钥 |
 
 一组由同一份名册联系起来的节点和控制端称为一个 **mesh**，以首版名册的哈希作为 `meshId`。
@@ -43,6 +43,7 @@
 1. **权威状态在节点。** 每台机器的 router 仍是自己消息、任务、决策的唯一权威；中继只存未取走的密文，控制端只是视图和命令发起方。
 2. **peer 内容不能产生人工授权。** 来自其他节点的消息一律标记来源节点，只有 peer 身份，不能携带或扩展人工授权与委托。
 3. **人工授权逐次签名。** 控制端的每次敏感操作都是一次用户验证（生物识别）后的 WebAuthn 签名，绑定到具体动作，不能挪用或重放。
+4. **主人权限由每台机器在本地授予。** 进入名册只说明控制端是这个 mesh 的成员，不代表它能读这台机器的全部会话或执行命令。节点无法从签名看出 passkey 是硬件、iCloud 钥匙串还是软件实现，所以只有在这台机器上运行本地命令，才能把某个控制端提升为主人级别；名册、中继和任何远程内容都不能做到这一点。
 
 ## 3. 编码约定
 
@@ -396,8 +397,8 @@ queued → relayed → accepted → delivered → consumed → replied
 - `allow` 可取 `list`（出现在对方的 `bridge_list_threads` 结果里）、`read`（对方可用 `bridge_read_thread` 读取最近的轮次）、`message`（对方可投递消息）。
 - 跨机读取最多返回 20 轮（默认 5 轮）；每个字符串超过 8000 字符会被截断，总大小超过 96 KiB 时从最旧的轮次开始丢弃；最新一轮本身就放不下时，保留这一轮里最新的条目，较早的条目丢弃并在该轮记 `droppedEarlierItems`。结果里用 `truncated`、`truncatedStrings`、`droppedItems` 和 `hasMore` 标明。每一轮保持原生顺序，包含这一轮的全部回复，读最新回复时看该轮 `items` 的末尾。没暴露和不存在一律返回 `THREAD_NOT_EXPOSED`。
 - 受保护会话（`runtime/router/protected-threads.json`）永远不暴露，无论清单怎么写。
-- 修改暴露清单可以在本机控制台进行，也可以由控制端以人工授权命令远程修改。
-- 控制端的只读查询不受暴露清单限制，但同样看不到受保护会话的正文，只能看到其状态。
+- 修改暴露清单可以在本机控制台进行，也可以由主人级别的控制端以人工授权命令远程修改。
+- 控制端的只读查询按它在本机的访问级别处理（第 11.5 节）：默认的 `peer` 级别与远程节点一样受暴露清单限制（规则的 `peers` 可以写控制端 ID 或名称，`"*"` 也包括控制端）；只有 `owner` 级别不受暴露清单限制，但同样看不到受保护会话的正文，只能看到其状态。
 
 ## 11. 控制端命令与人工授权
 
@@ -463,10 +464,30 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 - 节点按 11.3 校验，校验失败回 `outcome:"error"`，`error.code` 为对应的错误码（例如 `REPLAYED`、`EXPIRED`、`USER_NOT_VERIFIED`）。
 - 签名、nonce 与签名计数由 relay-link 校验（nonce 记在 `runtime/relay/command-state.json`），通过后才交给 router，并标明“已校验”。router 先把“命令已开始”写入自己的状态并等落盘，再执行动作。执行完回 `outcome:"ok"` 与动作结果，失败回 `outcome:"error"`；只开始没结束的命令（例如执行中崩溃）按 `outcome:"unknown"` 回报，不重新执行。
 - 同一条命令重发（同一 nonce，可以是新的请求 ID）时，relay-link 判定为重放，router 按命令 ID 从记录回答原结果；没有记录则回 `REPLAYED`，不执行。
+- 命令只接受本机访问级别为 `owner` 的控制端，其他级别回 `CONTROLLER_NOT_AUTHORIZED`，不执行（passkey 签名有效也一样）。
 - P2a 节点支持的动作：`message.archive`（只归档已结束的消息）、`message.delete`（同控制台的删除维护，先写归档文件）、`thread.protect`/`thread.unprotect`、`exposure.update`（先校验）、`link.pause`/`link.resume`。其余动作回 `UNSUPPORTED_ACTION`。
 - `link.pause` 之后节点不再接收和发出节点间的消息、回复与请求，发给控制端的状态、提醒和响应照常；被拒的信封留在中继，`link.resume` 后链路重连，中继重新投递。
 - 由命令产生的消息（`message.send`、`message.resend`、`decision.answer` 唤醒会话）把回执（第 9.1 节）发回发起命令的控制端，控制端用它们显示时间线。
 - 每条命令和结果都写入 `runtime/relay/audit.jsonl`（动作、目标、控制端、结果，不含正文）。
+
+### 11.5 控制端访问级别（节点本地）
+
+每个节点在 `runtime/relay/controller-access.json` 中记录给名册里每个控制端的访问级别。文件只能在本机修改，不是任何命令动作的目标，也不随名册或中继同步：
+
+```json
+{ "version": 1, "controllers": { "c_phone": { "level": "owner", "grantedAt": "2026-12-19T15:00:00Z" } } }
+```
+
+| 级别 | 只读查询（`threads.list`、`thread.read`） | 状态槽（`state.get` 与第 12.1 节） | 提醒（第 12.2 节） | 命令（第 11.4 节） |
+|---|---|---|---|---|
+| `none` | 回 `CONTROLLER_NOT_AUTHORIZED` | 只有 `{node, access:"none"}` | 不发 | 拒绝 |
+| `peer`（文件里没有的控制端都按此级别） | 与远程节点相同，受暴露清单限制 | 节点名、各应用健康、队列计数、链路状态；不含消息、决策、任务和任何正文或会话 ID | 只发 `node` 类 | 拒绝 |
+| `owner` | 不受暴露清单限制，受保护会话只给状态 | 第 12.1 节的完整内容 | 全部类别 | 按第 11.3 节校验后执行 |
+
+- 设置：`desktop-agent-bridge relay access set --controller <名称或 ID> --level owner|peer|none`；查看：`relay access list`。每次修改写入 `runtime/relay/audit.jsonl`。
+- 名册里已没有的控制端，其条目保留但不起作用；它重新被加入（新的 `controllerId`）时从 `peer` 开始。
+- 软件控制端（第 5.3.1 节）的密钥就在某台电脑上，那台电脑上任何以同一 Windows 用户运行的程序都能用它签名，所以不应在其他机器上被提升为 `owner`。
+- 会话里的 agent 不得自行运行 `relay access set`；只有这台机器的主人明确要求时才可以。
 
 ## 12. 状态、提醒与推送（协议 2）
 
@@ -489,6 +510,7 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 - 内层的 `seq` 必须等于外层的 `seq`，否则丢弃。
 - 列表最多 50 项，字符串截断后整份不超过 64 KiB；被截断时在相应位置写 `truncated: true`。
 - 受保护会话只出现状态和 ID，不出现问题或消息正文。
+- 上面是 `owner` 级别控制端看到的内容；其他级别按第 11.5 节裁剪，`body.access` 标明级别。
 - 控制端用外层 `createdAt` 和内层 `generatedAt` 显示“这是多久之前的状态”，节点离线时界面照样能看到最后一份。
 
 ### 12.2 提醒 `alert`
@@ -503,6 +525,7 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 - `category`：`decision`（等待回答的决策）、`task`（等待批准的跨机任务）、`unknown`（结果未知的消息）、`failed`（失败的消息）、`node`（服务连续不健康或适配不可用）。
 - 同一件事用同一个 `alertId`。事情解决后（决策已回答、任务已处理、消息已删除或已确认）发 `status:"resolved"` 的提醒，外层不带 `notify`。控制端按 `alertId` 合并显示。
 - 节点对同一个 `alertId` 的 `open` 提醒最多每 6 小时发一次。
+- `peer` 级别的控制端只收到 `node` 类提醒，`none` 级别不收提醒（第 11.5 节）。
 
 ### 12.3 推送
 
@@ -535,6 +558,7 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 runtime/relay/identity.json    节点密钥（DPAPI 加密）
 runtime/relay/roster/          名册链
 runtime/relay/exposure.json    暴露清单
+runtime/relay/controller-access.json  每个控制端在本机的访问级别，只能在本机修改（第 11.5 节）
 runtime/relay/seen.json        已处理的 eid、nonce、命令 ID、各状态槽见过的最大 seq
 runtime/relay/command-state.json  已用过的命令 nonce 与 passkey 签名计数（协议 2）
 runtime/relay/slots.json       本节点给每个控制端发布状态槽的 seq、内容摘要和已发提醒（协议 2）
@@ -552,6 +576,8 @@ desktop-agent-bridge relay init --name <本机名称> --relay wss://relay.exampl
 desktop-agent-bridge relay enroll     # 打印给手机打开的入网链接，等待最多 15 分钟
 desktop-agent-bridge relay status     # 配置、公钥、链路状态与暴露清单，不含私钥
 desktop-agent-bridge relay reset --yes
+desktop-agent-bridge relay access list
+desktop-agent-bridge relay access set --controller <名称或 ID> --level owner|peer|none
 ```
 
 入网链接的形式是 `<relayOrigin>/#enroll=<base64url>`，内容为 `{v, relayUrl, nodeId, name, signPub, boxPub, code}`，不含私钥；`#` 之后的部分不会发给服务器。节点在中继上用 `enroll.wait` 帧等待（签名证明持有 `signPub` 对应的私钥），控制端用 `enroll.offer {nodeId, payload:{chain, mac}}` 发来名册链。入网成功后 `config.json` 写入 `meshId`；supervisor 每轮检查这一项，此后自动启动 relay-link（心跳文件 `runtime/relay/heartbeat.json`），不需要重启 supervisor。
@@ -587,6 +613,7 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 | 中继给新设备提供旧的状态槽 | 新设备看到过时的状态 | 槽信封由节点签名且带 `seq`；已见过更大 `seq` 的设备会丢弃旧的；界面显示状态的生成时间 |
 | 中继看到 `notify` 与 `slot` | 知道某节点何时有待处理事项 | 这是推送所必需的最少元数据；内容、类别和数量（推送里的 n 经加密）都不可见 |
 | 通过推送订阅让中继访问内网地址 | 中继被用于 SSRF | 只接受主流推送服务的 https 端点 |
+| 软件控制端或控制端设备被别的程序调用 | 能以控制端身份签名请求和命令 | 主人级别只能在每台机器本地授予，默认 `peer` 与普通节点一样受暴露清单限制、不能执行命令；软件控制端不应被授予 `owner` |
 | 拿到 `credentialId` 的人尝试恢复 | 查询所在 mesh | `recover.begin` 需要该 passkey 对中继 nonce 的有效断言；失败不区分原因并限速 |
 
 ## 15. 实施阶段

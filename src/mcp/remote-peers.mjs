@@ -10,6 +10,7 @@ import { canonicalJson } from '../core/contracts.mjs';
 import { readJson, writeJson } from '../lib/json-storage.mjs';
 import { validateExposure, exposed } from '../relay/exposure.mjs';
 import { checkRequest, makeRequest, makeResponse, responseTtlMs, RPC_LIMITS } from '../relay/rpc.mjs';
+import { accessLevel } from '../relay/controller-access.mjs';
 
 const NODE_ID = /^n_[a-z2-7]{26}$/, CONTROLLER_ID = /^c_[a-z2-7]{26}$/;
 // Controller actions this node executes (docs/multi-node-relay.md §11.4, P2a). The rest answer UNSUPPORTED_ACTION.
@@ -75,6 +76,8 @@ export class RemotePeers {
   }
   get self() { return this.state.status?.self?.nodeId ?? null; }
   exposure() { return validateExposure(readJson(path.join(this.relayDirectory, 'exposure.json'), null)); }
+  // §11.5: none | peer | owner; only a local command changes it.
+  controllerLevel(controllerId) { return accessLevel(readJson(path.join(this.relayDirectory, 'controller-access.json'), null), controllerId); }
   protectedIds() { try { return JSON.parse(fs.readFileSync(path.join(this.router.directory, 'protected-threads.json'))).threadIds ?? []; } catch { return []; } }
   nodeEntry(id) { return this.state.status?.nodes?.find(node => node.nodeId === id) ?? null; }
 
@@ -191,10 +194,13 @@ export class RemotePeers {
     if (request.expired) return {};
     const cached = this.state.responses[request.id];
     if (cached) { this.queueItem(from, cached.response, responseTtlMs(request)); return {}; }
-    const controller = CONTROLLER_ID.test(from);
-    const peer = { nodeId: from, name: fromName ?? this.nodeEntry(from)?.name };
+    const isController = CONTROLLER_ID.test(from);
+    // §11.5: a peer-level controller is answered exactly like a remote node; only owner skips exposure.
+    const level = isController ? this.controllerLevel(from) : null, controller = level === 'owner';
+    const peer = { nodeId: from, name: fromName ?? this.nodeEntry(from)?.name ?? this.controllerName(from) };
     let outcome = 'ok', result, failure, reconnect = false;
     try {
+      if (level === 'none' && request.method !== 'state.get') throw error(403, 'CONTROLLER_NOT_AUTHORIZED', 'this machine gives the controller no access');
       switch (request.method) {
         case 'threads.list': result = await this.listThreads(peer, request.params, { controller }); break;
         case 'thread.read': {
@@ -202,9 +208,10 @@ export class RemotePeers {
           if (read.error) { outcome = 'error'; failure = { code: read.error, message: read.error }; } else result = read;
           break;
         }
-        case 'state.get': result = this.stateSummary(); break;
+        case 'state.get': result = this.stateSummary({ level: level ?? 'peer' }); break;
         case 'command': {
-          if (!controller) throw error(403, 'NOT_A_CONTROLLER', 'only controllers send commands');
+          if (!isController) throw error(403, 'NOT_A_CONTROLLER', 'only controllers send commands');
+          if (!controller) throw error(403, 'CONTROLLER_NOT_AUTHORIZED', 'commands need owner access, granted on this machine with relay access set');
           // A command whose approval was already used is answered from the record, never run again.
           if (!verified) {
             const record = this.state.commands[request.params?.command?.id];
@@ -297,8 +304,13 @@ export class RemotePeers {
     try { fs.mkdirSync(this.relayDirectory, { recursive: true }); fs.appendFileSync(path.join(this.relayDirectory, 'audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n'); } catch {}
   }
 
+  controllerName(id) { return this.state.status?.controllers?.find(entry => entry.controllerId === id)?.name; }
+
   // §12.1: what controllers see in this node's state slot. Protected chats show status only.
-  stateSummary() {
+  // §11.5: peer level gets health and counts only; none gets nothing but the node name.
+  stateSummary({ level = 'owner' } = {}) {
+    const node = { name: this.state.status?.self?.name ?? null, protocol: 2 };
+    if (level === 'none') return { node, access: 'none' };
     const router = this.router, protectedIds = new Set(this.protectedIds()), limit = STATE_LIMITS.maxItems;
     const hidden = thread => thread && protectedIds.has(thread.threadId);
     const counts = {}, attention = [], since = Date.now() - STATE_LIMITS.attentionDays * 86400000;
@@ -317,16 +329,18 @@ export class RemotePeers {
         ...(hidden(row.to) || hidden(row.from) ? { protected: true } : { question: String(row.question).slice(0, STATE_LIMITS.maxQuestionChars), options: row.options, recommendation: row.recommendation ?? null }) }));
     const health = Object.fromEntries(Object.entries(router.state.health ?? {}).filter(([, row]) => row && typeof row === 'object').map(([app, row]) => [app, { ok: row.ok === true, checkedAt: row.checkedAt ?? null, code: row.code ?? null }]));
     const outgoing = Object.values(this.state.items).filter(item => ['pending', 'sealed'].includes(item.status)).length;
+    const relay = { connected: this.state.status?.connected === true, pendingOut: outgoing, paused: this.state.paused === true };
+    if (level !== 'owner') return { node, access: level, health: { apps: health }, queue: { counts }, decisions: [], tasks: [], relay };
     // The slot envelope is at most 64 KiB (§6.3); halve the lists until the body fits well inside.
     let keep = limit, summary;
     do {
       summary = {
-        node: { name: this.state.status?.self?.name ?? null, protocol: 2 },
+        node, access: 'owner',
         health: { apps: health },
         queue: { counts, attention: attention.slice(0, keep), ...(attention.length > keep ? { truncated: true } : {}) },
         decisions: decisions.slice(0, keep), ...(decisions.length > keep ? { decisionsTruncated: true } : {}),
         tasks: [],
-        relay: { connected: this.state.status?.connected === true, pendingOut: outgoing, paused: this.state.paused === true },
+        relay,
       };
       keep = Math.floor(keep / 2);
     } while (keep > 0 && Buffer.byteLength(JSON.stringify(summary)) > STATE_LIMITS.maxBytes);

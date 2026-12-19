@@ -97,6 +97,7 @@
     "commands.mjs": "src/relay/commands.mjs",
     "relay-server.mjs": "src/relay/relay-server.mjs",
     "exposure.mjs": "src/relay/exposure.mjs",
+    "controller-access.mjs": "src/relay/controller-access.mjs",
     "node-store.mjs": "src/relay/node-store.mjs",
     "relay-link.mjs": "src/relay/relay-link.mjs",
     "remote-peers.mjs": "src/mcp/remote-peers.mjs",

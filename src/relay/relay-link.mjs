@@ -258,13 +258,14 @@ export class RelayLink {
     const now = this.now();
     if (now - this.lastSlotCheck < this.slotPolicy.checkMs) return;
     this.lastSlotCheck = now;
-    let state;
-    try { ({ state } = await this.router('/v1/relay/state', {})); }
-    catch (error) { if (!RETRYABLE_ROUTER.has(error.status)) this.log({ event: 'router.state_failed', error: error.message }); return; }
     const record = readJson(this.files.slots, null) ?? { controllers: {} };
-    const hash = await sha256B64u(state), alerts = alertsFrom(state);
     for (const controller of this.roster.controllers) {
       if (!this.connected || this.stopped) break;
+      // §11.5: the router trims the state to this controller's access level on this machine.
+      let state;
+      try { ({ state } = await this.router('/v1/relay/state', { controller: controller.controllerId })); }
+      catch (error) { if (!RETRYABLE_ROUTER.has(error.status)) this.log({ event: 'router.state_failed', error: error.message }); return; }
+      const hash = await sha256B64u(state), alerts = alertsFrom(state);
       const mine = record.controllers[controller.controllerId] ??= { seq: 0, hash: null, publishedAt: 0, alerts: {} };
       if (mine.hash !== hash || now - mine.publishedAt >= this.slotPolicy.refreshMs) {
         // seq never goes backwards, even when slots.json is lost: it is at least the clock.

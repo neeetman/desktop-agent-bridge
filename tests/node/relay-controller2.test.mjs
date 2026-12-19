@@ -14,6 +14,8 @@ import { Controller } from '../../src/controller/controller.mjs';
 import { MemoryStore } from '../../src/controller/store.mjs';
 import { webAuthenticator, ORIGIN } from './relay-fixtures.mjs';
 import { b64u, randomBytes } from '../../src/relay/encoding.mjs';
+import { relayCommand } from '../../src/cli/bridge-cli.mjs';
+import { accessLevel, validateAccess } from '../../src/relay/controller-access.mjs';
 
 const TOKEN = 'mesh-token';
 const waitFor = async (check, label, timeoutMs = 8000) => {
@@ -41,6 +43,15 @@ function fakeDesktop(threads) {
     return {};
   };
 }
+
+test('controller access levels: a missing or broken file never widens access', () => {
+  const id = 'c_' + 'a'.repeat(26);
+  assert.equal(accessLevel(null, id), 'peer');
+  assert.equal(accessLevel({ version: 1, controllers: { [id]: { level: 'owner' } } }, id), 'owner');
+  assert.equal(accessLevel({ version: 1, controllers: { [id]: { level: 'root' } } }, id), 'peer');
+  assert.equal(accessLevel({ version: 2 }, id), 'peer');
+  assert.throws(() => validateAccess({ version: 1, controllers: { nope: { level: 'owner' } } }));
+});
 
 test('a phone controller sees the state slot and alerts, reads chats and runs signed commands exactly once', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-controller2-'));
@@ -72,7 +83,32 @@ test('a phone controller sees the state slot and alerts, reads chats and runs si
     link = await new RelayLink({ store, router: call, pollMs: 25, slotPolicy: { checkMs: 50, refreshMs: 3600000, ttlMs: 86400000, alertRepeatMs: 3600000, alertTtlMs: 86400000 } }).start();
     await phone.connect();
     const nodeId = phone.roster.nodes[0].nodeId;
-    const view = await waitFor(() => phone.view.nodes[nodeId], 'state slot');
+    const access = (...rest) => relayCommand(['relay', 'access', ...rest], { directory: path.join(root, 'relay'), protector: plainProtector });
+
+    // §11.5 default: the phone is only a peer here. It sees health and counts, nothing exposed is readable, commands are refused.
+    const peerView = await waitFor(() => phone.view.nodes[nodeId]?.state?.access === 'peer' && phone.view.nodes[nodeId], 'peer-level slot');
+    assert.deepEqual([peerView.state.decisions, peerView.state.queue.attention], [[], undefined]);
+    assert.doesNotMatch(JSON.stringify(peerView.state), /先做哪个/);
+    assert.equal(Object.keys(phone.view.alerts).some(key => key.includes('decision:')), false);
+    assert.deepEqual((await phone.listThreads(nodeId, { app: 'codex' })).result.results, []);
+    assert.equal((await phone.readThread(nodeId, { app: 'codex', threadId: 'b-codex' })).error.code, 'THREAD_NOT_EXPOSED');
+    const denied = await phone.command(nodeId, 'thread.protect', { object: 'a-claude' });
+    assert.deepEqual([denied.response.outcome, denied.response.error.code], ['error', 'CONTROLLER_NOT_AUTHORIZED']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'router', 'protected-threads.json'))).threadIds, ['secret']);
+    // Exposure rules may name the controller, exactly as for a node.
+    fs.writeFileSync(path.join(root, 'relay', 'exposure.json'), JSON.stringify({ version: 1, rules: [{ peers: ['phone'], app: 'codex', projects: ['D:/work'], allow: ['list', 'read'] }] }));
+    assert.deepEqual((await phone.listThreads(nodeId, { app: 'codex' })).result.results[0].threads.map(t => t.id), ['b-codex']);
+    assert.equal((await phone.readThread(nodeId, { app: 'codex', threadId: 'b-codex' })).outcome, 'ok');
+    fs.rmSync(path.join(root, 'relay', 'exposure.json'));
+
+    // Owner access is granted only on this machine.
+    assert.deepEqual((await access('list')).controllers.map(c => [c.name, c.level]), [['phone', 'peer']]);
+    await assert.rejects(access('set', '--controller', 'phone', '--level', 'admin'), e => e.code === 'INVALID_ARGUMENT');
+    await assert.rejects(access('set', '--controller', 'tablet', '--level', 'owner'), e => e.code === 'UNKNOWN_CONTROLLER');
+    assert.deepEqual((await access('set', '--controller', 'phone', '--level', 'owner')).changed, { controllerId: phone.keys.id, name: 'phone', from: 'peer', to: 'owner' });
+    assert.ok(fs.readFileSync(path.join(root, 'relay', 'audit.jsonl'), 'utf8').includes('"event":"controller.access"'));
+    const view = await waitFor(() => phone.view.nodes[nodeId]?.state?.access === 'owner' && phone.view.nodes[nodeId], 'owner-level slot');
+    assert.equal(view.state.access, 'owner');
     assert.equal(view.state.node.name, 'desk');
     assert.equal(view.state.decisions[0].question, '先做哪个？');
     assert.equal(view.state.relay.paused, false);
@@ -138,6 +174,12 @@ test('a phone controller sees the state slot and alerts, reads chats and runs si
     await call('/v1/answer-decision', { from: { app: 'claude', threadId: 'a-claude' }, decisionId: decision.id, answer: '甲' });
     await waitFor(() => !phone.view.alerts[`${nodeId}|decision:${decision.id}`], 'alert resolved');
     assert.deepEqual(phone.view.nodes[nodeId].state.decisions, []);
+
+    // none: no reads, no commands, and the slot shrinks to the node name.
+    await access('set', '--controller', 'phone', '--level', 'none');
+    assert.equal((await phone.listThreads(nodeId, { app: 'codex' })).error.code, 'CONTROLLER_NOT_AUTHORIZED');
+    assert.deepEqual((await phone.getState(nodeId)).result, { node: { name: 'desk', protocol: 2 }, access: 'none' });
+    await waitFor(() => phone.view.nodes[nodeId].state.access === 'none', 'none-level slot');
   } finally {
     phone?.close(); await link?.stop(); await router?.close?.(); await relay.close();
     fs.rmSync(root, { recursive: true, force: true });
