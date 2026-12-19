@@ -461,7 +461,10 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 
 - 控制端把命令放进 `request`：`method:"command"`、`params.command` 为 11.1 的对象，请求的 `deadline` 不晚于命令的 `expiresAt`。只读查询（11.2 表中的第一行）用 `state.get`、`threads.list` 等方法，不需要 passkey。
 - 节点按 11.3 校验，校验失败回 `outcome:"error"`，`error.code` 为对应的错误码（例如 `REPLAYED`、`EXPIRED`、`USER_NOT_VERIFIED`）。
-- 校验通过后先把“命令已开始”写入 `runtime/relay/commands.jsonl` 并落盘，再执行动作。执行完回 `outcome:"ok"` 与动作结果；动作需要原生派发而结果无法确认时回 `outcome:"unknown"`。节点重启时，`commands.jsonl` 中只开始没结束的命令按 `unknown` 回报，不重新执行。
+- 签名、nonce 与签名计数由 relay-link 校验（nonce 记在 `runtime/relay/command-state.json`），通过后才交给 router，并标明“已校验”。router 先把“命令已开始”写入自己的状态并等落盘，再执行动作。执行完回 `outcome:"ok"` 与动作结果，失败回 `outcome:"error"`；只开始没结束的命令（例如执行中崩溃）按 `outcome:"unknown"` 回报，不重新执行。
+- 同一条命令重发（同一 nonce，可以是新的请求 ID）时，relay-link 判定为重放，router 按命令 ID 从记录回答原结果；没有记录则回 `REPLAYED`，不执行。
+- P2a 节点支持的动作：`message.archive`（只归档已结束的消息）、`message.delete`（同控制台的删除维护，先写归档文件）、`thread.protect`/`thread.unprotect`、`exposure.update`（先校验）、`link.pause`/`link.resume`。其余动作回 `UNSUPPORTED_ACTION`。
+- `link.pause` 之后节点不再接收和发出节点间的消息、回复与请求，发给控制端的状态、提醒和响应照常；被拒的信封留在中继，`link.resume` 后链路重连，中继重新投递。
 - 由命令产生的消息（`message.send`、`message.resend`、`decision.answer` 唤醒会话）把回执（第 9.1 节）发回发起命令的控制端，控制端用它们显示时间线。
 - 每条命令和结果都写入 `runtime/relay/audit.jsonl`（动作、目标、控制端、结果，不含正文）。
 
@@ -505,7 +508,7 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 
 - 控制端登录后用 `push.subscribe {subscription:{endpoint, keys:{p256dh, auth}}}` 登记 Web Push 订阅，每个控制端一个订阅，新的覆盖旧的。控制端被吊销时中继删除其订阅。
 - 中继只向主流推送服务的 https 端点发送：`web.push.apple.com`、`fcm.googleapis.com`、`updates.push.services.mozilla.com` 和 `*.notify.windows.com`，其他端点在登记时拒绝（`PUSH_ENDPOINT_REJECTED`），防止中继被利用去访问任意地址。推送服务返回 404 或 410 时删除该订阅。
-- 中继收到外层带 `notify` 的信封、接收方控制端当时不在线、且该控制端有订阅时，发送一次推送。同一控制端 60 秒内最多推送一次，合并为一条。
+- 中继收到外层带 `notify` 的信封、接收方控制端当时不在线、且该控制端有订阅时，发送一次推送。先等 2 秒把同一批合并，同一控制端 60 秒内最多推送一次。
 - 推送内容只有 `{"pending": n}`，n 为该控制端邮箱中带 `notify` 的待取信封数，按 RFC 8291（`aes128gcm`）加密到订阅的 `p256dh`/`auth`，苹果和谷歌的推送服务看不到 n。推送用 VAPID（RFC 8292，ES256）签名，`TTL` 为 1 天。
 - VAPID 密钥对由中继首次启动时生成，保存在数据目录（仅服务账户可读），公钥通过 `ready.push.vapidPublicKey` 告诉控制端。
 - 控制端收到推送后显示“有 n 件事需要处理”，用户打开 PWA 后再从中继取信封并在本地解密。
@@ -517,14 +520,14 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 |---|---|---|
 | 中继服务 | `src/relay/relay-server.mjs` | 部署在服务器，Node 24 + SQLite，由 systemd 管理，前面用 Caddy 终止 TLS，只开放 443 |
 | 中继链路 | `src/relay/relay-link.mjs` | 本机独立进程，由 supervisor 管理；只建立出站连接，**不占用新的本机固定端口**；通过 router 现有 HTTP 接口和 token 与 router 通信 |
-| 协议模块 | `src/relay/encoding.mjs`、`keys.mjs`、`envelope.mjs`、`roster.mjs`、`webauthn.mjs`、`commands.mjs` | Node 与浏览器共用的纯逻辑模块，只用 WebCrypto，不依赖 Node 专有 API |
+| 协议模块 | `src/relay/encoding.mjs`、`keys.mjs`、`envelope.mjs`、`roster.mjs`、`webauthn.mjs`、`commands.mjs`、`rpc.mjs`、`socket.mjs`、`enroll-link.mjs` | Node 与浏览器共用的纯逻辑模块，只用 WebCrypto 和标准 WebSocket，不依赖 Node 专有 API |
 | 推送 | `src/relay/web-push.mjs`（协议 2） | 只在中继服务器上运行：VAPID 签名与 RFC 8291 加密 |
-| 控制端 PWA | `src/controller/` | 由中继服务器作为静态文件提供；协议与密钥部分（设备密钥存储、passkey 注册与断言、名册签发、命令签名、恢复）与界面分开，可在 Node 中离线测试 |
+| 控制端 PWA | `src/controller/` | 由中继服务器作为静态文件提供。P2a 已有协议与密钥部分：`passkey.mjs`（注册选项、注册校验、断言转换）、`store.mjs`（IndexedDB 与内存存储）、`controller.mjs`（建 mesh、入网、吊销、状态视图、请求、命令、推送订阅、恢复），可在 Node 中离线测试；界面在 P2b |
 | 测试 | `tests/node/relay-*.test.mjs` | 离线测试：加解密、名册链、命令校验、去重、中继存储；`relay-fixtures.mjs` 提供软件 WebAuthn 认证器 |
 
 新增源文件时同步更新 `src/layout.json`。
 
-中继服务的运行参数通过环境变量传入：`RELAY_ORIGIN`（客户端登录时签名的公网 https 源，必填）、`RELAY_DB`（SQLite 文件）、`RELAY_HOST`/`RELAY_PORT`（只监听本机，由反向代理转发，默认 `127.0.0.1:8787`）、`RELAY_MESH_TOKEN`（允许创建新 mesh 的运维令牌；不设置则不接受新 mesh）。中继启动时会从数据库重新验证每条名册链，数据库被篡改也无法凭空加入成员。
+中继服务的运行参数通过环境变量传入：`RELAY_ORIGIN`（客户端登录时签名的公网 https 源，必填）、`RELAY_DB`（SQLite 文件）、`RELAY_HOST`/`RELAY_PORT`（只监听本机，由反向代理转发，默认 `127.0.0.1:8787`）、`RELAY_MESH_TOKEN`（允许创建新 mesh 的运维令牌；不设置则不接受新 mesh）、`RELAY_PUSH=1`（启用 Web Push；VAPID 密钥默认写在数据库旁的 `vapid.json`，可用 `RELAY_VAPID_FILE` 指定）。反向代理要传 `X-Real-IP`，未登录帧的频率限制按它计算。中继启动时会从数据库重新验证每条名册链，数据库被篡改也无法凭空加入成员。
 
 运行时文件（不进 Git）：
 
@@ -533,8 +536,9 @@ runtime/relay/identity.json    节点密钥（DPAPI 加密）
 runtime/relay/roster/          名册链
 runtime/relay/exposure.json    暴露清单
 runtime/relay/seen.json        已处理的 eid、nonce、命令 ID、各状态槽见过的最大 seq
-runtime/relay/commands.jsonl   控制端命令的开始与结果（协议 2，用于幂等和崩溃后回报 unknown）
-runtime/relay/slots.json       本节点发布状态槽用的 seq（协议 2）
+runtime/relay/command-state.json  已用过的命令 nonce 与 passkey 签名计数（协议 2）
+runtime/relay/slots.json       本节点给每个控制端发布状态槽的 seq、内容摘要和已发提醒（协议 2）
+runtime/router/state.json      其中 relay.commands 记录控制端命令的开始与结果（幂等、崩溃后回报 unknown）
 runtime/relay/link-state.json  链路状态、发件队列游标
 runtime/relay/audit.jsonl      远程命令、拒绝、名册变化的审计日志（不含正文）
 ```

@@ -8,15 +8,21 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { PROJECT_ROOT, sourcePath } from '../lib/paths.mjs';
 import { readJson, writeJson } from '../lib/json-storage.mjs';
-import { b64u, canonical, randomBytes, ProtocolError } from './encoding.mjs';
+import { b64u, canonical, randomBytes, sha256B64u, ProtocolError } from './encoding.mjs';
 import { sign, authPayload } from './keys.mjs';
 import { sealEnvelope, openEnvelope } from './envelope.mjs';
-import { verifyChain, verifyUpdate, checkEnrollment, member, resolveNode } from './roster.mjs';
+import { verifyChain, verifyUpdate, checkEnrollment, member, resolveNode, addedAt } from './roster.mjs';
+import { verifyCommand } from './commands.mjs';
+import { NODE_FEATURES } from './rpc.mjs';
 import { NodeStore } from './node-store.mjs';
+import { openSocket as openRelaySocket } from './socket.mjs';
+import { enrollmentLink } from './enroll-link.mjs';
 
 // Router failures the link retries later instead of dropping the envelope.
 const RETRYABLE_ROUTER = new Set([502, 503, 504]);
 const RETRY_PUT = new Set(['MAILBOX_FULL', 'INTERNAL']);
+// §6.4 / §12: how often the state slot is refreshed, and how often an open alert is repeated.
+export const SLOT_POLICY = Object.freeze({ checkMs: 30000, refreshMs: 12 * 3600 * 1000, ttlMs: 7 * 24 * 3600 * 1000, alertRepeatMs: 6 * 3600 * 1000, alertTtlMs: 24 * 3600 * 1000 });
 
 export function routerClient(connectionFile) {
   return async (route, body) => {
@@ -35,38 +41,9 @@ export function routerClient(connectionFile) {
   };
 }
 
-export function openSocket(url, WebSocketImpl = WebSocket) {
-  const socket = new WebSocketImpl(url), frames = [], waiters = [];
-  socket.on('message', data => {
-    let frame; try { frame = JSON.parse(data.toString()); } catch { return; }
-    const index = waiters.findIndex(waiter => waiter.match(frame));
-    if (index >= 0) waiters.splice(index, 1)[0].resolve(frame); else frames.push(frame);
-    socket.emit('frame');
-  });
-  const closed = new Promise(resolve => { socket.on('close', code => resolve(code)); socket.on('error', () => {}); });
-  return {
-    socket, closed,
-    send: frame => socket.readyState === 1 && socket.send(JSON.stringify(frame)),
-    next(match, timeoutMs) {
-      const test = typeof match === 'string' ? frame => frame.t === match : match;
-      const index = frames.findIndex(test);
-      if (index >= 0) return Promise.resolve(frames.splice(index, 1)[0]);
-      return new Promise((resolve, reject) => {
-        const waiter = { match: test, resolve };
-        waiters.push(waiter);
-        const fail = error => { const i = waiters.indexOf(waiter); if (i >= 0) { waiters.splice(i, 1); reject(error); } };
-        if (timeoutMs) setTimeout(() => fail(new Error('relay did not answer in time')), timeoutMs).unref?.();
-        closed.then(() => fail(new Error('relay connection closed')));
-      });
-    },
-    // Unmatched frames (deliver, roster, presence) are drained by the link loop.
-    take: () => frames.shift(),
-  };
-}
-
-// Payload a phone controller opens: relayOrigin/#enroll=<this>. Never contains private keys.
-export const enrollmentLink = (relayOrigin, node, code, relayUrl) =>
-  `${relayOrigin}/#enroll=${b64u(new TextEncoder().encode(canonical({ v: 1, relayUrl, nodeId: node.nodeId, name: node.name, signPub: node.signPub, boxPub: node.boxPub, code: b64u(code) })))}`;
+// Node default: the ws package. The browser controller passes its own WebSocket.
+export const openSocket = (url, WebSocketImpl = WebSocket) => openRelaySocket(url, WebSocketImpl);
+export { enrollmentLink };
 
 // Waits (up to the relay's enrollment timeout) for a controller to send this node its roster.
 export async function enroll({ store, WebSocketImpl = WebSocket, onLink = () => {}, timeoutMs = 15 * 60 * 1000 }) {
@@ -94,9 +71,12 @@ export async function enroll({ store, WebSocketImpl = WebSocket, onLink = () => 
 }
 
 export class RelayLink {
-  constructor({ store, router, WebSocketImpl = WebSocket, pollMs = 1000, log = () => {} }) {
-    Object.assign(this, { store, router, WebSocketImpl, pollMs, log });
-    this.online = new Set(); this.connected = false; this.stopped = false; this.retryInbound = new Map();
+  constructor({ store, router, WebSocketImpl = WebSocket, pollMs = 1000, log = () => {}, slotPolicy = SLOT_POLICY, now = () => Date.now() }) {
+    Object.assign(this, { store, router, WebSocketImpl, pollMs, log, slotPolicy, now });
+    // online: member id -> {protocol, features} as the relay announced it.
+    this.online = new Map(); this.connected = false; this.stopped = false; this.retryInbound = new Map();
+    this.relayProtocol = 1; this.lastSlotCheck = 0;
+    this.files = { commands: path.join(store.directory ?? path.dirname(store.files.config), 'command-state.json'), slots: path.join(store.directory ?? path.dirname(store.files.config), 'slots.json') };
   }
   async start() {
     this.config = this.store.config();
@@ -116,7 +96,8 @@ export class RelayLink {
     const status = {
       connected: this.connected, meshId: this.config.meshId, rosterVersion: this.roster.version,
       self: { nodeId: this.keys.id, name: this.keys.public.name },
-      nodes: this.roster.nodes.map(({ nodeId, name }) => ({ nodeId, name, online: nodeId === this.keys.id ? this.connected : this.online.has(nodeId) })),
+      nodes: this.roster.nodes.map(({ nodeId, name }) => ({ nodeId, name, online: nodeId === this.keys.id ? this.connected : this.online.has(nodeId),
+        ...(this.online.has(nodeId) ? { protocol: this.online.get(nodeId).protocol, features: this.online.get(nodeId).features } : {}) })),
       controllers: this.roster.controllers.map(({ controllerId, name }) => ({ controllerId, name, online: this.online.has(controllerId) })),
       at: new Date().toISOString(), ...extra,
     };
@@ -139,11 +120,15 @@ export class RelayLink {
     const connection = this.connection = openSocket(this.config.relayUrl, this.WebSocketImpl);
     const challenge = await connection.next('challenge', 15000);
     const ts = Date.now();
-    connection.send({ t: 'auth', meshId: this.config.meshId, id: this.keys.id, ts,
+    // §6.1.1: a protocol 2 relay lists protocols in its challenge; older relays get the original auth.
+    const v2 = Array.isArray(challenge.protocols) && challenge.protocols.includes(2);
+    connection.send({ t: 'auth', meshId: this.config.meshId, id: this.keys.id, ts, ...(v2 ? { protocol: 2, features: [...NODE_FEATURES] } : {}),
       sig: b64u(await sign(this.keys, authPayload({ relayOrigin: challenge.relayOrigin, nonce: challenge.nonce, meshId: this.config.meshId, id: this.keys.id, ts }))) });
     const ready = await connection.next(frame => frame.t === 'ready' || frame.t === 'error', 15000);
     if (ready.t === 'error') throw new ProtocolError(ready.code, ready.message);
-    this.connected = true; this.online = new Set(ready.online);
+    this.relayProtocol = ready.protocol === 2 ? 2 : 1; this.lastSlotCheck = 0;
+    this.connected = true;
+    this.online = new Map((ready.online ?? []).map(entry => typeof entry === 'string' ? [entry, { protocol: 1, features: [] }] : [entry.id, { protocol: entry.protocol ?? 1, features: entry.features ?? [] }]));
     if (ready.rosterVersion > this.roster.version) connection.send({ t: 'roster.get', fromVersion: this.roster.version });
     await this.publishStatus();
     this.log({ event: 'link.ready', pending: ready.pending });
@@ -153,15 +138,19 @@ export class RelayLink {
       while ((frame = connection.take())) await this.handle(frame);
       await this.retryPending();
       await this.pump();
-      let wake, timer;
-      await Promise.race([connection.closed, new Promise(resolve => { wake = resolve; connection.socket.once('frame', wake); timer = setTimeout(resolve, this.pollMs); })]);
-      clearTimeout(timer); connection.socket.off('frame', wake);
+      await this.publishState();
+      let unsubscribe, timer;
+      await Promise.race([connection.closed, new Promise(resolve => { unsubscribe = connection.onFrame(resolve); timer = setTimeout(resolve, this.pollMs); })]);
+      clearTimeout(timer); unsubscribe();
     }
   }
 
   async handle(frame) {
     if (frame.t === 'deliver') return this.deliver(frame.env);
-    if (frame.t === 'presence') { if (frame.online) this.online.add(frame.id); else this.online.delete(frame.id); return this.publishStatus(); }
+    if (frame.t === 'presence') {
+      if (frame.online) this.online.set(frame.id, { protocol: frame.protocol ?? 1, features: frame.features ?? [] }); else this.online.delete(frame.id);
+      return this.publishStatus();
+    }
     if (frame.t === 'roster') return this.applyRoster(frame.chain);
     if (frame.t === 'error') this.log({ event: 'relay.error', code: frame.code, ref: frame.ref });
   }
@@ -199,22 +188,111 @@ export class RelayLink {
       this.store.audit({ event: 'envelope.dropped', eid: env.eid, from: env.from, code: error.code });
       return this.connection.send({ t: 'take', eid: env.eid });
     }
-    await this.forward(env, inner);
+    let verified = false;
+    if (env.from.startsWith('c_') && inner?.kind === 'request' && inner.method === 'command') {
+      const result = await this.checkCommand(env, inner);
+      if (result === 'refused') return this.connection.send({ t: 'take', eid: env.eid });
+      verified = result === 'verified';
+    }
+    await this.forward(env, inner, verified);
   }
 
-  async forward(env, inner) {
+  // §11.3: the passkey check happens here, where the roster and its sign counters live.
+  // A replayed approval is passed on unverified, so the router answers from its record.
+  async checkCommand(env, inner) {
+    const state = readJson(this.files.commands, null) ?? { nonces: {}, signCounts: {} };
+    const now = this.now();
+    for (const [nonce, until] of Object.entries(state.nonces)) if (until + 5 * 60000 < now) delete state.nonces[nonce];
+    const chain = this.store.chain();
     try {
-      await this.router('/v1/relay/inbound', { from: env.from, fromName: (member(this.roster, env.from) ?? {}).name ?? null, eid: env.eid, expiresAt: env.expiresAt, inner });
+      if (inner.from?.controller !== env.from) throw new ProtocolError('SENDER_MISMATCH', 'command sender does not match the envelope');
+      await verifyCommand(inner.params?.command, { roster: this.roster, meshId: this.config.meshId, nodeId: this.keys.id, now,
+        state: { seen: nonce => Boolean(state.nonces[nonce]), remember: (nonce, until) => { state.nonces[nonce] = until; }, signCounts: state.signCounts, addedAt: id => addedAt(chain, id) } });
+      writeJson(this.files.commands, state);
+      return 'verified';
+    } catch (error) {
+      if (!(error instanceof ProtocolError)) throw error;
+      if (error.code === 'REPLAYED') return 'replayed';
+      this.store.audit({ event: 'command.refused', eid: env.eid, from: env.from, code: error.code, action: inner.params?.command?.action ?? null });
+      await this.answer(env.from, inner, { code: error.code, message: error.message });
+      return 'refused';
+    }
+  }
+
+  // Answers a controller request without the router (the request never reached it).
+  async answer(to, request, error) {
+    const recipient = member(this.roster, to);
+    if (!recipient || typeof request?.id !== 'string') return;
+    const response = { kind: 'response', id: crypto.randomUUID(), from: { node: this.keys.id }, ref: request.id, outcome: 'error', error };
+    await this.putDirect(await sealEnvelope({ meshId: this.config.meshId, sender: this.keys, recipient, inner: response, ttlMs: 3600000 }));
+  }
+
+  async putDirect(env) {
+    this.connection.send({ t: 'put', env });
+    try { return await this.connection.next(frame => (frame.t === 'stored' || frame.t === 'rejected') && frame.eid === env.eid, 15000); }
+    catch { return null; }
+  }
+
+  async forward(env, inner, verified = false) {
+    try {
+      const result = await this.router('/v1/relay/inbound', { from: env.from, fromName: (member(this.roster, env.from) ?? {}).name ?? null, eid: env.eid, expiresAt: env.expiresAt, inner, ...(verified ? { verified: true } : {}) });
       this.retryInbound.delete(env.eid);
       this.connection.send({ t: 'take', eid: env.eid });
+      // link.resume: reconnect so the relay redelivers what was held back while paused.
+      if (result?.reconnect) { this.log({ event: 'link.resumed' }); this.connection.socket.close(); }
     } catch (error) {
-      if (RETRYABLE_ROUTER.has(error.status) || error.status === undefined) { this.retryInbound.set(env.eid, { env, inner }); return; }
+      // Paused by a controller: leave the envelope at the relay; it comes back after link.resume.
+      if (error.status === 423) { this.retryInbound.delete(env.eid); return; }
+      if (RETRYABLE_ROUTER.has(error.status) || error.status === undefined) { this.retryInbound.set(env.eid, { env, inner, verified }); return; }
       // The router refused the content permanently; the sender learns through a receipt when the router can send one.
       this.store.audit({ event: 'envelope.refused', eid: env.eid, from: env.from, code: error.code, status: error.status });
       this.connection.send({ t: 'take', eid: env.eid });
     }
   }
-  async retryPending() { for (const { env, inner } of [...this.retryInbound.values()]) await this.forward(env, inner); }
+  async retryPending() { for (const { env, inner, verified } of [...this.retryInbound.values()]) await this.forward(env, inner, verified); }
+
+  // §6.4 and §12.2: one state slot per controller, refreshed on change or every refreshMs;
+  // alerts for what needs a person, repeated every alertRepeatMs while open.
+  async publishState() {
+    if (this.relayProtocol < 2 || !this.roster.controllers.length) return;
+    const now = this.now();
+    if (now - this.lastSlotCheck < this.slotPolicy.checkMs) return;
+    this.lastSlotCheck = now;
+    let state;
+    try { ({ state } = await this.router('/v1/relay/state', {})); }
+    catch (error) { if (!RETRYABLE_ROUTER.has(error.status)) this.log({ event: 'router.state_failed', error: error.message }); return; }
+    const record = readJson(this.files.slots, null) ?? { controllers: {} };
+    const hash = await sha256B64u(state), alerts = alertsFrom(state);
+    for (const controller of this.roster.controllers) {
+      if (!this.connected || this.stopped) break;
+      const mine = record.controllers[controller.controllerId] ??= { seq: 0, hash: null, publishedAt: 0, alerts: {} };
+      if (mine.hash !== hash || now - mine.publishedAt >= this.slotPolicy.refreshMs) {
+        // seq never goes backwards, even when slots.json is lost: it is at least the clock.
+        const seq = Math.max(mine.seq + 1, now);
+        mine.seq = seq; writeJson(this.files.slots, record);
+        const env = await sealEnvelope({ meshId: this.config.meshId, sender: this.keys, recipient: controller, ttlMs: this.slotPolicy.ttlMs, slot: 'state', seq,
+          inner: { kind: 'state', id: crypto.randomUUID(), from: { node: this.keys.id }, at: new Date(now).toISOString(), body: state } });
+        const answer = await this.putDirect(env);
+        if (answer?.t === 'stored') Object.assign(mine, { hash, publishedAt: now });
+        else this.log({ event: 'slot.failed', controller: controller.controllerId, code: answer?.code ?? 'TIMEOUT' });
+      }
+      for (const [alertId, alert] of Object.entries(alerts)) {
+        if (mine.alerts[alertId] && now - mine.alerts[alertId] < this.slotPolicy.alertRepeatMs) continue;
+        if (await this.sendAlert(controller, { alertId, status: 'open', ...alert }, now)) mine.alerts[alertId] = now;
+      }
+      for (const alertId of Object.keys(mine.alerts)) {
+        if (alerts[alertId]) continue;
+        if (await this.sendAlert(controller, { alertId, status: 'resolved' }, now)) delete mine.alerts[alertId];
+      }
+      writeJson(this.files.slots, record);
+    }
+  }
+
+  async sendAlert(controller, alert, now) {
+    const env = await sealEnvelope({ meshId: this.config.meshId, sender: this.keys, recipient: controller, ttlMs: this.slotPolicy.alertTtlMs, notify: alert.status === 'open',
+      inner: { kind: 'alert', id: crypto.randomUUID(), from: { node: this.keys.id }, at: new Date(now).toISOString(), ...alert } });
+    return (await this.putDirect(env))?.t === 'stored';
+  }
 
   async pump() {
     let pending;
@@ -240,6 +318,16 @@ export class RelayLink {
       else return;
     }
   }
+}
+
+// §12.2: what in the state slot needs a person. Keys are stable across refreshes.
+export function alertsFrom(state) {
+  const alerts = {};
+  for (const decision of state.decisions ?? []) alerts[`decision:${decision.id}`] = { category: 'decision', ref: decision.id, ...(decision.question ? { summary: decision.question.slice(0, 120) } : {}) };
+  for (const task of state.tasks ?? []) alerts[`task:${task.id}`] = { category: 'task', ref: task.id };
+  for (const row of state.queue?.attention ?? []) alerts[`message:${row.id}`] = { category: row.stage === 'unknown' ? 'unknown' : 'failed', ref: row.id };
+  for (const [app, health] of Object.entries(state.health?.apps ?? {})) if (health.ok === false) alerts[`node:${app}`] = { category: 'node', ref: app, ...(health.code ? { summary: health.code } : {}) };
+  return alerts;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

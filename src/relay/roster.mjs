@@ -84,6 +84,16 @@ export async function verifyUpdate(current, signed, { meshId, signCounts = {} })
   return next;
 }
 
+// The next version's draft: same members and policy, chained to current.
+export async function draftNext(current, meshId, issuedAt = new Date().toISOString()) {
+  return { ...structuredClone(current), meshId, version: current.version + 1, prev: await rosterHash(current), issuedAt };
+}
+// The roster version in which a member first appeared (for command rosterVersion checks, §11.3).
+export function addedAt(chain, id) {
+  const signed = chain.find(entry => member(entry.roster, id));
+  return signed ? signed.roster.version : null;
+}
+
 // Verifies a whole chain from genesis; returns {meshId, roster} for the newest version.
 export async function verifyChain(chain, { signCounts = {} } = {}) {
   if (!Array.isArray(chain) || !chain.length) fail('BAD_ROSTER', 'roster chain is empty');

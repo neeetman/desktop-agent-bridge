@@ -7,10 +7,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { canonicalJson } from '../core/contracts.mjs';
-import { readJson } from '../lib/json-storage.mjs';
+import { readJson, writeJson } from '../lib/json-storage.mjs';
 import { validateExposure, exposed } from '../relay/exposure.mjs';
+import { checkRequest, makeRequest, makeResponse, responseTtlMs, RPC_LIMITS } from '../relay/rpc.mjs';
 
-const NODE_ID = /^n_[a-z2-7]{26}$/;
+const NODE_ID = /^n_[a-z2-7]{26}$/, CONTROLLER_ID = /^c_[a-z2-7]{26}$/;
+// Controller actions this node executes (docs/multi-node-relay.md §11.4, P2a). The rest answer UNSUPPORTED_ACTION.
+export const P2A_ACTIONS = Object.freeze(['message.archive', 'message.delete', 'thread.protect', 'thread.unprotect', 'exposure.update', 'link.pause', 'link.resume']);
+// §12.1 state slot bounds.
+export const STATE_LIMITS = Object.freeze({ maxItems: 50, maxQuestionChars: 500, maxErrorChars: 300, maxBytes: 40 * 1024, attentionDays: 7 });
 const APPS = ['codex', 'claude', 'deepseek', 'antigravity'];
 const RECEIPT_STAGES = new Set(['delivered', 'completed', 'acknowledged', 'unknown', 'failed', 'expired', 'interrupted']);
 const TERMINAL = new Set(['completed', 'failed', 'unknown', 'expired', 'interrupted']);
@@ -64,6 +69,8 @@ export class RemotePeers {
     this.relayDirectory = relayDirectory ?? path.resolve(router.directory, '..', 'relay');
     router.state.relay ??= {};
     this.state = router.state.relay; this.state.items ??= {}; this.state.seen ??= {};
+    // Protocol 2: cached responses by request id, and controller commands by command id (§8.5, §11.4).
+    this.state.responses ??= {}; this.state.commands ??= {};
     this.waiters = new Map();
   }
   get self() { return this.state.status?.self?.nodeId ?? null; }
@@ -125,7 +132,8 @@ export class RemotePeers {
   }
   pending({ limit = 20 } = {}) {
     this.expireItems();
-    const items = Object.values(this.state.items).filter(item => ['pending', 'sealed'].includes(item.status))
+    // While the link is paused (link.pause), only traffic to controllers moves.
+    const items = Object.values(this.state.items).filter(item => ['pending', 'sealed'].includes(item.status) && !(this.state.paused && NODE_ID.test(item.to)))
       .sort((a, b) => a.createdAt - b.createdAt).slice(0, Math.min(Math.max(1, limit), 100))
       .map(({ id, to, inner, env, expiresAt }) => ({ id, to, inner, env: env ?? null, expiresAt }));
     return { items };
@@ -146,21 +154,183 @@ export class RemotePeers {
     return { ok: true };
   }
 
-  async inbound({ from, fromName, eid, expiresAt, inner }) {
+  // verified: relay-link checked the command's passkey assertion (§11.3); only it may say so.
+  async inbound({ from, fromName, eid, expiresAt, inner, verified = false }) {
     if (this.state.seen[eid]) return { duplicate: true };
-    if (!NODE_ID.test(from ?? '')) throw error(400, 'UNSUPPORTED_SENDER', 'controller commands are not supported yet');
+    let outcome = { ok: true };
+    if (CONTROLLER_ID.test(from ?? '')) {
+      if (inner?.from?.controller !== from) throw error(400, 'SENDER_MISMATCH', 'inner sender does not match the envelope');
+      if (inner.kind !== 'request') throw error(400, 'REMOTE_KIND_UNSUPPORTED', `controllers send requests, not ${inner.kind}`);
+      outcome = { ok: true, ...await this.handleRequest(from, fromName, inner, { verified }) };
+      this.state.seen[eid] = expiresAt ?? Date.now() + RECEIPT_TTL_MS;
+      this.router.commitQueue();
+      return outcome;
+    }
+    if (!NODE_ID.test(from ?? '')) throw error(400, 'UNSUPPORTED_SENDER', 'unknown sender');
     if (inner?.from?.node !== from) throw error(400, 'SENDER_MISMATCH', 'inner sender does not match the envelope');
+    if (this.state.paused && ['message', 'reply', 'request'].includes(inner.kind)) throw error(423, 'LINK_PAUSED', 'the relay link is paused by a controller');
     switch (inner.kind) {
       case 'message': await this.acceptMessage(from, fromName, inner); break;
       case 'reply': this.acceptReply(from, inner); break;
       case 'receipt': this.applyReceipt(from, inner); break;
       case 'query': await this.answerQuery(from, fromName, inner); break;
       case 'query.result': this.waiters.get(inner.ref)?.(inner.body); this.waiters.delete(inner.ref); break;
+      case 'request': await this.handleRequest(from, fromName, inner, { verified: false }); break;
+      case 'response': this.waiters.get(inner.ref)?.(inner); this.waiters.delete(inner.ref); break;
       default: throw error(400, 'REMOTE_KIND_UNSUPPORTED', `unsupported kind ${inner.kind}`);
     }
     this.state.seen[eid] = expiresAt ?? Date.now() + RECEIPT_TTL_MS;
     this.router.commitQueue();
-    return { ok: true };
+    return outcome;
+  }
+
+  // ---- protocol 2: requests and responses (§8.5) ----
+  async handleRequest(from, fromName, inner, { verified }) {
+    let request;
+    try { request = checkRequest(inner); } catch { return {}; }
+    if (request.expired) return {};
+    const cached = this.state.responses[request.id];
+    if (cached) { this.queueItem(from, cached.response, responseTtlMs(request)); return {}; }
+    const controller = CONTROLLER_ID.test(from);
+    const peer = { nodeId: from, name: fromName ?? this.nodeEntry(from)?.name };
+    let outcome = 'ok', result, failure, reconnect = false;
+    try {
+      switch (request.method) {
+        case 'threads.list': result = await this.listThreads(peer, request.params, { controller }); break;
+        case 'thread.read': {
+          const read = await this.readForPeer(peer, this.exposure(), this.protectedIds(), request.params, { controller });
+          if (read.error) { outcome = 'error'; failure = { code: read.error, message: read.error }; } else result = read;
+          break;
+        }
+        case 'state.get': result = this.stateSummary(); break;
+        case 'command': {
+          if (!controller) throw error(403, 'NOT_A_CONTROLLER', 'only controllers send commands');
+          // A command whose approval was already used is answered from the record, never run again.
+          if (!verified) {
+            const record = this.state.commands[request.params?.command?.id];
+            if (!record) throw error(403, 'REPLAYED', 'approval nonce was already used');
+            ({ outcome, result, error: failure } = this.commandOutcome(record));
+            break;
+          }
+          ({ outcome, result, error: failure } = await this.executeCommand(request.params.command, from));
+          reconnect = outcome === 'ok' && request.params.command.action === 'link.resume';
+          break;
+        }
+        default: throw error(400, 'UNKNOWN_METHOD', `unknown method ${request.method}`);
+      }
+    } catch (caught) {
+      if (caught.status === 503 && request.method !== 'command') throw caught; // desktop down: the link retries
+      outcome = 'error'; failure = { code: caught.code ?? 'ERROR', message: caught.message };
+    }
+    const response = makeResponse({ request, from: { node: this.self }, outcome, result, error: failure });
+    this.state.responses[request.id] = { response, until: request.deadline + RPC_LIMITS.cacheMs };
+    this.queueItem(from, response, responseTtlMs(request));
+    return reconnect ? { reconnect: true } : {};
+  }
+
+  commandOutcome(record) {
+    if (record.status === 'done') return record.result;
+    return { outcome: 'unknown', error: { code: 'OUTCOME_UNKNOWN', message: 'the command started earlier but its result was not recorded; check the state before retrying' } };
+  }
+
+  // §11.4: the start is on disk before the action runs; a crash leaves it 'started', reported as unknown.
+  async executeCommand(command, controllerId) {
+    const record = this.state.commands[command.id];
+    if (record) return this.commandOutcome(record);
+    const base = { action: command.action, controller: controllerId, startedAt: new Date().toISOString(), expiresAt: command.expiresAt };
+    this.state.commands[command.id] = { ...base, status: 'started' };
+    this.router.save(); await this.router.store?.whenDurable?.();
+    let result;
+    try { result = { outcome: 'ok', result: await this.runAction(command) }; }
+    catch (caught) { result = { outcome: 'error', error: { code: caught.code ?? 'ERROR', message: caught.message } }; }
+    this.state.commands[command.id] = { ...base, status: 'done', finishedAt: new Date().toISOString(), result };
+    this.audit({ event: 'command', id: command.id, action: command.action, controller: controllerId, target: command.target?.object ?? null, outcome: result.outcome, code: result.error?.code ?? null });
+    this.router.save();
+    return result;
+  }
+
+  async runAction(command) {
+    const params = command.params ?? {};
+    switch (command.action) {
+      case 'message.archive': return this.ownerArchive(params.messageIds, params.reason ?? 'archived from a controller');
+      case 'message.delete': {
+        const removed = this.router.deleteMessages({ messageIds: params.messageIds, reason: params.reason ?? 'deleted from a controller', includeUnacknowledged: params.includeUnacknowledged === true, apply: true });
+        return { deleted: removed.deleted, skipped: removed.skipped.slice(0, 50) };
+      }
+      case 'thread.protect': case 'thread.unprotect': return this.setProtected(command.target?.object, command.action === 'thread.protect');
+      case 'exposure.update': {
+        let value;
+        try { value = validateExposure(params.exposure); } catch (caught) { throw error(400, 'BAD_EXPOSURE', caught.message); }
+        writeJson(path.join(this.relayDirectory, 'exposure.json'), value);
+        return { rules: value.rules.length };
+      }
+      case 'link.pause': this.state.paused = true; return { paused: true };
+      case 'link.resume': this.state.paused = false; return { paused: false };
+      default: throw error(400, 'UNSUPPORTED_ACTION', `${command.action} is not available on this machine yet`);
+    }
+  }
+
+  ownerArchive(ids, reason) {
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || typeof reason !== 'string' || reason.length > 512) throw error(400, 'BAD_PARAMS', 'messageIds must list 1-100 IDs and reason must be text up to 512 characters');
+    const rows = [...new Set(ids)].map(id => {
+      const row = this.router.state.messages[id];
+      if (!row) throw error(404, 'MESSAGE_NOT_FOUND', `message ${id} not found`);
+      if (!['completed', 'failed', 'interrupted', 'expired'].includes(this.router.state.jobs[id]?.status) || !['completed', 'replied', 'failed', 'interrupted', 'expired'].includes(row.status))
+        throw error(409, 'NOT_TERMINAL', `message ${id} is still active or its outcome is unknown`);
+      return row;
+    });
+    for (const row of rows) if (!row.archivedAt) { const mutable = this.router.mutable(row.id); mutable.archivedAt = new Date().toISOString(); mutable.archiveReason = reason; }
+    return { archivedMessageIds: rows.map(row => row.id) };
+  }
+
+  setProtected(threadId, on) {
+    if (typeof threadId !== 'string' || !threadId || threadId.length > 256) throw error(400, 'BAD_PARAMS', 'target.object must be a thread id');
+    const file = path.join(this.router.directory, 'protected-threads.json');
+    const current = readJson(file, null) ?? { threadIds: [] };
+    const ids = new Set(Array.isArray(current.threadIds) ? current.threadIds : []);
+    if (on) ids.add(threadId); else ids.delete(threadId);
+    writeJson(file, { ...current, threadIds: [...ids] });
+    return { threadId, protected: on };
+  }
+
+  audit(event) {
+    try { fs.mkdirSync(this.relayDirectory, { recursive: true }); fs.appendFileSync(path.join(this.relayDirectory, 'audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...event }) + '\n'); } catch {}
+  }
+
+  // §12.1: what controllers see in this node's state slot. Protected chats show status only.
+  stateSummary() {
+    const router = this.router, protectedIds = new Set(this.protectedIds()), limit = STATE_LIMITS.maxItems;
+    const hidden = thread => thread && protectedIds.has(thread.threadId);
+    const counts = {}, attention = [], since = Date.now() - STATE_LIMITS.attentionDays * 86400000;
+    for (const message of Object.values(router.state.messages)) {
+      if (message.archivedAt || !router.state.jobs[message.id]) continue;
+      const stage = router.delivery(message).stage;
+      counts[stage] = (counts[stage] ?? 0) + 1;
+      // Only recent problems need a person; older ones stay in the counts.
+      if ((stage === 'unknown' || stage === 'failed') && Date.parse(message.createdAt) >= since) attention.push({ id: message.id, kind: message.kind, stage, from: message.from, to: message.to, at: message.createdAt,
+        error: hidden(message.from) || hidden(message.to) ? null : String(router.state.jobs[message.id]?.error ?? '').slice(0, STATE_LIMITS.maxErrorChars) || null });
+    }
+    attention.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    const decisions = Object.values(router.state.decisions).filter(row => row.status === 'pending')
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .map(row => ({ id: row.id, from: row.from, to: row.to, askedAt: row.createdAt,
+        ...(hidden(row.to) || hidden(row.from) ? { protected: true } : { question: String(row.question).slice(0, STATE_LIMITS.maxQuestionChars), options: row.options, recommendation: row.recommendation ?? null }) }));
+    const health = Object.fromEntries(Object.entries(router.state.health ?? {}).filter(([, row]) => row && typeof row === 'object').map(([app, row]) => [app, { ok: row.ok === true, checkedAt: row.checkedAt ?? null, code: row.code ?? null }]));
+    const outgoing = Object.values(this.state.items).filter(item => ['pending', 'sealed'].includes(item.status)).length;
+    // The slot envelope is at most 64 KiB (§6.3); halve the lists until the body fits well inside.
+    let keep = limit, summary;
+    do {
+      summary = {
+        node: { name: this.state.status?.self?.name ?? null, protocol: 2 },
+        health: { apps: health },
+        queue: { counts, attention: attention.slice(0, keep), ...(attention.length > keep ? { truncated: true } : {}) },
+        decisions: decisions.slice(0, keep), ...(decisions.length > keep ? { decisionsTruncated: true } : {}),
+        tasks: [],
+        relay: { connected: this.state.status?.connected === true, pendingOut: outgoing, paused: this.state.paused === true },
+      };
+      keep = Math.floor(keep / 2);
+    } while (keep > 0 && Buffer.byteLength(JSON.stringify(summary)) > STATE_LIMITS.maxBytes);
+    return summary;
   }
 
   async acceptMessage(fromNode, fromName, inner) {
@@ -239,37 +409,46 @@ export class RemotePeers {
   }
 
   async answerQuery(fromNode, fromName, inner) {
-    const body = inner.body ?? {}, results = [];
-    const peer = { nodeId: fromNode, name: fromName ?? this.nodeEntry(fromNode)?.name }, config = this.exposure(), protectedIds = this.protectedIds();
+    const body = inner.body ?? {};
+    const peer = { nodeId: fromNode, name: fromName ?? this.nodeEntry(fromNode)?.name };
     const answer = result => this.queueItem(fromNode, { kind: 'query.result', id: crypto.randomUUID(), from: { node: this.self }, ref: inner.id, body: result }, QUERY_TTL_MS);
-    if (body.what === 'thread') return answer(await this.readForPeer(peer, config, protectedIds, body));
+    if (body.what === 'thread') return answer(await this.readForPeer(peer, this.exposure(), this.protectedIds(), body));
     if (body.what !== 'threads') return;
+    answer(await this.listThreads(peer, body));
+  }
+
+  // Nodes see only exposed chats (§10). Controllers see every local chat, but protected ones without titles.
+  async listThreads(peer, body, { controller = false } = {}) {
+    const results = [], config = this.exposure(), protectedIds = this.protectedIds();
     const apps = APPS.includes(body.app) ? [body.app] : APPS;
     const query = new URLSearchParams({ limit: String(Math.min(Number(body.limit) || 50, 50)), ...(typeof body.q === 'string' ? { q: body.q } : {}) });
     for (const app of apps) {
-      if (!config.rules.some(rule => rule.app === app && rule.allow.includes('list'))) continue;
+      if (!controller && !config.rules.some(rule => rule.app === app && rule.allow.includes('list'))) continue;
       try {
         const listed = await this.router.backendRequest(app, `/v1/threads?${query}`);
         const threads = [...(listed.pinnedThreads ?? []), ...(listed.threads ?? [])]
-          .filter(thread => (!thread.hostId || thread.hostId === 'local') && exposed(config, { peer, app, thread: { id: thread.id, cwd: thread.cwd, projectId: thread.projectId }, action: 'list', protectedIds }))
-          .map(({ id, title, status, updatedAt }) => ({ id, title: title ?? null, status: typeof status === 'object' ? status?.type : status ?? null, updatedAt: updatedAt ?? null }));
+          .filter(thread => (!thread.hostId || thread.hostId === 'local') && (controller || exposed(config, { peer, app, thread: { id: thread.id, cwd: thread.cwd, projectId: thread.projectId }, action: 'list', protectedIds })))
+          .map(({ id, title, status, updatedAt }) => ({ id, title: controller && protectedIds.includes(id) ? null : title ?? null, ...(controller && protectedIds.includes(id) ? { protected: true } : {}),
+            status: typeof status === 'object' ? status?.type : status ?? null, updatedAt: updatedAt ?? null }));
         results.push({ app, threads });
       } catch (failure) { results.push({ app, error: failure.code ?? 'UNAVAILABLE' }); }
     }
-    answer({ results });
+    return { results };
   }
 
   // Not exposed and nonexistent give the same answer (§10).
-  async readForPeer(peer, config, protectedIds, { app, threadId, turnLimit }) {
+  // Controllers are not limited by exposure, but never read a protected chat's content (§10).
+  async readForPeer(peer, config, protectedIds, { app, threadId, turnLimit }, { controller = false } = {}) {
     const hidden = { error: 'THREAD_NOT_EXPOSED' };
     if (!APPS.includes(app) || typeof threadId !== 'string' || !threadId) return hidden;
-    if (!config.rules.some(rule => rule.app === app && rule.allow.includes('read'))) return hidden;
+    if (controller && protectedIds.includes(threadId)) return { error: 'THREAD_PROTECTED' };
+    if (!controller && !config.rules.some(rule => rule.app === app && rule.allow.includes('read'))) return hidden;
     let snapshot;
     try { snapshot = await this.router.backendRequest(app, `/v1/threads/${encodeURIComponent(threadId)}`); }
     catch (failure) { return failure.status === 503 ? { error: 'APP_UNAVAILABLE' } : hidden; }
     const thread = snapshot?.thread;
     if (!thread || (thread.hostId && thread.hostId !== 'local') ||
-        !exposed(config, { peer, app, thread: { id: threadId, cwd: thread.cwd, projectId: thread.projectId }, action: 'read', protectedIds })) return hidden;
+        (!controller && !exposed(config, { peer, app, thread: { id: threadId, cwd: thread.cwd, projectId: thread.projectId }, action: 'read', protectedIds }))) return hidden;
     const bounded = boundedTurns(snapshot.turns, { turnLimit });
     return {
       thread: { id: threadId, app, title: thread.title ?? null, status: typeof thread.status === 'object' ? thread.status?.type ?? null : thread.status ?? null, archived: thread.archived === true },
@@ -281,13 +460,21 @@ export class RemotePeers {
     const nodeId = this.resolveNode(node);
     if (!nodeId) throw error(400, 'LOCAL_NODE', 'This is the local node; omit node for local threads');
     const id = crypto.randomUUID();
+    // Protocol 2 peers get a request (§8.5); others keep the protocol 1 query.
+    const rpc = (this.nodeEntry(nodeId)?.features ?? []).includes('rpc');
     const answer = new Promise(resolve => {
       this.waiters.set(id, resolve);
       setTimeout(() => { if (this.waiters.delete(id)) resolve(null); }, timeoutMs).unref?.();
     });
-    this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body }, QUERY_TTL_MS);
+    if (rpc) {
+      const { what, ...params } = body;
+      this.queueItem(nodeId, makeRequest({ id, from: { node: this.self }, to: { node: nodeId }, method: what === 'thread' ? 'thread.read' : 'threads.list', params, deadline: Date.now() + timeoutMs }), timeoutMs);
+    } else this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body }, QUERY_TTL_MS);
     this.router.save();
-    return { nodeId, body: await answer };
+    const reply = await answer;
+    if (!rpc || !reply) return { nodeId, body: reply };
+    if (reply.outcome === 'ok') return { nodeId, body: reply.result };
+    return { nodeId, body: { error: reply.error?.code ?? 'REMOTE_ERROR' } };
   }
   // MCP: bridge_list_threads({node}).
   async queryThreads({ node, app, q, limit }) {
@@ -341,6 +528,8 @@ export class RemotePeers {
       }
     }
     for (const [eid, until] of Object.entries(this.state.seen)) if (until + SKEW_MS < now) { delete this.state.seen[eid]; changed = true; }
+    for (const [id, row] of Object.entries(this.state.responses)) if (row.until < now) { delete this.state.responses[id]; changed = true; }
+    for (const [id, row] of Object.entries(this.state.commands)) if (row.status === 'done' && (row.expiresAt ?? 0) + RPC_LIMITS.cacheMs < now) { delete this.state.commands[id]; changed = true; }
     if (changed) this.router.save();
   }
 }

@@ -690,6 +690,7 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         case '/v1/relay/outbound': return reply(200, router.remote.outbound(data));
         case '/v1/relay/inbound': return reply(200, await router.remote.inbound(data));
         case '/v1/relay/nodes': return reply(200, router.remote.nodes());
+        case '/v1/relay/state': return reply(200, { state: router.remote.stateSummary() });
         case '/v1/relay/thread': return reply(200, await router.remote.readThread(data));
         case '/v1/relay/threads': {
           if (data.app !== undefined && !['codex','claude','deepseek','antigravity'].includes(data.app)) throw bad(400, 'Unknown app');

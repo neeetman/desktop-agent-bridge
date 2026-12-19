@@ -105,6 +105,13 @@
     "relay-view.cjs": "src/console/relay-view.cjs",
     "tokens.css": "src/console/tokens.css",
     "soft-controller.mjs": "src/relay/soft-controller.mjs",
-    "soft-authenticator.mjs": "src/relay/soft-authenticator.mjs"
+    "soft-authenticator.mjs": "src/relay/soft-authenticator.mjs",
+    "rpc.mjs": "src/relay/rpc.mjs",
+    "socket.mjs": "src/relay/socket.mjs",
+    "enroll-link.mjs": "src/relay/enroll-link.mjs",
+    "web-push.mjs": "src/relay/web-push.mjs",
+    "controller.mjs": "src/controller/controller.mjs",
+    "passkey.mjs": "src/controller/passkey.mjs",
+    "controller-store.mjs": "src/controller/store.mjs"
   }
 }

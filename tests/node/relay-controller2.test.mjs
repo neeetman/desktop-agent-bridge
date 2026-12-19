@@ -1,0 +1,145 @@
+// End-to-end, offline: the controller core, a relay, a relay-link and a router with a
+// fake desktop. Covers the state slot, alerts, requests and passkey-signed commands.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { WebSocket } from 'ws';
+import { startRelay } from '../../src/relay/relay-server.mjs';
+import { NodeStore, plainProtector } from '../../src/relay/node-store.mjs';
+import { RelayLink, enroll, routerClient, alertsFrom } from '../../src/relay/relay-link.mjs';
+import { startRouter } from '../../src/mcp/peer-router.mjs';
+import { Controller } from '../../src/controller/controller.mjs';
+import { MemoryStore } from '../../src/controller/store.mjs';
+import { webAuthenticator, ORIGIN } from './relay-fixtures.mjs';
+import { b64u, randomBytes } from '../../src/relay/encoding.mjs';
+
+const TOKEN = 'mesh-token';
+const waitFor = async (check, label, timeoutMs = 8000) => {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+};
+
+function fakeDesktop(threads) {
+  return async (app, route) => {
+    const match = /^\/v1\/threads\/([^/?]+)(\/settings)?$/.exec(route);
+    if (match) {
+      const thread = threads.find(t => t.app === app && t.id === decodeURIComponent(match[1]));
+      if (!thread) throw Object.assign(new Error('Claude session not found'), { status: 404 });
+      if (match[2]) return { settings: {} };
+      return { thread: { id: thread.id, kind: app, hostId: 'local', cwd: thread.cwd, title: thread.title, status: { type: 'idle' } }, turns: [{ id: 't1', items: [{ type: 'agentMessage', text: `内容 ${thread.id}` }] }] };
+    }
+    if (route.startsWith('/v1/threads?')) return { threads: threads.filter(t => t.app === app).map(t => ({ id: t.id, kind: app, hostId: 'local', cwd: t.cwd, title: t.title, status: 'idle' })) };
+    if (/\/messages$/.test(route)) return { id: 'task-1', status: 'running' };
+    if (route.startsWith('/v1/tasks/')) return { status: 'completed', result: '', turnId: null };
+    return {};
+  };
+}
+
+test('a phone controller sees the state slot and alerts, reads chats and runs signed commands exactly once', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-controller2-'));
+  const relay = await startRelay({ relayOrigin: ORIGIN, meshCreationToken: TOKEN });
+  const events = [];
+  let link, phone, router;
+  try {
+    const threads = [{ app: 'claude', id: 'a-claude', cwd: 'C:/home', title: 'Claude 主会话' }, { app: 'codex', id: 'b-codex', cwd: 'D:/work', title: 'Codex 评审' },
+      { app: 'codex', id: 'secret', cwd: 'D:/private', title: '私密标题' }];
+    const store = new NodeStore(path.join(root, 'relay'), { protector: plainProtector });
+    store.writeConfig({ relayUrl: relay.url, relayOrigin: ORIGIN, meshId: null });
+    await store.createIdentity('desk');
+    router = await startRouter({ directory: path.join(root, 'router'), port: 0, backendRequest: fakeDesktop(threads), delegationPath: path.join(root, 'none.json') });
+    router.router.skillState = () => ({ state: 'current' });
+    fs.writeFileSync(path.join(root, 'router', 'protected-threads.json'), JSON.stringify({ threadIds: ['secret'] }));
+    const call = routerClient(path.join(root, 'router', 'connection.json'));
+
+    // The phone: device keys plus a synced passkey (signCount 0, as iCloud Keychain reports).
+    const authenticator = await webAuthenticator();
+    phone = await Controller.setup({ store: new MemoryStore(), authenticator, name: 'phone', relayUrl: relay.url, relayOrigin: ORIGIN, WebSocketImpl: WebSocket, onEvent: event => events.push(event) });
+    let linkSeen; const shown = new Promise(resolve => { linkSeen = resolve; });
+    const joined = enroll({ store, onLink: linkSeen, WebSocketImpl: WebSocket });
+    const created = await phone.createMesh({ token: TOKEN, links: [await shown] });
+    assert.deepEqual(created.enrolled, ['desk']);
+    assert.equal((await joined).meshId, created.meshId);
+
+    // A pending decision on the desk is an alert for the phone.
+    const decision = await call('/v1/request-decision', { from: { app: 'codex', threadId: 'b-codex' }, to: { app: 'claude', threadId: 'a-claude' }, question: '先做哪个？', options: ['甲', '乙'] });
+    link = await new RelayLink({ store, router: call, pollMs: 25, slotPolicy: { checkMs: 50, refreshMs: 3600000, ttlMs: 86400000, alertRepeatMs: 3600000, alertTtlMs: 86400000 } }).start();
+    await phone.connect();
+    const nodeId = phone.roster.nodes[0].nodeId;
+    const view = await waitFor(() => phone.view.nodes[nodeId], 'state slot');
+    assert.equal(view.state.node.name, 'desk');
+    assert.equal(view.state.decisions[0].question, '先做哪个？');
+    assert.equal(view.state.relay.paused, false);
+    const alert = await waitFor(() => phone.view.alerts[`${nodeId}|decision:${decision.id}`], 'decision alert');
+    assert.equal(alert.category, 'decision');
+    assert.ok((await waitFor(async () => (await call('/v1/relay/nodes')).nodes, 'nodes')));
+    assert.deepEqual(Object.keys(alertsFrom({ decisions: [{ id: 'd' }], queue: { attention: [{ id: 'm', stage: 'unknown' }] }, health: { apps: { codex: { ok: false } } } })), ['decision:d', 'message:m', 'node:codex']);
+
+    // Requests: the controller sees every chat; a protected one without its title or content.
+    const listed = await phone.listThreads(nodeId, { app: 'codex' });
+    assert.equal(listed.outcome, 'ok');
+    assert.deepEqual(listed.result.results[0].threads.map(t => [t.id, t.title, t.protected ?? false]), [['b-codex', 'Codex 评审', false], ['secret', null, true]]);
+    const read = await phone.readThread(nodeId, { app: 'codex', threadId: 'b-codex' });
+    assert.equal(read.outcome, 'ok'); assert.match(JSON.stringify(read.result), /内容 b-codex/);
+    const hidden = await phone.readThread(nodeId, { app: 'codex', threadId: 'secret' });
+    assert.deepEqual([hidden.outcome, hidden.error.code], ['error', 'THREAD_PROTECTED']);
+    assert.equal((await phone.getState(nodeId)).result.node.name, 'desk');
+
+    // A signed command runs once; resending it (same approval) answers from the record.
+    const before = authenticator.calls.length;
+    const protect = await phone.command(nodeId, 'thread.protect', { object: 'a-claude' });
+    assert.equal(authenticator.calls.length, before + 1, 'one passkey prompt per command');
+    assert.deepEqual([protect.response.outcome, protect.response.result], ['ok', { threadId: 'a-claude', protected: true }]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'router', 'protected-threads.json'))).threadIds, ['secret', 'a-claude']);
+    fs.writeFileSync(path.join(root, 'router', 'protected-threads.json'), JSON.stringify({ threadIds: ['secret'] }));
+    const again = await phone.resend(protect.command);
+    assert.deepEqual([again.outcome, again.result], ['ok', { threadId: 'a-claude', protected: true }]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'router', 'protected-threads.json'))).threadIds, ['secret'], 'not run a second time');
+    const audit = fs.readFileSync(path.join(root, 'relay', 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.event === 'command');
+    assert.equal(audit.length, 1); assert.equal(audit[0].action, 'thread.protect');
+
+    // A command that started but whose result was never recorded is reported as unknown.
+    router.router.state.relay.commands[protect.command.id] = { ...router.router.state.relay.commands[protect.command.id], status: 'started', result: undefined };
+    const unknown = await phone.resend(protect.command);
+    assert.deepEqual([unknown.outcome, unknown.error.code], ['unknown', 'OUTCOME_UNKNOWN']);
+
+    // Tampering after signing is refused by the link, before the router sees it.
+    const forged = { ...protect.command, id: crypto.randomUUID(), nonce: b64u(randomBytes(16)), params: { sneaky: true } };
+    const refused = await phone.resend(forged);
+    assert.equal(refused.outcome, 'error'); assert.equal(refused.error.code, 'CHALLENGE_MISMATCH');
+    // Reusing an approval under another command id runs nothing.
+    const replayed = await phone.resend({ ...protect.command, id: crypto.randomUUID() });
+    assert.deepEqual([replayed.outcome, replayed.error.code], ['error', 'REPLAYED']);
+    // Actions this machine does not offer, and local-only ones.
+    assert.equal((await phone.command(nodeId, 'task.approve', { object: 'x' })).response.error.code, 'UNSUPPORTED_ACTION');
+
+    // Pause and resume: the state shows it, and resume reconnects the link.
+    assert.equal((await phone.command(nodeId, 'link.pause')).response.outcome, 'ok');
+    assert.equal((await phone.getState(nodeId)).result.relay.paused, true);
+    await waitFor(() => phone.view.nodes[nodeId].state.relay.paused, 'paused in the slot');
+    assert.equal((await phone.command(nodeId, 'link.resume')).response.outcome, 'ok');
+    await waitFor(async () => (await call('/v1/relay/nodes')).connected !== false && !router.router.state.relay.paused, 'resumed');
+
+    // Archiving a finished message (the decision request was delivered); unknown IDs are refused.
+    await waitFor(() => router.router.state.jobs[decision.messageId]?.status === 'completed', 'decision request delivered');
+    const archived = await phone.command(nodeId, 'message.archive', { params: { messageIds: [decision.messageId] } });
+    assert.deepEqual([archived.response.outcome, archived.response.result], ['ok', { archivedMessageIds: [decision.messageId] }]);
+    assert.ok(router.router.state.messages[decision.messageId].archivedAt);
+    const missing = await phone.command(nodeId, 'message.archive', { params: { messageIds: ['nope'] } });
+    assert.equal(missing.response.error.code, 'MESSAGE_NOT_FOUND');
+
+    // Answering the decision resolves the alert.
+    await call('/v1/answer-decision', { from: { app: 'claude', threadId: 'a-claude' }, decisionId: decision.id, answer: '甲' });
+    await waitFor(() => !phone.view.alerts[`${nodeId}|decision:${decision.id}`], 'alert resolved');
+    assert.deepEqual(phone.view.nodes[nodeId].state.decisions, []);
+  } finally {
+    phone?.close(); await link?.stop(); await router?.close?.(); await relay.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
