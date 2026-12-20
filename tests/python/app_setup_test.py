@@ -96,6 +96,21 @@ class ClaudeConfig(unittest.TestCase):
                    if line[:1] in '+-' and not line.startswith(('+++', '---'))]
         self.assertEqual(len(changed), 2, changed)  # the revision line only; the launcher is kept
 
+    def test_current_entry_leaves_the_file_untouched(self):
+        source = json.dumps({'tip': 'a \u2014 b', 'mcpServers': {'desktop-bridge': {'type': 'stdio', 'command': 'node.exe',
+            'args': [CLIENT], 'env': {'DESKTOP_BRIDGE_CLIENT_REVISION': REVISION}}}}, indent=2)
+        self.assertIn('\\u2014', source)
+        self.assertIs(mcp_config.update_claude(source, SPEC), source)
+
+    def test_ascii_file_keeps_its_escapes(self):
+        source = json.dumps({'tip': 'a \u2014 b', 'mcpServers': {'desktop-bridge': {'type': 'stdio', 'command': 'node.exe',
+            'args': [CLIENT], 'env': {'DESKTOP_BRIDGE_CLIENT_REVISION': '0'}}}}, indent=2)
+        updated = mcp_config.update_claude(source, SPEC)
+        self.assertTrue(updated.isascii())
+        changed = [line for line in mcp_config.unified_diff('c', source, updated, 0).splitlines()
+                   if line[:1] in '+-' and not line.startswith(('+++', '---'))]
+        self.assertEqual(len(changed), 2, changed)
+
 
 class Setup(unittest.TestCase):
     def setUp(self):

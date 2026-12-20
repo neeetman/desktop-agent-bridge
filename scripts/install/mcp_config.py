@@ -190,6 +190,7 @@ def update_codex(source, spec):
 
 def update_claude(source, spec):
     data = json.loads(source) if source is not None else {}
+    original = copy.deepcopy(data)
     servers = data.setdefault('mcpServers', {})
     entry = dict(servers.get(SERVER) or {})
     command, args = launch(entry, spec)
@@ -197,9 +198,13 @@ def update_claude(source, spec):
     entry.update(command=command, args=args)
     entry['env'] = {**(entry.get('env') or {}), REVISION_KEY: spec['env'][REVISION_KEY]}
     servers[SERVER] = entry
+    if source is not None and data == original:
+        return source  # nothing the bridge owns changed: no rewrite, no diff
     # Keep the file's own line endings; Claude writes .claude.json without a final newline.
     ending = '\n' if source is None or source.endswith('\n') else ''
-    text = json.dumps(data, ensure_ascii=False, indent=2) + ending
+    # Claude writes the file as pure ASCII (\u2014 and the like); keep that, or every
+    # escaped character elsewhere in the file would show up as a changed line.
+    text = json.dumps(data, ensure_ascii=bool(source) and source.isascii(), indent=2) + ending
     return text.replace('\n', '\r\n') if source and '\r\n' in source else text
 
 
