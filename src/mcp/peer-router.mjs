@@ -475,6 +475,7 @@ export class PeerRouter {
         message.responseMode='explicit';message.nativeAcceptance=task.completionEvidence;
       }
       job.taskId = task.id;job.status = ['unknown', 'failed'].includes(task.status) ? task.status : 'delivered';
+      if(job.status!=='delivered'){job.error=task.error??null;job.errorCode=task.errorCode??null;}
       if(!message.replyMessageId)message.status=message.consumption?.acknowledgedAt?'consumed':job.status;
       if(job.status==='delivered')message.deliveredAt = new Date().toISOString();this.save();
       delete job.lastError;delete job.lastErrorCode;delete job.blockedByUpdate;delete job.faultSince;delete job.faultCount;this.save();

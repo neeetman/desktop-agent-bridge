@@ -396,6 +396,52 @@ test('decision signals persist, pause completion, and answer wakes the same sess
   } finally { await bridge.close(); removeTestDirectory(stateDir); }
 });
 
+test('decision resume on a backend that keeps the chat model sends no model, and a not-started resume leaves the decision open', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bridge-keeps-model-'));
+  let turns = [];
+  const sends = [];
+  let reject = true;
+  const tools = {
+    callerThread: 'controller', keepsThreadModel: true, close() {},
+    async call(name, args) {
+      if (name === 'create_thread') return { threadId: 'kept-thread', hostId: 'local' };
+      if (name === 'send_message_to_thread') {
+        sends.push(args);
+        if (args.model || args.thinking) throw Object.assign(new Error('An existing chat keeps its model; omit model and effort'), { status: 400, dispatchNotStarted: true });
+        if (reject) throw Object.assign(new Error('Desktop is not ready'), { status: 400, dispatchNotStarted: true });
+        return { threadId: 'kept-thread' };
+      }
+      if (name === 'read_thread') return { thread: { status: { type: 'idle' } }, turns };
+      throw new Error(name);
+    },
+  };
+  const bridge = await startBridge({ tools, stateDir, port: 0, pollMs: 20, enableIpc: false });
+  const request = async (route, method = 'GET', data, token) => {
+    const response = await fetch(`${bridge.baseUrl}${route}`, { method, headers: { Authorization: `Bearer ${token ?? bridge.token}` }, body: data === undefined ? undefined : JSON.stringify(data) });
+    return { status: response.status, data: await response.json() };
+  };
+  try {
+    const created = await request('/v1/tasks', 'POST', { prompt: 'Decide then continue', model: 'neon' });
+    assert.equal(created.status, 202);
+    assert.equal(bridge.state.tasks[created.data.id].execution.model, 'neon');
+    const credentials = JSON.parse(fs.readFileSync(created.data.taskCallback.credentialsFile, 'utf8'));
+    const asked = await request('/v1/inbox', 'POST', { taskId: created.data.id, messageId: 'kept-decision', kind: 'decision', question: 'Choose?', options: ['A', 'B'] }, credentials.token);
+    turns = [{ id: 'decision-turn', status: 'completed', items: [{ id: 'waiting', type: 'agentMessage', phase: 'final_answer', text: 'Waiting' }] }];
+    for (let i = 0; i < 50 && bridge.state.tasks[created.data.id].status !== 'awaiting_decision'; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    const first = await request(`/v1/decisions/${asked.data.decisionId}/respond`, 'POST', { answer: 'A' });
+    assert.equal(first.data.continuation.status, 'failed');
+    assert.equal(first.data.continuation.dispatchOutcome, 'not-started');
+    assert.equal(sends.length, 1); assert.equal(sends[0].model, undefined); assert.equal(sends[0].thinking, undefined);
+    assert.equal(first.data.decision.status, 'pending');
+    assert.equal(bridge.state.tasks[created.data.id].status, 'awaiting_decision');
+    reject = false;
+    const second = await request(`/v1/decisions/${asked.data.decisionId}/respond`, 'POST', { answer: 'A' });
+    assert.equal(second.data.decision.status, 'answered');
+    assert.notEqual(second.data.continuation.id, first.data.continuation.id);
+    assert.equal(sends.length, 2); assert.equal(sends[1].model, undefined);
+  } finally { await bridge.close(); removeTestDirectory(stateDir); }
+});
+
 test('startup refreshes callback credentials only for unfinished tasks', async () => {
  const stateDir=fs.mkdtempSync(path.join(os.tmpdir(),'codex-bridge-callbacks-'));
  const task=(id,status)=>({id,status,threadId:'thread-'+id,createdAt:'2026-11-01T00:00:00.000Z',callbackMode:'external'});

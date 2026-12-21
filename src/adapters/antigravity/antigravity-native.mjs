@@ -337,6 +337,7 @@ export function summaryRow(row, projects = []) {
 
 export class AntigravityTools {
   provider = 'antigravity';
+  keepsThreadModel = true; // send-message cannot change an existing chat's model
   transport = 'antigravity-language-server-agentapi';
   callerThread = 'antigravity-desktop-agentapi';
   effortValues = [];

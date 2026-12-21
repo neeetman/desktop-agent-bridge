@@ -333,11 +333,24 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
     save();
     let continuation;
     try {
+      // A backend whose existing chats keep their own model (Antigravity) rejects any
+      // model on a follow-up, so only inherit the parent's settings where they apply.
+      const inherited = tools.keepsThreadModel ? {} : parent?.execution ?? {};
       continuation = await dispatch({ threadId, hostId, prompt: input.peerDecisionId?nonempty(input.context,'context'):`已选择「${input.answer}」，请继续原任务。`,callbackMode:input.callbackMode,
-        model: input.model ?? parent?.execution?.model, effort: input.effort ?? input.thinking ?? parent?.execution?.effort }, `decision:${decision.id}`, { resumesTaskId: parent?.id, operation: 'decision_resume', freshDecision: decision.createdAt >= state.recovery?.at });
+        model: input.model ?? inherited.model, effort: input.effort ?? input.thinking ?? inherited.effort }, `decision:${decision.id}`, { resumesTaskId: parent?.id, operation: 'decision_resume', freshDecision: decision.createdAt >= state.recovery?.at });
     } catch (error) {
       decision.status = 'pending'; if (parent) { parent.status = 'awaiting_decision'; parent.pendingDecisionId = decision.id; }
       save(); throw error;
+    }
+    if (continuation.status === 'failed' && continuation.dispatchOutcome === 'not-started') {
+      // The desktop never received the answer: the decision stays open, and the
+      // request key is released so a later answer can dispatch again.
+      decision.status = 'pending'; decision.lastResumeError = continuation.error; decision.lastResumeTaskId = continuation.id;
+      delete decision.peerDecisionId; delete decision.answerContext;
+      if (parent) { parent.status = 'awaiting_decision'; parent.pendingDecisionId = decision.id; }
+      delete state.idempotency[`decision:${decision.id}`];
+      save();
+      return { decision, continuation };
     }
     decision.continuationTaskId = continuation.id;
     decision.status = ['unknown', 'failed'].includes(continuation.status) ? 'resume_unknown' : 'answered';
