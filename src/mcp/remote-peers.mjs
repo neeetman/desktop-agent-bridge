@@ -362,8 +362,8 @@ export class RemotePeers {
       if (message.archivedAt || !router.state.jobs[message.id]) continue;
       const stage = router.delivery(message).stage;
       counts[stage] = (counts[stage] ?? 0) + 1;
-      // Only recent problems need a person; older ones stay in the counts.
-      if ((stage === 'unknown' || stage === 'failed') && Date.parse(message.createdAt) >= since) attention.push({ id: message.id, kind: message.kind, stage, from: message.from, to: message.to, at: message.createdAt,
+      // Only recent problems need a person; older ones, and ones checked here already, stay in the counts.
+      if ((stage === 'unknown' || stage === 'failed') && !message.review && Date.parse(message.createdAt) >= since) attention.push({ id: message.id, kind: message.kind, stage, from: message.from, to: message.to, at: message.createdAt,
         error: hidden(message.from) || hidden(message.to) ? null : String(router.state.jobs[message.id]?.error ?? '').slice(0, STATE_LIMITS.maxErrorChars) || null });
     }
     attention.sort((a, b) => String(b.at).localeCompare(String(a.at)));

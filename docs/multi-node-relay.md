@@ -541,7 +541,9 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 - 受保护会话只出现状态和 ID，不出现问题或消息正文；在 `waiting` 里只有 `app`、`threadId`、`kind`、`protected: true` 和 `at`。
 - `waiting` 是本机各应用里在等人作答或审批的会话（`kind` 为 `input` 或 `approval`），只在 `watch` 与 `owner` 级别出现。节点最多每 20 秒重新列一次各应用的会话。
 - 上面是 `owner` 和 `watch` 级别控制端看到的内容；其他级别按第 11.5 节裁剪，`body.access` 标明级别。
+- `queue.attention` 只列 7 天内结果不明或失败、且这台机器的主人还没记结论的消息；记过结论的只留在计数里。
 - 桌面控制台用本机的软件控制端登录中继（`src/relay/controller-watch.mjs`，只读，不落盘），把其他机器状态里的 `waiting` 并进“等你决定”，标明机器名；这些会话只能在那台机器上作答。
+- 会话之间的决策由被问的会话回答。“等你决定”只列问了 30 分钟到 7 天、还没有回答的决策，本机的和其他机器的用同一条规则，都只显示不作答；需检查的消息也一样，各台机器看到的范围相同。
 - 控制端用外层 `createdAt` 和内层 `generatedAt` 显示“这是多久之前的状态”，节点离线时界面照样能看到最后一份。
 
 ### 12.2 提醒 `alert`

@@ -81,6 +81,9 @@ test('a phone controller sees the state slot and alerts, reads chats and runs si
 
     // A pending decision on the desk is an alert for the phone.
     const decision = await call('/v1/request-decision', { from: { app: 'codex', threadId: 'b-codex' }, to: { app: 'claude', threadId: 'a-claude' }, question: '先做哪个？', options: ['甲', '乙'] });
+    // The console lists every chat's decisions (no who); a chat lists the ones it answers.
+    assert.equal((await call('/v1/decisions', { status: 'pending' })).decisions.length, 1);
+    assert.deepEqual((await call('/v1/decisions', { who: { app: 'codex', threadId: 'b-codex' }, status: 'pending' })).decisions, []);
     link = await new RelayLink({ store, router: call, pollMs: 25, slotPolicy: { checkMs: 50, refreshMs: 3600000, ttlMs: 86400000, alertRepeatMs: 3600000, alertTtlMs: 86400000 } }).start();
     await phone.connect();
     const nodeId = phone.roster.nodes[0].nodeId;

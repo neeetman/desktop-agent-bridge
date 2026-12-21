@@ -520,7 +520,25 @@ async function remoteWaiting() {
 // Rows for the waiting list from other machines' states (ControllerWatch.states()).
 // A decision between chats is for the chat it asks: a session that starts subtasks is often their
 // decider and reviewer. It reaches the owner's list only once it has gone unanswered this long.
-const STALE_DECISION_MS = 30 * 60 * 1000;
+// One older than a week is dropped from the list: the chat that asked has long moved on.
+const STALE_DECISION_MS = 30 * 60 * 1000, OLD_DECISION_MS = 7 * 86400000;
+const staleDecision = (askedAt, now) => { const age = now - Date.parse(askedAt); return age >= STALE_DECISION_MS && age <= OLD_DECISION_MS; };
+function decisionRow(d, where, stateAt) {
+  return { item: "decision", node: where, stateAt, id: d.id.slice(0, 80), from: remoteAddress(d.from), to: remoteAddress(d.to), askedAt: remoteText(d.askedAt, 40),
+    protected: d.protected === true, question: d.protected ? null : remoteText(d.question, 300),
+    options: d.protected || !Array.isArray(d.options) ? [] : d.options.map((o) => remoteText(o, 80)).filter(Boolean).slice(0, 8) };
+}
+// This machine's own decisions between chats, by the same rule as other machines' (shown only).
+async function localDecisions(now = Date.now()) {
+  try {
+    const [{ decisions = [] }, identity] = await Promise.all([localPost("runtime/router/connection.json", "/v1/decisions", { status: "pending" }, 10000),
+      optionalJson(path.join(relayDir, "identity.json"))]);
+    const self = identity?.public ?? {};
+    const where = { id: typeof self.nodeId === "string" ? self.nodeId : null, name: lastRelay?.self?.name ?? (typeof self.name === "string" ? self.name.slice(0, 64) : null) ?? "本机" };
+    return decisions.filter((d) => d && typeof d.id === "string" && staleDecision(d.createdAt, now)).slice(0, 20)
+      .map((d) => decisionRow({ ...d, askedAt: d.createdAt }, where, null));
+  } catch { return []; }
+}
 function remoteRows(states, self, now = Date.now()) {
   const rows = [];
   for (const node of states) {
@@ -529,10 +547,8 @@ function remoteRows(states, self, now = Date.now()) {
     const where = { id: node.nodeId, name: typeof node.name === "string" ? node.name.slice(0, 64) : null };
     // Shown only: a decision is answered by the chat it asks, a message is checked on its machine.
     for (const d of Array.isArray(state.decisions) ? state.decisions.slice(0, 20) : []) {
-      if (!d || typeof d.id !== "string" || !(now - Date.parse(d.askedAt) >= STALE_DECISION_MS)) continue;
-      rows.push({ item: "decision", node: where, stateAt: node.at, id: d.id.slice(0, 80), from: remoteAddress(d.from), to: remoteAddress(d.to), askedAt: remoteText(d.askedAt, 40),
-        protected: d.protected === true, question: d.protected ? null : remoteText(d.question, 300),
-        options: d.protected || !Array.isArray(d.options) ? [] : d.options.map((o) => remoteText(o, 80)).filter(Boolean).slice(0, 8) });
+      if (!d || typeof d.id !== "string" || !staleDecision(d.askedAt, now)) continue;
+      rows.push(decisionRow(d, where, node.at));
     }
     for (const m of Array.isArray(state.queue?.attention) ? state.queue.attention.slice(0, 20) : []) {
       if (!m || typeof m.id !== "string") continue;
@@ -582,10 +598,10 @@ function openSession(app, threadId) {
 handlers["threads"] = async (what, app, threadId) => {
   if (what === "open") return openSession(app, threadId);
   if (what === "waiting") {
-    const remote = remoteWaiting().catch(() => []);
+    const remote = remoteWaiting().catch(() => []), decisions = localDecisions();
     if (Date.now() - waiting.at >= 15 * 1000) waiting.loading ??= loadWaiting();
     const local = waiting.loading ?? waiting.value;
-    return [...await local, ...await remote];
+    return [...await local, ...await decisions, ...await remote];
   }
   if (Date.now() - titles.at < 3 * 60 * 1000) return titles.value;
   titles.loading ??= loadTitles();

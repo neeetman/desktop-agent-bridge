@@ -910,7 +910,8 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         // Owner maintenance for the CLI and console; deliberately absent from the MCP tool catalog.
         case '/v1/admin/delete-messages':return reply(200,router.deleteMessages(data));
         case '/v1/admin/review-message':return reply(200,router.reviewMessage(data));
-        case '/v1/decisions': return reply(200, { decisions: Object.values(router.state.decisions).filter(row => equal(row.to, address(data.who)) && (!data.status || row.status === data.status)) });
+        // Without who: every decision (the console's waiting list); with it, the ones that chat answers.
+        case '/v1/decisions': return reply(200, { decisions: Object.values(router.state.decisions).filter(row => (data.who === undefined || equal(row.to, address(data.who))) && (!data.status || row.status === data.status)) });
         case '/v1/outbox': return reply(200, router.outbox(data));
         case '/v1/queue': return reply(200,{messages:Object.values(router.state.messages).map(m=>router.delivery(m)).reverse()});
         case '/v1/message': { const alias=data.from && router.state.keys[`${address(data.from).app}:${data.from.threadId}:${data.id}`]; const message = router.state.messages[alias?.id ?? data.id]; if (!message) throw bad(404, 'Message not found'); return reply(200, { message, job: router.state.jobs[message.id], delivery:router.delivery(message) }); }

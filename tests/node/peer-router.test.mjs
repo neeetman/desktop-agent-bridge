@@ -526,7 +526,10 @@ test('an owner conclusion makes an unknown outcome reviewable, archivable and de
   assert.throws(() => f.router.reviewMessage({ id: lost.id, archive: true }), /outcome must be/);
   const done = await f.router.send({ from, to, text: 'fine', expectReply: false }); f.setUnknown(false); await f.tick();
   assert.throws(() => f.router.reviewMessage({ id: done.id, outcome: 'ignored' }), /Only messages that need a check/);
+  // Until checked, a machine's state slot lists it for its owner's console; once checked, only its count stays.
+  assert.deepEqual(f.router.remote.stateSummary().queue.attention.map(m => m.id), [lost.id]);
   const recorded = f.router.reviewMessage({ id: lost.id, outcome: 'confirmed_not_delivered', note: ' target chat shows nothing ' });
+  assert.deepEqual([f.router.remote.stateSummary().queue.attention, f.router.remote.stateSummary().queue.counts.unknown], [[], 1]);
   assert.equal(recorded.delivery.stage, 'unknown', 'the job keeps its state');
   assert.deepEqual([recorded.delivery.review.outcome, recorded.delivery.review.note], ['confirmed_not_delivered', 'target chat shows nothing']);
   await f.tick(); await f.tick();

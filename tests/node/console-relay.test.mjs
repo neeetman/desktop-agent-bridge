@@ -265,6 +265,9 @@ test('other machines\' decisions, messages to check and waiting chats join the w
   // A decision between chats is the asked chat's to answer: listed only after 30 minutes without an answer.
   const fresh = core.remoteRows([{ nodeId: 'n_other', name: 'desktop-5np50jb', at: null, state: state('watch') }], 'n_self', Date.parse('2026-12-21T12:30:30Z'));
   assert.deepEqual(fresh.filter(r => r.item === 'decision').map(r => r.id), ['d1']);
+  // One unanswered for over a week is dropped: the chat that asked has moved on.
+  const old = core.remoteRows([{ nodeId: 'n_other', name: 'desktop-5np50jb', at: null, state: state('watch') }], 'n_self', Date.parse('2026-12-28T12:00:30Z'));
+  assert.deepEqual(old.filter(r => r.item === 'decision').map(r => r.id), ['d2']);
   assert.deepEqual(rows[0].from, { app: 'codex', threadId: 'c1' }, 'only app and thread of an address are kept');
   assert.deepEqual([rows[0].question, rows[0].options], ['先做哪个？', ['甲', '乙']]);
   assert.deepEqual([rows[1].protected, rows[1].question, rows[1].options], [true, null, []]);
