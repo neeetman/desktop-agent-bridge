@@ -249,9 +249,24 @@ async function checkUnknown() {
   beginMaintenance("检查未知桌面构建");
   try {
     const prefs=await watchSettings();
-    if(!prefs.enabled)return;
-    const {watchUnknownBuilds,watchMcpGap}=await compatModule("update-watch.mjs");
+    const {watchUnknownBuilds,watchMcpGap,fetchUnknownBuilds,pruneDue}=await compatModule("update-watch.mjs");
     const {atomicJson,readJson}=await compatModule("compatibility.mjs");
+    const save=value=>atomicJson(watchFile,value);
+    // A build another machine already certified comes from the repository, whether
+    // or not automatic certification is on. Certification runs only for the rest.
+    const fetched=await fetchUnknownBuilds(prefs,{
+      // The page's own refresh already ran doctor; reuse it rather than a second inventory.
+      doctor:async()=>lastSnapshot?{apps:lastSnapshot.apps}:cli("doctor"),
+      fetchShared:app=>cli("compat","fetch","--app",app),
+      activate:activateWhenIdle,
+      notify,save,now:Date.now,certifying:prefs.enabled,
+    });
+    if(fetched.some(r=>r.status==="found"))return;
+    if(pruneDue(prefs,Date.now())){
+      await cli("compat","prune").catch(e=>logLine("Package cleanup:",e.message));
+      prefs.prunedAt=new Date().toISOString();save(prefs);
+    }
+    if(!prefs.enabled)return;
     const {idleProtectedMaintenance}=await import(pathToFileURL(path.join(root,"src/core/maintenance-settings.mjs")).href);
     const cfg=await config();
     const deps={
@@ -303,84 +318,39 @@ async function checkDeepseek() {
 function confirm(title, detail) {
   return ui.confirm(title, detail);
 }
-async function update(action, value, chosenProfile) {
+async function update(action, value) {
   const desktop = checkedApp(value);
   beginMaintenance(({
-    probe:"检查 " + desktop + " 连接", discover:"生成 " + desktop + " 候选包",
-    local:"导入本机适配包", upstream:"检查 GitHub 适配包", activate:"激活适配包",
+    probe: "检查 " + desktop + " 连接", fetch: "从仓库获取 " + desktop + " 适配包", publish: "共享适配包到仓库",
   })[action] || "处理适配包");
-  let dir;
   try {
     if (action === "probe") {
       const result = await cli("doctor", "--app", desktop, "--probe");
       return result.probe.ready ? "原生接口已就绪。" : "原生接口正在等待连接。";
     }
-    if (action === "discover") {
-      const result = await cli("compat","discover","--app",desktop);
-      return "候选包已生成，尚待验收。 "+result.folder;
+    if (action === "fetch") {
+      const result = await cli("compat", "fetch", "--app", desktop);
+      if (result.status === "supported") return "当前版本已有适配包。";
+      if (result.status === "missing") return "仓库里还没有这个版本的适配包，需要验收。";
+      if (result.status === "needs-update") return "仓库里有这个版本的适配包，但对应的适配代码比本机新。先 git pull 更新本机代码。";
+      await activateWhenIdle(desktop, result.profileId);
+      return "已从仓库获取 " + result.profileId + "，空闲时生效。";
     }
-    if (action === "local") {
-      const folder = await ui.pickFolder("选择可信适配包目录");
-      if (!folder) return "";
-      const profile = JSON.parse(
-          await fs.readFile(path.join(folder, "profile.json"), "utf8"),
-        );
-      if (profile.app !== desktop) throw Error("该适配包与所选桌面不匹配");
-      if (!(await confirm("导入本机适配包？", profile.id + "\n" + folder)))
-        return "";
-      const result = await cli("compat", "import", folder);
-      return {
-        message: "已导入适配包 " + result.profileId + "。请选择“空闲时激活”以附着并检查就绪状态。",
-        profileId: result.profileId,
-      };
-    }
-    if (action === "upstream") {
-      const data = await cli("doctor", "--app", desktop);
-      dir = await fs.mkdtemp(path.join(tmpdir(), "desktop-bridge-profile-"));
-      const result = await run(
-        (await config()).python || "python",
-        [path.join(root, "scripts/runtime/console_upstream.py"), desktop, dir],
-        JSON.stringify(data.apps[desktop]?.runningBuild?.hashes ?? null),
-      );
-      if (
-        !(await confirm(
-          "导入匹配的 GitHub 适配包？",
-          result.id + "\nneeetman/desktop-agent-bridge @ " + result.revision,
-        ))
-      )
-        return "";
-      const imported = await cli("compat", "import", dir);
-      return {
-        message: "已导入适配包 " + imported.profileId + "。请选择“空闲时激活”以附着并检查就绪状态。",
-        profileId: imported.profileId,
-      };
-    }
-    if (action === "activate") {
-      const profile = await cli(
-        "compat",
-        "plan",
-        "--app",
-        desktop,
-        ...(chosenProfile ? ["--profile", chosenProfile] : []),
-      );
-      if (!(await confirm("空闲时激活适配包？", profile.to))) return "";
-      await cli(
-        "compat",
-        "activate",
-        "--app",
-        desktop,
-        "--profile",
-        profile.to,
-        "--when-idle",
-      );
-      return "已激活 " + profile.to;
+    if (action === "publish") {
+      const result = await cli("compat", "publish");
+      const done = result.results.filter((r) => r.status === "published");
+      const differs = result.results.filter((r) => r.status === "adapter-differs").map((r) => r.app);
+      return (done.length ? "已写入 " + result.files.join("、") + "。提交并推送后，其他机器遇到同一版本会自动获取。" : "当前适配包都已在仓库里。") +
+        (differs.length ? " " + differs.join("、") + " 的适配代码与仓库不同，不能共享。" : "");
     }
     throw Error("Unknown operation");
-  } finally {
-    try {
-      if (dir) await fs.rm(dir, { recursive: true, force: true });
-    } finally { updating = null; }
-  }
+  } finally { updating = null; }
+}
+// A package is activated the next time every chat of that desktop is idle; old
+// packages nothing needs any more are then removed.
+async function activateWhenIdle(app, profileId) {
+  await cli("compat", "activate", "--app", app, "--profile", profileId, "--when-idle");
+  await cli("compat", "prune").catch((e) => logLine("Package cleanup:", e.message));
 }
 const handlers = {};
 handlers["queue"] = queueWithReviews;
@@ -524,11 +494,7 @@ handlers["icons"] = async () => {
   iconCache = { key, value };
   return value;
 };
-handlers["update"] = (action, desktop, id) => {
-  if (id && (typeof id !== "string" || !/^[a-z0-9._-]{1,96}$/.test(id)))
-    throw Error("Invalid profile ID");
-  return update(action, desktop, id);
-};
+handlers["update"] = (action, desktop) => update(action, desktop);
 handlers["certify"] = async (app)=>{
   checkedApp(app);
   beginMaintenance("验收桌面能力（最长约 17 分钟）");
@@ -538,9 +504,9 @@ handlers["certify"] = async (app)=>{
     const summary=result.packages[app].capabilities.join(" · ");
     const manualApps=Object.entries(result.cleanup??{}).filter(([,c])=>c?.manualCleanupRequired).map(([name,c])=>name+"("+(c.threadIds?.length??0)+")");
     const cleanupNote=manualApps.length?"注意："+manualApps.join("、")+" 的测试会话未自动归档（未验证 archive 能力或归档跳过），请手动清理。":"本次创建的测试会话已自动归档。";
-    if(!await confirm("导入按能力验收的适配包？",summary+"\n"+result.profileId+"\n"+result.package+"\n"+cleanupNote))return "已验证 "+summary+"。"+cleanupNote+"适配包 "+result.package;
     await cli("compat","import",result.package);
-    return "已导入 "+result.profileId+"（"+summary+"）。"+cleanupNote+"请选择“空闲时激活”以附着并检查就绪状态。报告 "+result.report;
+    await activateWhenIdle(app,result.profileId);
+    return "已验证并导入 "+result.profileId+"（"+summary+"），空闲时生效。"+cleanupNote+"可用「共享到仓库」让其他机器直接获取。报告 "+result.report;
   } finally {updating=null;}
 };
 // MCP + skill setup. Every config write happens in scripts/install/setup-apps.py, run

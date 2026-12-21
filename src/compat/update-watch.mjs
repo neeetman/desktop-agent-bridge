@@ -128,6 +128,54 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
   return { action: "activated", attempt };
 }
 
+export const FETCH_POLICY = Object.freeze({ retryAfterMs: 30 * 60000, pruneEveryMs: 24 * 3600000 });
+
+export function pruneDue(prefs, now, policy = FETCH_POLICY) {
+  return !prefs.prunedAt || now - Date.parse(prefs.prunedAt) >= policy.pruneEveryMs;
+}
+
+/**
+ * Before any certification, look in the repository for a package of each unknown
+ * build. One look per build every 30 minutes; the person is told once per build.
+ * deps: doctor() -> {apps}, fetchShared(app) -> {status, profileId}, activate(app, id),
+ *       notify(title, body), save(prefs), now(), certifying (automatic certification on)
+ */
+export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
+  const now = deps.now(), apps = (await deps.doctor()).apps, results = [];
+  prefs.fetches ??= {};
+  for (const [app, row] of Object.entries(apps)) {
+    const hashes = row?.runningBuild?.hashes;
+    if (row?.code !== "BUILD_UNSUPPORTED" || !hashes?.asarSha256) continue;
+    const key = app + ":" + hashes.asarSha256.slice(0, 16), previous = prefs.fetches[key];
+    if (previous?.done || (previous && now < (previous.nextAt ?? 0))) continue;
+    const name = app === "codex" ? "Codex" : app === "claude" ? "Claude" : app;
+    const record = { at: new Date(now).toISOString(), nextAt: now + policy.retryAfterMs };
+    let result;
+    try { result = await deps.fetchShared(app); }
+    catch (e) { prefs.fetches[key] = { ...record, status: "error", error: e.message }; deps.save(prefs); results.push({ app, status: "error" }); continue; }
+    if (result.status === "found") {
+      try {
+        await deps.activate(app, result.profileId);
+        prefs.fetches[key] = { ...record, status: "found", profileId: result.profileId, done: true };
+        deps.notify(`${name} 新版本已从仓库获取适配包`, `${result.profileId}，空闲时生效。`);
+      } catch (e) {
+        prefs.fetches[key] = { ...record, status: "activation-failed", profileId: result.profileId, error: e.message, done: true };
+        deps.notify(`${name} 适配包已获取，但激活失败`, e.message.slice(0, 200));
+      }
+    } else {
+      prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false };
+      if (!prefs.fetches[key].notified) {
+        prefs.fetches[key].notified = true;
+        if (result.status === "needs-update") deps.notify(`${name} 新版本需要先更新本机代码`, "仓库里已有这个版本的适配包，但它对应的适配代码比本机新。git pull 后自动生效。");
+        else if (result.status === "missing") deps.notify(`${name} 新版本还没有适配包`, deps.certifying ? "仓库里没有，将自动验收。" : "仓库里没有。到「适配」页开始验收；通过后可共享到仓库。");
+      }
+    }
+    deps.save(prefs);
+    results.push({ app, status: result.status });
+  }
+  return results;
+}
+
 export const MCP_GAP_POLICY = Object.freeze({
   retryAfterMs: 30 * 60000,
   maxAttempts: 3,

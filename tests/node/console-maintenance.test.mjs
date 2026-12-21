@@ -62,7 +62,7 @@ test('background maintenance is visible and disables conflicting console control
   const context={document:{hidden:false,getElementById:element,querySelector:element,querySelectorAll:()=>[],addEventListener(){}},
     setInterval(){},setTimeout(){},clearTimeout(){},window:{scrollTo(){},bridge:{
       loginStartup:async()=>false,onMaximized(){},windowAction:async()=>false,theme:async()=>({}),
-      queue:async()=>({messages:[]}),desktops:async()=>({apps:{codex:{phase:'attached',profileId:'codex-test',capabilities:['read']}},profiles:[]}),
+      queue:async()=>({messages:[]}),desktops:async()=>({apps:{codex:{phase:'attached',profileId:'codex-test',capabilities:['read']}},profiles:[{id:'codex-test',app:'codex',shared:false}]}),
       canaryWatch:async()=>({enabled:true,attempts:{}}),maintenance:async()=>operation,
     }}};
   vm.runInNewContext(fs.readFileSync(new URL('renderer.js',consoleRoot),'utf8')+
@@ -71,13 +71,11 @@ test('background maintenance is visible and disables conflicting console control
   assert.match(element('maintenance-status').textContent,/自动验收未知构建/);
   assert.equal(element('maintenance-status').hidden,false);
   assert.match(element('packages').innerHTML,/disabled/);
-  assert.equal(element('certify-formbutton').disabled,true);
   assert.equal(element('canary-watch').disabled,true);
   operation=null;
   await context.api.maintenanceStatus();
   assert.equal(element('maintenance-status').hidden,true);
   assert.doesNotMatch(element('packages').innerHTML,/disabled/);
-  assert.equal(element('certify-formbutton').disabled,false);
   assert.equal(element('canary-watch').disabled,false);
 });
 
