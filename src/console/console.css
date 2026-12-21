@@ -36,9 +36,10 @@ i svg { width: 18px; height: 18px; }
 .titlebar { display: flex; align-items: center; gap: 14px; padding-left: 14px; -webkit-app-region: drag; user-select: none; }
 .brand { display: flex; gap: 9px; align-items: center; flex: none; }
 .brand svg { width: 22px; height: 22px; flex: none; }
-.brand-tile { fill: var(--ink); }
-.brand-mark { stroke: var(--on-ink); stroke-width: 3.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.brand-dot { fill: var(--remote); }
+/* The same colours as the window and tray icon (bridge.ico), in either theme. */
+.brand-tile { fill: #2d323c; }
+.brand-mark { stroke: #e6e9f0; stroke-width: 3.2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.brand-dot { fill: #f0b548; }
 .brand b { font-size: var(--t-s); font-weight: 600; white-space: nowrap; }
 .lamps { display: flex; gap: 2px; flex: 1; min-width: 0; overflow: hidden; }
 .lamp { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px; border-radius: var(--r-control); font-size: var(--t-s); color: var(--sub); white-space: nowrap; -webkit-app-region: no-drag; }
@@ -205,7 +206,7 @@ i svg { width: 18px; height: 18px; }
 .pair-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pair-row b { font-variant-numeric: tabular-nums; color: var(--sub); font-weight: 600; }
 .pairs, .sessions { display: flex; flex-direction: column; margin: 0 -8px; }
-.end-title { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.end-title { display: block; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Theme toggle: the icon shows what a click switches to. */
 .theme-toggle svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -336,6 +337,11 @@ button.kpi:hover { border-color: var(--line-strong); background: var(--panel-2);
 .app-head b { font-size: var(--t-l); display: block; }
 .app-head small { color: var(--sub); font-family: var(--mono); font-size: var(--t-xs); }
 .monogram { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; font-weight: 700; font-size: 14px; flex: none; color: #fff; background: var(--hue, #6b7280); }
+/* An app's own mark, when the console could read it from the installed app. */
+.monogram.mark { background: var(--layer-2); border: 1px solid var(--line); }
+.monogram.mark img { width: 22px; height: 22px; object-fit: contain; }
+td .monogram { display: inline-grid; vertical-align: middle; width: 26px; height: 26px; border-radius: 7px; }
+td .monogram.mark img { width: 17px; height: 17px; }
 .steps { display: grid; grid-template-columns: repeat(var(--n, 4), 1fr); gap: 4px; padding: 0 16px 12px; }
 .step { display: flex; flex-direction: column; gap: 5px; font-size: var(--t-xs); color: var(--faint); }
 .step::before { content: ""; height: 4px; border-radius: 2px; background: var(--panel-3); }

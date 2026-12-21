@@ -138,7 +138,9 @@ function ago(value) {
   return time(value);
 }
 const badge = (tone, text) => '<span class="badge ' + esc(tone) + '">' + esc(text) + "</span>";
-const monogram = (id) => '<span class="monogram" data-hue="' + esc(meta(id).hue) + '">' + esc(meta(id).mono) + "</span>";
+// The app's own mark where the console has it (read from the installed app), its letters otherwise.
+const monogram = (id) => { const src = boardIcons()[id];
+  return src ? '<span class="monogram mark"><img src="' + esc(src) + '" alt=""></span>' : '<span class="monogram" data-hue="' + esc(meta(id).hue) + '">' + esc(meta(id).mono) + "</span>"; };
 const tag = (id) => '<span class="tag" data-hue="' + esc(meta(id).hue) + '">' + esc(appName(id)) + "</span>";
 function group(stage) {
   if (["unknown", "failed", "interrupted"].includes(stage)) return "issue";
@@ -1025,7 +1027,7 @@ function endpointBlock(address, nodeName, side) {
   const where = address?.node ? "节点 " + nodeLabel(address.node, nodeName) : "本机";
   const title = sessionTitle(address);
   return '<button class="end" data-session="' + esc(sessionKey(address)) + '"><small>' + esc(side + "，" + where) + "</small>" + tag(address?.app ?? "?") +
-    (title ? '<span class="end-title">' + esc(title) + "</span>" : "") + '<span class="uid" title="' + esc(address?.threadId ?? "") + '">' + esc(address?.threadId ?? "—") + "</span></button>";
+    (title ? '<span class="end-title" title="' + esc(title) + '">' + esc(title) + "</span>" : "") + '<span class="uid" title="' + esc(address?.threadId ?? "") + '">' + esc(address?.threadId ?? "—") + "</span></button>";
 }
 function msgItem(r) {
   return '<button class="msg" data-id="' + esc(r.id) + '"><span class="msg-title">' + esc(rowTitle(r)) + "</span>" + stagePill(r) +
@@ -1522,14 +1524,37 @@ async function keyTile(src, hue) {
   const side = Math.max(x1 - x0, y1 - y0) + 1, pad = Math.round(side * 0.04), out = document.createElement("canvas");
   out.width = out.height = side + pad * 2;
   out.getContext("2d").drawImage(canvas, x0, y0, x1 - x0 + 1, y1 - y0 + 1, pad + (side - (x1 - x0 + 1)) / 2, pad + (side - (y1 - y0 + 1)) / 2, x1 - x0 + 1, y1 - y0 + 1);
+  return small(out);
+}
+// Icons go into the page's markup on every refresh, so keep each one small: 96 px is
+// twice the largest size the console draws.
+const ICON_PX = 96;
+function small(source) {
+  const n = Math.max(source.width, source.height), scale = Math.min(1, ICON_PX / n), out = document.createElement("canvas");
+  out.width = Math.round(source.width * scale); out.height = Math.round(source.height * scale);
+  const g = out.getContext("2d");
+  g.imageSmoothingQuality = "high";
+  g.drawImage(source, 0, 0, out.width, out.height);
   return out.toDataURL("image/png");
+}
+async function shrink(src) {
+  if (!src) return null;
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  return small(img);
 }
 async function loadIcons() {
   if (typeof window.bridge.icons !== "function") return;
   try {
-    state.icons = (await window.bridge.icons()) ?? {};
-    for (const [app, icon] of Object.entries(state.icons)) if (icon?.tile && icon.src) state.glyphs[app] = await keyTile(icon.src, MARK_HUES[app]).catch(() => null);
-    renderHive(); renderDoing(); if (state.sel) renderInspector();
+    const icons = (await window.bridge.icons()) ?? {};
+    for (const [app, icon] of Object.entries(icons)) {
+      if (!icon) continue;
+      if (icon.tile && icon.src) { state.glyphs[app] = await keyTile(icon.src, MARK_HUES[app]).catch(() => null); icon.src = null; }
+      else for (const key of ["src", "dark", "light"]) if (icon[key]) icon[key] = await shrink(icon[key]).catch(() => null);
+    }
+    state.icons = icons;
+    render();
   } catch {}
 }
 // The title bar switches between light and dark; 跟随系统 stays in Settings.
@@ -1539,7 +1564,7 @@ function schemeChanged() {
   toggle.title = dark ? "切换到浅色" : "切换到深色";
   toggle.setAttribute("aria-label", toggle.title);
   // Codex ships a light and a dark mark.
-  renderHive(); renderDoing(); if (state.sel) renderInspector();
+  render();
 }
 $("theme-toggle").addEventListener("click", () => void applyTheme(darkScheme() ? "light" : "dark"));
 if (typeof matchMedia === "function") matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", schemeChanged);
