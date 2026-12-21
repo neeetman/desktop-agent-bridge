@@ -99,7 +99,12 @@ function probeClaude(appDir, hash) {
     const pkg = mainAsar.entries.find(e => e.rel === 'package.json');
     report.version = pkg ? JSON.parse(mainAsar.read(pkg)).version : null;
     if (hash) report.asarSha256 = sha256(main);
-    for (const [rel, text] of scan(mainAsar, '.vite/build/', ['"LocalSessions"', 'sendPeerMessage', 'from-name=', 'claudeCodeSessionManager', '--channels', 'crossSessionInbound'])) {
+    for (const [rel, text] of scan(mainAsar, '.vite/build/', ['"LocalSessions"', 'sendPeerMessage', 'from-name=', 'claudeCodeSessionManager', '--channels', 'crossSessionInbound', 'turnWrapUp', 'getPendingRequestsForSession'])) {
+      // Waiting-for-a-person state (section 7 of the study).
+      if (/pendingToolPermissions:this\.deps\.permissionBrokerGetPendingRequestsForSession\(/.test(text) && /postTurnSummary:\w+\.p\(\w+\)/.test(text)) f.sessionListCarriesWaitState = rel;
+      if (/answerBox:\w+\.answerBox,answerBoxPending:/.test(text)) f.sessionCarriesAnswerBox = rel;
+      if (/status_category:\w+\?"failed":\w+\.needsUser===void 0\?/.test(text)) f.summaryMergesWrapUp = rel;
+      if (/getPendingRequestsForSession\(\w+\)\{/.test(text)) f.permissionRequestFields = [...new Set([...(/requestOf\(\w+,\w+,\w+\)\{[\s\S]{0,1600}/.exec(text)?.[0] ?? '').matchAll(/[{,](requestId|sessionId|toolName|input|title|description|outOfTurn|blockedPath|decisionReason):/g)].map(m => m[1]))];
       const params = text.includes('"LocalSessions"') && ipcParams(text, 'LocalSessions', 'sendMessage');
       if (params) { f.rendererSendMessageParams = params; f.rendererSendMessageAcceptsOrigin = params.includes('origin'); f.ipcSchemaFile = rel; }
       if (/async sendPeerMessage\(\w+,\w+,\w+\)\{let\{origin:\w+,messageId:\w+\}=\w+/.test(text)) f.peerDeliveryClassFile = rel;
@@ -119,7 +124,11 @@ function probeClaude(appDir, hash) {
   if (fs.existsSync(ion)) {
     const renderer = openAsar(ion);
     try {
-      for (const [rel, text] of scan(renderer, '', ['cross-session-message', 'hostInjected', 'ybejpHsVfd', 'case"ccd_session"'])) {
+      for (const [rel, text] of scan(renderer, '', ['cross-session-message', 'hostInjected', 'ybejpHsVfd', 'case"ccd_session"', 'requires_action', 'mcp__ccd_turn__wrap_up'])) {
+        if (/function \w+\(e\)\{return \w+\(e\)\?"requires_action":e\.isRunning\|\|e\.starting/.test(text)) f.rendererWaitStateFromPendingPermissions = rel;
+        const prompts = /=\["pendingRefusalFallbackPrompt"[^\]]*\]/.exec(text);
+        if (prompts) f.otherPendingPrompts = JSON.parse(prompts[0].slice(1));
+        if (/e\.actions\?\?e\.next_actions/.test(text) && text.includes('"mcp__ccd_turn__wrap_up"')) f.replyButtonsFromWrapUpInput = rel;
         const from = text.indexOf('"cross-session-message":new Map([');
         const to = from < 0 ? -1 : text.indexOf('"teammate-message":new Map(', from);
         if (to > from) f.envelopeAttributes = [...text.slice(from, to).matchAll(/\["([\w-]+)",/g)].map(m => m[1]);

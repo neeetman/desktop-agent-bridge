@@ -9,6 +9,8 @@
 3. “启动会话”卡片、“请求来自 … · 需要输入”审批卡片、带按钮的提问卡片有没有可用的原生入口；
 4. Codex 和 Antigravity 有没有类似的原生呈现。
 
+第 7 节另外回答一个补充问题：能否从原生层只读地看出“某个 Claude 会话正在等人决定”，好让控制台列出来。
+
 文末给出推荐方案、分阶段计划和需要实机验证的点（实机步骤由所有者决定是否执行）。
 
 ## 证据与基线
@@ -37,7 +39,8 @@ node scripts/dev/probe-native-messaging.mjs --hash
 4. **不能伪造信封。** 在普通用户输入里手写 `<cross-session-message>`，是在冒用宿主的信任标记：没有 `origin`，渲染器会把它当作“仅文本”的条目，模型也拿不到原生框定。这条路不采用。
 5. **Claude Code channels（`<channel>`）在桌面里不可用。** 这个构建从不向 CLI 传 `--channels`；而且 channel 的语义是“不可信的外部数据，不要照做”，和 bridge 委托工作的用途不符。
 6. **“启动会话”“请求来自 … · 需要输入”和提问卡片都没有外部入口。** 渲染器只给宿主自己的 MCP 服务器（`ccd_session`、`ccd_turn` 等）画这些卡，第三方工具一律显示成通用工具行；审批卡展示的是 Claude 子会话自己的权限请求。冒用宿主服务器名不可接受。代答权限仍然禁止，所有者计划中的手机审批应放在 bridge 控制台和手机端呈现。
-7. **Codex 没有“来自别的会话”的入站条目**：用户消息条目只有 `{type, id, content}`。它原生的多智能体界面（`collabAgentToolCall`、`subAgentActivity`、线程 `source`）只覆盖 Codex 自己派生的子智能体，外部无法写入。**Antigravity 已经走原生的会话间消息**（`agentapi send-message --title=…`，在 transcript 里是 `SYSTEM_MESSAGE` 步骤），只是标题固定为 “Desktop bridge”。把标题改成来源会话名就能标明来源，但需要实机确认界面怎么显示这个标题。
+7. **“正在等人决定”可以只读取出**（第 7 节）。`getSessionList` 返回的会话视图里有 `pendingToolPermissions` 和 `postTurnSummary`（`status_category` 为 `blocked` 或 `need_input`，问题在 `needs_action`），足以区分“停在审批”“本轮结束等选择”“空闲”。回复末尾的按钮来自宿主工具 `wrap_up` 的结构化输入（或宿主补生成的 `answerBox`），不是从正文推断的；选项要从会话记录里读。不需要写能力，只需加一项只读契约检查。
+8. **Codex 没有“来自别的会话”的入站条目**：用户消息条目只有 `{type, id, content}`。它原生的多智能体界面（`collabAgentToolCall`、`subAgentActivity`、线程 `source`）只覆盖 Codex 自己派生的子智能体，外部无法写入。**Antigravity 已经走原生的会话间消息**（`agentapi send-message --title=…`，在 transcript 里是 `SYSTEM_MESSAGE` 步骤），只是标题固定为 “Desktop bridge”。把标题改成来源会话名就能标明来源，但需要实机确认界面怎么显示这个标题。
 
 ## 1. Claude 原生会话间消息的机制
 
@@ -230,7 +233,61 @@ DeepSeek 不在本次范围内。
 5. **委托隔离**：带委托的消息确实走旧路径，模型没有把同伴框定下的消息当作所有者授权。
 6. **重启与未知结果**：投递中途重启 Claude 或 router，结果是“未知”，不会自动重放；宿主的 `settleUnwrittenPeerInbound` 会把未写入的消息报为未送达。
 7. **Antigravity 标题**：`--title="Codex · <标题>"` 在 Antigravity 界面上怎么显示，`sender=` 填什么。
-8. **版本漂移**：在下一个 Claude 构建上重跑 `probe-native-messaging.mjs` 和认证；`supportsNativePeerCard` 变成 false 时，这项能力不能沿用。
+8. **等待状态读回**（第 7 节）：一个停在权限审批的测试会话，`getSessionList` 里 `pendingToolPermissions` 非空，侧栏显示“需要输入”；一个调用 `wrap_up` 带 `blocked` 和按钮的会话，`postTurnSummary.status_category` 为 `blocked`、`needs_action` 等于问题，会话记录里 `actions` 等于界面按钮；一个没给出“下一步”的会话，`answerBox` 的形状和 `wrap_up` 输入一致。审批由人在 Claude 界面里处理。
+9. **版本漂移**：在下一个 Claude 构建上重跑 `probe-native-messaging.mjs` 和认证；`supportsNativePeerCard` 变成 false 时，这项能力不能沿用。
+
+## 7. 补充问题：能否只读地看出“某个 Claude 会话正在等人决定”
+
+背景：Claude 会话在回复末尾提出需要人决定的问题（回复下方出现 “Push them / Not now” 这类按钮），或者停在权限审批（侧栏显示“需要输入”）时，bridge 控制台的「等你决定」卡片里都看不到，因为控制台现在只列出需检查的消息和应用健康问题。本节只讨论**只读呈现**：列出哪个会话在等、等什么、有哪些选项，并提供“打开这个会话”的入口。控制台不代答，也不通过 peer 回答权限提示。
+
+### 7.1 能区分三种状态的字段
+
+`LocalSessions.getSessionList()` 和 `getSession(id)`（bridge 的原生 RPC 白名单里已经有这两个方法）返回的会话视图里有这些字段（19.39161.4）：
+
+| 字段 | 内容 | 来源 |
+|---|---|---|
+| `isRunning`、`starting`、`awaitingBrief` | 轮次是否在运行 | 会话管理器 |
+| `pendingToolPermissions` | 待审批请求的数组，每项含 `requestId`、`sessionId`、`toolName`、`input`、`title`、`description`、`decisionReason`、`blockedPath`、`outOfTurn` 等 | 主进程权限代理 `getPendingRequestsForSession`，拼进会话视图 |
+| `pendingRefusalFallbackPrompt`、`pendingAutoModeServerFallbackPrompt`、`pendingSendToProjectRemoteControlOffer`、`pendingLanyardConsent`、`pendingViolinBowPrompt`、`pendingCwdTrustPrompt` | 宿主自己的其他待确认对话框（如信任文件夹） | 宿主的用户对话代理 |
+| `postTurnSummary` | 轮次结束后的摘要视图：`title`、`description`、`status_category`、`status_detail`、`recent_action`、`needs_action`、`summarizes_uuid`，以及 `asks_user`、`goes_on` | 宿主在轮次结束后生成的摘要，再合并 `turnWrapUp`（见 7.2） |
+| `answerBox`、`answerBoxPending` | 宿主在轮次结束后自己补生成的“下一步”框（见 7.2） | `getSession` 的详情视图 |
+| `standingAsk`、`unansweredAsk` | 宿主记下的“还挂着的提问” | 语义没有逐一核实，先不依赖 |
+
+渲染器侧栏标记（`awaiting` 对应 `needs_input`，另有 `error`→`failed`、`running`→`working`、`ready`→`unread`、`idle`）是这样推出来的：
+
+- **停在审批**：只要有上面任何一个 `pending…Prompt` 字段，或者 `pendingToolPermissions` 非空，会话状态就是 `requires_action`。会话仍在运行时，会剔除一部分被视为轮次内部的请求。`toolName` 为 `AskUserQuestion`（或 MCP 的 `elicitation:ask`）时，等的是一个提问而不是权限，问题和选项在 `input.questions[]`（`header`、`question`、`options[].label`、`multiSelect`）里。
+- **本轮结束、等用户选择**：`isRunning` 为 false，并且 `postTurnSummary.status_category` 为 `blocked` 或 `need_input`；问题文本在 `needs_action`（没有时退回 `status_detail`）。
+- **空闲**：不在运行，没有待审批，摘要也不是 `blocked` 或 `need_input`。
+
+三种状态因此可以只靠 `getSessionList` 区分。状态取值：`idle`、`running`、`requires_action`；摘要分类见到的有 `blocked`、`need_input`、`review_ready`、`failed`、`done`、`working`。
+
+### 7.2 回复末尾那排按钮从哪里来
+
+按钮来自**原生的结构化数据**，不是客户端从正文里推断出来的。来源有两个：
+
+1. **模型调用了宿主工具 `mcp__ccd_turn__wrap_up`**（CLI 内置的 `WrapUp` 也一样）。渲染器读的是会话记录中这次工具调用的输入：`recap`、`ask`（旧名 `next_ask`）、`actions`（旧名 `next_actions`，每项是 `{action: "commit" | "create_pr" | "merge" | "fix_ci" | "address_comments" | "resolve_conflicts" | "verify" | "archive" | "new_session"}` 应用内动作，或者 `{label: "Push them"}` 回复按钮）、`blocked`（或 `needs_user`）。主进程同时从这条助手消息里抽出 `session.turnWrapUp = {description, needsUser?, asksUser?}`。`needsUser` 只在 `blocked` 或 `needs_user` 时才有。然后把它合并进 `postTurnSummary`：有 `needsUser` 时 `status_category` 变成 `blocked`，`needs_action` 就是那个问题。
+2. **模型没给出“下一步”时，宿主自己补生成一个**：对 CLI 发起一次 `side_question`（`by:"app"`），结果存进 `session.answerBox`，生成期间 `answerBoxPending` 为 true；同样会折算成 `turnWrapUp`。它的字段形状按代码看与 `wrap_up` 的输入一致，但没有实机核对过。
+
+要注意：**按钮选项不在 `turnWrapUp` 和 `postTurnSummary` 里**，那里只有问题文本。要列出选项，需要读最后一条助手消息里 `wrap_up` 调用的 `actions`（`getTranscriptTail`，已在白名单内），或者读 `getSession` 返回的 `answerBox`。另外，`ask` 带按钮但没设 `blocked` 时（例如“要不要把这个测试会话归档？”），侧栏不会标成“需要输入”，只会标成“未读”。控制台如果也想列出这类“建议性”的选择，就得自己读会话记录。
+
+### 7.3 只读取出需要什么
+
+| 要取的内容 | 方法 | 是否需要改代码 |
+|---|---|---|
+| 哪个会话在等、等哪一类 | `getSessionList()`：`isRunning`、`pendingToolPermissions`（只取 `toolName`、`title`、`description`、`requestId`）、六个 `pending…Prompt` 是否存在、`postTurnSummary.status_category`、`needs_action` | 适配器的 `list_threads` 现在丢掉了这些字段，要在只读映射里保留它们；主进程附着的 `sessions` 方法同理 |
+| 问题文本 | `postTurnSummary.needs_action`；`AskUserQuestion` 取 `input.questions[].question` | 同上 |
+| 选项 | `getTranscriptTail(id, n)` 里最后一条助手消息的 `wrap_up` 工具输入 `actions`；或者 `getSession(id).answerBox` | 适配器里加一个只读解析函数 |
+| 打开会话 | 控制台把 Claude 窗口切到该会话，不发送任何内容。本次没有确认 Claude 是否提供可用的深链接，需要另查 | 控制台 |
+
+不需要新的写能力，也不需要碰 `sendMessage` 或权限代理。建议这样把关：
+
+- **加一个只读的契约检查**（例如在 `read` 能力的认证里加一项 `awaitingState`），兼容发现时确认三处结构都在：会话视图里有 `pendingToolPermissions` 和 `postTurnSummary`，摘要合并逻辑存在，`wrap_up` 输入的字段名没变。探查脚本已经会报告这些标记（`sessionListCarriesWaitState`、`summaryMergesWrapUp`、`sessionCarriesAnswerBox`、`permissionRequestFields`、`replyButtonsFromWrapUpInput`、`rendererWaitStateFromPendingPermissions`）。
+- **失效时宁可不显示**：字段缺失或形状不符时，控制台不显示“等你决定”，不能退而去猜正文。
+- **实机验收一次**：要让一个测试会话停在审批上，由人在 Claude 界面里拒绝；再让一个测试会话调用 `wrap_up` 带 `blocked` 和按钮。读回的状态、问题和选项要与界面一致。
+
+**隐私和边界**：`pendingToolPermissions[].input` 可能含有命令、路径或文件内容。控制台只显示 `toolName`、`title`、`description`，不显示 `input`，`AskUserQuestion` 的问题和选项例外。这些信息如果要经中继送到手机，即使端到端加密也是把会话内容带出本机，应该作为单独的设置项，默认只发“有会话在等你”。`requestId` 只用于去重和跳转，不提供任何回答它的接口。
+
+**顺带发现，需要另行核实**：`claude-main-attach.cjs` 的 `maintenance` 判断空闲时检查的是 `session.pendingPermissionRequest`，这个字段在 19.39161.4 的主进程会话对象上已经不存在；待审批请求现在由权限代理持有。等待审批时会话通常仍是 `isRunning`，所以可能不影响结果，但这个条件已经不起作用。建议单独核实，改用 `getPendingRequestsForSession`，或者用 `getSessionList` 返回的 `pendingToolPermissions` 判断。
 
 ## 附录：19.39161.4 上的定位
 
@@ -246,3 +303,9 @@ DeepSeek 不在本次范围内。
 | 卡片标题（“Received message from” 等） | 渲染器 `assets/v1/cef3d06d8-*.js`；i18n `ybejpHsVfd`、`8PPphl3pV8`、`u+DwxmbqEz` |
 | 宿主工具卡片分派 | 渲染器 `assets/v1/cdb303555-*.js`（`create_session`、`send_message` 等文案）及按服务器名的 `switch` |
 | 嵌套会话的“请求来自”卡片 | 渲染器 `assets/v1/shared-31-*.js`（i18n `9Ao4CaSVB8`） |
+| 会话视图里的 `pendingToolPermissions`、`postTurnSummary`、`answerBox` | 主进程 `.vite/build/index.chunk-f4900zld.js` |
+| 摘要视图合并 `turnWrapUp` | 主进程 `.vite/build/index.chunk-k40crzje.js`（导出 `p`） |
+| 从 `wrap_up` 输入抽出 `turnWrapUp`，以及 `wrap_up` 工具的校验 | 主进程 `.vite/build/index.chunk-bwshprdc.js` |
+| `requires_action` 的推导和待确认对话框列表 | 渲染器 `assets/v1/shared-3-*.js` |
+| 回复末尾按钮的解析（`ask`、`actions`、`blocked`） | 渲染器 `assets/v1/c8e1072d1-*.js` |
+| 侧栏状态行（`list_session_rows`） | 渲染器 `assets/v1/c4cf0164c-*.js` |
