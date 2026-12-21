@@ -68,3 +68,80 @@ test('a cwd becomes the DeepSeek workspace for that folder before the chat is cr
     assert.equal(await tools.prepareExecution(kept, { threadId: 'existing' }), kept);
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 });
+
+const MODEL = 'deepseek-v4.1-flash-1214-uncensored-thinking';
+const harnessCatalog = () => ({ default: { provider: 'deepseek-account', model: 'deepseek-v4-flash' }, routableProviders: ['deepseek-account', 'deepseek'], failures: [],
+  groups: [{ id: 'deepseek-account', name: 'Account', models: [{ id: 'deepseek-v4-flash', name: 'Flash' }] },
+    { id: 'deepseek', name: 'DeepSeek', models: [{ id: MODEL, name: 'Flash uncensored', reasoning: { efforts: [{ id: 'off' }, { id: 'high' }, { id: 'max' }], defaultEffort: 'high' } }] }] });
+// A Host plugin activation over mocked services; sessionController and modelController stand in for one Harness release.
+async function activate(sessionController, modelController) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'deepseek-models-'));
+  const disposers = [];
+  const services = { sessionController, workspaceRegistry: { list: () => [{ id: 'w1', title: 'W', path: directory, sessionIds: ['s1'] }] }, agents: { get: () => undefined }, tools: { register: () => {} }, ...(modelController ? { modelController } : {}) };
+  const ctx = { ...services, get: key => services[key], effect: init => disposers.push(init()), on: () => {} };
+  await apply(ctx, { directory, port: 0 });
+  const close = () => { disposers.splice(0).forEach(dispose => dispose()); fs.rmSync(directory, { recursive: true, force: true }); };
+  return { tools: new DeepSeekTools(path.join(directory, 'runtime/deepseek-native/connection.json')), scope: JSON.parse(fs.readFileSync(path.join(directory, 'runtime/deepseek-native/scope.json'))), close };
+}
+// Harness 0.3.0 session surface: no modelCatalog and no inspect; history comes from events/state.
+function newHarnessSession(calls) {
+  return {
+    list: async () => ({ items: [{ sessionId: 's1', cwd: 'D:/w' }] }),
+    projections: async () => ({ values: {} }),
+    events: async () => ({ records: [], hasMore: false }),
+    state: async () => ({ running: false }),
+    create: async args => { calls.push(['create', args]); return { sessionId: 's1' }; },
+    rename: async args => { calls.push(['rename', args]); return {}; },
+    selectModel: async args => { calls.push(['selectModel', args]); return { selected: { provider: args.provider, model: args.model, ...(args.reasoningEffort ? { reasoningEffort: args.reasoningEffort } : {}) } }; },
+    prompt: async args => { calls.push(['prompt', args]); return {}; },
+  };
+}
+
+test('create_thread with a named model reaches the Harness 0.3.0 catalog through modelController', async () => {
+  const calls = [];
+  const { tools, scope, close } = await activate(newHarnessSession(calls), { catalog: async () => harnessCatalog() });
+  try {
+    assert.equal(scope.modelController, true);
+    assert.deepEqual(await tools.call('create_thread', { target: { type: 'project', projectId: 'w1' }, model: MODEL, thinking: 'max', prompt: 'reverse it' }), { threadId: 's1', hostId: 'local' });
+    assert.deepEqual(calls.map(([name]) => name), ['create', 'selectModel', 'prompt']);
+    assert.deepEqual(calls[1][1], { sessionId: 's1', provider: 'deepseek', model: MODEL, reasoningEffort: 'max' });
+    const listed = await tools.listModels();
+    assert.deepEqual(listed.models.find(item => item.id === MODEL), { id: MODEL, name: 'Flash uncensored', provider: 'deepseek', efforts: ['none', 'high', 'max'], defaultEffort: 'high' });
+    assert.equal(listed.default.model, 'deepseek-v4-flash');
+  } finally { close(); }
+});
+
+test('older Harness keeps using sessionController.modelCatalog even when modelController exists', async () => {
+  const calls = [];
+  const session = { ...newHarnessSession(calls), modelCatalog: async () => harnessCatalog() };
+  const { tools, close } = await activate(session, { catalog: async () => { throw new Error('new catalog must not be read'); } });
+  try {
+    await tools.call('create_thread', { target: { type: 'project', projectId: 'w1' }, model: MODEL, prompt: 'go' });
+    assert.deepEqual(calls[1], ['selectModel', { sessionId: 's1', provider: 'deepseek', model: MODEL }]);
+  } finally { close(); }
+});
+
+test('a Harness without any model catalog refuses a named model before creating a session', async () => {
+  const calls = [];
+  const { tools, close } = await activate(newHarnessSession(calls));
+  try {
+    await assert.rejects(tools.call('create_thread', { target: { type: 'project', projectId: 'w1' }, model: MODEL, prompt: 'go' }),
+      error => error.code === 'MODEL_CATALOG_UNSUPPORTED' && error.status === 501 && error.dispatchNotStarted === true && /model selection is unsupported/.test(error.message));
+    await assert.rejects(tools.listModels(), { code: 'MODEL_CATALOG_UNSUPPORTED' });
+    assert.deepEqual(calls, []);
+    // Without a model or thinking request no catalog is needed, so creation still works.
+    await tools.call('create_thread', { target: { type: 'project', projectId: 'w1' }, prompt: 'go' });
+    assert.deepEqual(calls.map(([name]) => name), ['create', 'prompt']);
+  } finally { close(); }
+});
+
+test('a model the catalog does not list is refused, naming providers that failed to list', async () => {
+  const calls = [];
+  const catalog = { ...harnessCatalog(), groups: [], failures: [{ id: 'deepseek', name: 'DeepSeek', message: 'API key missing' }] };
+  const { tools, close } = await activate(newHarnessSession(calls), { catalog: async () => catalog });
+  try {
+    await assert.rejects(tools.call('create_thread', { target: { type: 'project', projectId: 'w1' }, model: MODEL, prompt: 'go' }),
+      error => error.status === 400 && error.message.includes(MODEL) && error.message.includes('deepseek: API key missing'));
+    assert.deepEqual(calls, []);
+  } finally { close(); }
+});
