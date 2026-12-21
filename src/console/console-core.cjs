@@ -475,15 +475,22 @@ async function loadWaiting() {
   waiting = { at: Date.now(), value, loading: null };
   return value;
 }
-// Opens the chat in its own app. The address is built here from a checked ID, never taken from a page.
+// Opens the chat in its own app, which comes to the front. The address is built here from a checked
+// ID, never taken from a page. Claude opens claude://code/<session> in its main window whatever its
+// entry-window setting; its needs-input link only does so when that setting is on.
 const SESSION_LINKS = {
   codex: (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && "codex://threads/" + id,
-  claude: (id) => /^local_[A-Za-z0-9-]{1,80}$/.test(id) && "claude://code/needs-input?session=" + encodeURIComponent(id),
+  claude: (id) => /^local_[A-Za-z0-9-]{1,80}$/.test(id) && "claude://code/" + id + "?source=desktop_action",
 };
+// explorer.exe does not hand an app protocol to its app: it opened a Documents window instead.
+// url.dll's FileProtocolHandler is ShellExecute, which does.
+function linkCommand(url, platform = process.platform) {
+  return platform === "win32" ? ["rundll32.exe", ["url.dll,FileProtocolHandler", url]] : platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+}
 function openSession(app, threadId) {
   const url = typeof threadId === "string" && Object.hasOwn(SESSION_LINKS, app) && SESSION_LINKS[app](threadId);
   if (!url) throw Error("Unsupported chat link");
-  const [command, args] = process.platform === "win32" ? ["explorer.exe", [url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  const [command, args] = linkCommand(url);
   execFile(command, args, { windowsHide: true }, () => {});
   return { opened: true };
 }
@@ -634,4 +641,4 @@ function startWatch() {
   setInterval(watchTick,60000).unref();
   void watchTick();
 }
-module.exports = { root, attach, handlers, trayStatus, startWatch, logLine };
+module.exports = { root, attach, handlers, trayStatus, startWatch, logLine, SESSION_LINKS, linkCommand };
