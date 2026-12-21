@@ -332,6 +332,8 @@ export function alertsFrom(state) {
   const alerts = {};
   for (const decision of state.decisions ?? []) alerts[`decision:${decision.id}`] = { category: 'decision', ref: decision.id, ...(decision.question ? { summary: decision.question.slice(0, 120) } : {}) };
   for (const task of state.tasks ?? []) alerts[`task:${task.id}`] = { category: 'task', ref: task.id };
+  for (const row of state.waiting ?? []) alerts[`waiting:${row.app}:${row.threadId}`] = { category: 'waiting', ref: row.threadId,
+    ...(row.question || row.title ? { summary: String(row.question ?? row.title).slice(0, 120) } : {}) };
   for (const row of state.queue?.attention ?? []) alerts[`message:${row.id}`] = { category: row.stage === 'unknown' ? 'unknown' : 'failed', ref: row.id };
   for (const [app, health] of Object.entries(state.health?.apps ?? {})) if (health.ok === false) alerts[`node:${app}`] = { category: 'node', ref: app, ...(health.code ? { summary: health.code } : {}) };
   return alerts;

@@ -487,11 +487,12 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 |---|---|---|---|---|
 | `none` | 回 `CONTROLLER_NOT_AUTHORIZED` | 只有 `{node, access:"none"}` | 不发 | 拒绝 |
 | `peer`（文件里没有的控制端都按此级别） | 与远程节点相同，受暴露清单限制 | 节点名、各应用健康、队列计数、链路状态；不含消息、决策、任务和任何正文或会话 ID | 只发 `node` 类 | 拒绝 |
+| `watch` | 与 `peer` 相同，受暴露清单限制 | 第 12.1 节的完整内容，包括等你决定的会话 | 全部类别 | 拒绝 |
 | `owner` | 不受暴露清单限制，受保护会话只给状态 | 第 12.1 节的完整内容 | 全部类别 | 按第 11.3 节校验后执行 |
 
-- 设置：`desktop-agent-bridge relay access set --controller <名称或 ID> --level owner|peer|none`；查看：`relay access list`。每次修改写入 `runtime/relay/audit.jsonl`。
+- 设置：`desktop-agent-bridge relay access set --controller <名称或 ID> --level owner|watch|peer|none`；查看：`relay access list`。每次修改写入 `runtime/relay/audit.jsonl`。
 - 名册里已没有的控制端，其条目保留但不起作用；它重新被加入（新的 `controllerId`）时从 `peer` 开始。
-- 软件控制端（第 5.3.1 节）的密钥就在某台电脑上，那台电脑上任何以同一 Windows 用户运行的程序都能用它签名，所以不应在其他机器上被提升为 `owner`。
+- 软件控制端（第 5.3.1 节）的密钥就在某台电脑上，那台电脑上任何以同一 Windows 用户运行的程序都能用它签名，所以不应在其他机器上被提升为 `owner`。要让那台电脑的控制台看到这台机器上等你决定的会话，给它 `watch`：它能看到问题、选项和会话标题，但不能发命令，也读不到暴露清单之外的会话。
 - 会话里的 agent 不得自行运行 `relay access set`；只有这台机器的主人明确要求时才可以。
 
 ## 12. 状态、提醒与推送（协议 2）
@@ -508,14 +509,17 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
     "queue": { "counts": { "queued": 0, "unknown": 2 }, "attention": [ { "id": "<消息 ID>", "stage": "unknown", "from": {}, "to": {}, "at": "..." } ] },
     "decisions": [ { "id": "<决策 ID>", "thread": {}, "question": "<截断到 500 字>", "options": [], "askedAt": "..." } ],
     "tasks": [ { "id": "<待批任务 ID>", "fromNode": "n_B", "summary": "<截断>", "askedAt": "..." } ],
+    "waiting": [ { "app": "claude", "threadId": "local_…", "kind": "input", "title": "<截断到 120 字>", "question": "<截断到 500 字>", "options": [], "tool": null, "detail": null, "at": "..." } ],
     "relay": { "connected": true, "pendingOut": 0 }
   } }
 ```
 
 - 内层的 `seq` 必须等于外层的 `seq`，否则丢弃。
 - 列表最多 50 项，字符串截断后整份不超过 64 KiB；被截断时在相应位置写 `truncated: true`。
-- 受保护会话只出现状态和 ID，不出现问题或消息正文。
-- 上面是 `owner` 级别控制端看到的内容；其他级别按第 11.5 节裁剪，`body.access` 标明级别。
+- 受保护会话只出现状态和 ID，不出现问题或消息正文；在 `waiting` 里只有 `app`、`threadId`、`kind`、`protected: true` 和 `at`。
+- `waiting` 是本机各应用里在等人作答或审批的会话（`kind` 为 `input` 或 `approval`），只在 `watch` 与 `owner` 级别出现。节点最多每 20 秒重新列一次各应用的会话。
+- 上面是 `owner` 和 `watch` 级别控制端看到的内容；其他级别按第 11.5 节裁剪，`body.access` 标明级别。
+- 桌面控制台用本机的软件控制端登录中继（`src/relay/controller-watch.mjs`，只读，不落盘），把其他机器状态里的 `waiting` 并进“等你决定”，标明机器名；这些会话只能在那台机器上作答。
 - 控制端用外层 `createdAt` 和内层 `generatedAt` 显示“这是多久之前的状态”，节点离线时界面照样能看到最后一份。
 
 ### 12.2 提醒 `alert`
@@ -527,7 +531,7 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
   "status": "open", "category": "decision", "title": "<截断到 120 字>", "at": "..." }
 ```
 
-- `category`：`decision`（等待回答的决策）、`task`（等待批准的跨机任务）、`unknown`（结果未知的消息）、`failed`（失败的消息）、`node`（服务连续不健康或适配不可用）。
+- `category`：`decision`（等待回答的决策）、`waiting`（等人作答或审批的会话，`alertId` 为 `waiting:<应用>:<会话 ID>`）、`task`（等待批准的跨机任务）、`unknown`（结果未知的消息）、`failed`（失败的消息）、`node`（服务连续不健康或适配不可用）。
 - 同一件事用同一个 `alertId`。事情解决后（决策已回答、任务已处理、消息已删除或已确认）发 `status:"resolved"` 的提醒，外层不带 `notify`。控制端按 `alertId` 合并显示。
 - 节点对同一个 `alertId` 的 `open` 提醒最多每 6 小时发一次。
 - `peer` 级别的控制端只收到 `node` 类提醒，`none` 级别不收提醒（第 11.5 节）。
@@ -582,7 +586,7 @@ desktop-agent-bridge relay enroll     # 打印给手机打开的入网链接，�
 desktop-agent-bridge relay status     # 配置、公钥、链路状态与暴露清单，不含私钥
 desktop-agent-bridge relay reset --yes
 desktop-agent-bridge relay access list
-desktop-agent-bridge relay access set --controller <名称或 ID> --level owner|peer|none
+desktop-agent-bridge relay access set --controller <名称或 ID> --level owner|watch|peer|none
 ```
 
 入网链接的形式是 `<relayOrigin>/#enroll=<base64url>`，内容为 `{v, relayUrl, nodeId, name, signPub, boxPub, code}`，不含私钥；`#` 之后的部分不会发给服务器。节点在中继上用 `enroll.wait` 帧等待（签名证明持有 `signPub` 对应的私钥），控制端用 `enroll.offer {nodeId, payload:{chain, mac}}` 发来名册链。入网成功后 `config.json` 写入 `meshId`；supervisor 每轮检查这一项，此后自动启动 relay-link（心跳文件 `runtime/relay/heartbeat.json`），不需要重启 supervisor。

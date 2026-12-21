@@ -160,11 +160,14 @@ async function relayRename(name) {
   const identity = await optionalJson(path.join(relayDir, "identity.json"));
   if (!identity?.public?.nodeId) return { ok: false, error: "本机还没有加入多机线路" };
   if (!existsSync(relayFile("controller"))) return { ok: false, error: "本机没有主控，不能签发新名册；请在有主控的设备上改名" };
+  // The CLI signs in as the same controller the board's watcher uses; the relay keeps only the newest.
+  watch?.pause();
   try {
     const result = await cli("relay", "controller", "rename", "--node", identity.public.nodeId, "--name", name);
     relayNodesCache = { at: 0, value: null };
     return { ok: true, version: result.version, relay: await relayStatus() };
   } catch (error) { return { ok: false, error: String(error.message ?? error).split("\n").pop() }; }
+  finally { watch?.resume(); }
 }
 let lastRelay = null;
 async function relayExposure(action, draft, baseRevision) {
@@ -475,6 +478,36 @@ async function loadWaiting() {
   waiting = { at: Date.now(), value, loading: null };
   return value;
 }
+// Other machines' chats that wait for their person, from the state slots they send this computer's
+// software controller (src/relay/controller-watch.mjs). A machine lists them only for a controller
+// it gives watch or owner (relay access set); at peer its state carries none.
+let watch = null, watchStarting = null;
+function remoteWatch() {
+  if (watch) return Promise.resolve(watch);
+  if (!existsSync(path.join(root, relayDir, "controller", "controller.json"))) return Promise.resolve(null);
+  watchStarting ??= import(pathToFileURL(path.join(root, "src/relay/controller-watch.mjs")).href)
+    .then(({ ControllerWatch }) => new ControllerWatch({ directory: path.join(root, relayDir), log: (entry) => logLine("watch", JSON.stringify(entry)) }).start())
+    .then((started) => (watch = started))
+    .catch((error) => { logLine("watch start failed", error.message); watchStarting = null; return null; });
+  return watchStarting;
+}
+async function remoteWaiting() {
+  const current = await remoteWatch();
+  if (!current) return [];
+  const self = (await optionalJson(path.join(relayDir, "identity.json")))?.public?.nodeId ?? null;
+  const rows = [];
+  for (const node of current.states()) {
+    const state = node.state;
+    if (node.nodeId === self || !state || !["watch", "owner"].includes(state.access) || !Array.isArray(state.waiting)) continue;
+    for (const item of state.waiting) {
+      if (!item || typeof item !== "object" || typeof item.app !== "string") continue;
+      const row = waitingRow(item.app, { id: item.threadId, title: item.protected ? null : item.title, updatedAt: item.at,
+        awaiting: { kind: item.kind, question: item.question, options: item.options, tool: item.tool, title: item.detail, prompt: item.prompt } });
+      if (row) rows.push({ ...row, node: { id: node.nodeId, name: typeof node.name === "string" ? node.name.slice(0, 64) : null }, stateAt: node.at });
+    }
+  }
+  return rows;
+}
 // Opens the chat in its own app, which comes to the front. The address is built here from a checked
 // ID, never taken from a page. Claude sends claude://code/<session>, and a needs-input link with only
 // session and source, to its entry window when that is on and otherwise only focuses; with
@@ -501,9 +534,10 @@ function openSession(app, threadId) {
 handlers["threads"] = async (what, app, threadId) => {
   if (what === "open") return openSession(app, threadId);
   if (what === "waiting") {
-    if (Date.now() - waiting.at < 15 * 1000) return waiting.value;
-    waiting.loading ??= loadWaiting();
-    return waiting.loading;
+    const remote = remoteWaiting().catch(() => []);
+    if (Date.now() - waiting.at >= 15 * 1000) waiting.loading ??= loadWaiting();
+    const local = waiting.loading ?? waiting.value;
+    return [...await local, ...await remote];
   }
   if (Date.now() - titles.at < 3 * 60 * 1000) return titles.value;
   titles.loading ??= loadTitles();

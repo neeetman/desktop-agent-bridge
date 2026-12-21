@@ -48,6 +48,7 @@ test('controller access levels: a missing or broken file never widens access', (
   const id = 'c_' + 'a'.repeat(26);
   assert.equal(accessLevel(null, id), 'peer');
   assert.equal(accessLevel({ version: 1, controllers: { [id]: { level: 'owner' } } }, id), 'owner');
+  assert.equal(accessLevel({ version: 1, controllers: { [id]: { level: 'watch' } } }, id), 'watch');
   assert.equal(accessLevel({ version: 1, controllers: { [id]: { level: 'root' } } }, id), 'peer');
   assert.equal(accessLevel({ version: 2 }, id), 'peer');
   assert.throws(() => validateAccess({ version: 1, controllers: { nope: { level: 'owner' } } }));
@@ -182,6 +183,79 @@ test('a phone controller sees the state slot and alerts, reads chats and runs si
     await waitFor(() => phone.view.nodes[nodeId].state.access === 'none', 'none-level slot');
   } finally {
     phone?.close(); await link?.stop(); await router?.close?.(); await relay.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a watch controller sees the chats waiting for their person, without commands or reads past exposure', async () => {
+  const { ControllerWatch } = await import('../../src/relay/controller-watch.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-watch-'));
+  const relay = await startRelay({ relayOrigin: ORIGIN, meshCreationToken: TOKEN });
+  let link, phone, router, watch;
+  try {
+    const awaiting = {
+      'a-claude': { kind: 'input', question: '用哪个分支？', options: ['main', 'dev'] },
+      secret: { kind: 'approval', tool: 'Bash', title: 'rm -rf D:/private' },
+    };
+    const threads = [{ app: 'claude', id: 'a-claude', cwd: 'C:/home', title: 'Claude 主会话' }, { app: 'codex', id: 'secret', cwd: 'D:/private', title: '私密标题' },
+      { app: 'codex', id: 'b-codex', cwd: 'D:/work', title: 'Codex 评审' }];
+    const base = fakeDesktop(threads);
+    const backend = async (app, route) => {
+      const answer = await base(app, route);
+      if (route.startsWith('/v1/threads?')) answer.threads = answer.threads.map(t => awaiting[t.id] ? { ...t, awaiting: awaiting[t.id] } : t);
+      return answer;
+    };
+    const store = new NodeStore(path.join(root, 'relay'), { protector: plainProtector });
+    store.writeConfig({ relayUrl: relay.url, relayOrigin: ORIGIN, meshId: null });
+    await store.createIdentity('desk');
+    router = await startRouter({ directory: path.join(root, 'router'), port: 0, backendRequest: backend, delegationPath: path.join(root, 'none.json') });
+    router.router.skillState = () => ({ state: 'current' });
+    fs.writeFileSync(path.join(root, 'router', 'protected-threads.json'), JSON.stringify({ threadIds: ['secret'] }));
+    const call = routerClient(path.join(root, 'router', 'connection.json'));
+    phone = await Controller.setup({ store: new MemoryStore(), authenticator: await webAuthenticator(), name: 'console', relayUrl: relay.url, relayOrigin: ORIGIN, WebSocketImpl: WebSocket });
+    let linkSeen; const shown = new Promise(resolve => { linkSeen = resolve; });
+    const joined = enroll({ store, onLink: linkSeen, WebSocketImpl: WebSocket });
+    await phone.createMesh({ token: TOKEN, links: [await shown] });
+    await joined;
+    link = await new RelayLink({ store, router: call, pollMs: 25, slotPolicy: { checkMs: 50, refreshMs: 3600000, ttlMs: 86400000, alertRepeatMs: 3600000, alertTtlMs: 86400000 } }).start();
+    await phone.connect();
+    const nodeId = phone.roster.nodes[0].nodeId;
+    const access = (...rest) => relayCommand(['relay', 'access', ...rest], { directory: path.join(root, 'relay'), protector: plainProtector });
+
+    // At peer the state names no waiting chat.
+    const peerView = await waitFor(() => phone.view.nodes[nodeId]?.state?.access === 'peer' && phone.view.nodes[nodeId], 'peer-level slot');
+    assert.equal(peerView.state.waiting, undefined);
+    assert.doesNotMatch(JSON.stringify(peerView.state), /用哪个分支/);
+
+    // watch: the waiting chats, but no commands, and listing and reading still follow exposure.
+    assert.equal((await access('set', '--controller', 'console', '--level', 'watch')).changed.to, 'watch');
+    await waitFor(() => phone.view.nodes[nodeId]?.state?.access === 'watch', 'watch-level slot');
+    const denied = await phone.command(nodeId, 'thread.protect', { object: 'a-claude' });
+    assert.deepEqual([denied.response.outcome, denied.response.error.code], ['error', 'CONTROLLER_NOT_AUTHORIZED']);
+    assert.deepEqual((await phone.listThreads(nodeId, { app: 'codex' })).result.results, []);
+    assert.equal((await phone.readThread(nodeId, { app: 'claude', threadId: 'a-claude' })).error.code, 'THREAD_NOT_EXPOSED');
+    phone.close();
+
+    // The console's watcher: same controller keys, a fresh login, the slot again from the relay.
+    const soft = { stored: { relayUrl: relay.url, relayOrigin: ORIGIN }, entry: phone.entry, keys: phone.keys, chain: () => phone.chain };
+    watch = await new ControllerWatch({ soft, WebSocketImpl: WebSocket }).start();
+    const [row] = await waitFor(() => { const rows = watch.states(); return rows[0]?.state?.waiting?.length === 2 && rows; }, 'watch state with waiting chats');
+    assert.deepEqual([row.nodeId, row.name, row.state.access], [nodeId, 'desk', 'watch']);
+    const byId = Object.fromEntries(row.state.waiting.map(item => [item.threadId, item]));
+    assert.deepEqual([byId['a-claude'].app, byId['a-claude'].title, byId['a-claude'].kind, byId['a-claude'].question, byId['a-claude'].options], ['claude', 'Claude 主会话', 'input', '用哪个分支？', ['main', 'dev']]);
+    // A protected chat says only that it waits, and of which kind.
+    assert.deepEqual(Object.keys(byId.secret).sort(), ['app', 'at', 'kind', 'protected', 'threadId']);
+    assert.doesNotMatch(JSON.stringify(row.state), /私密标题|rm -rf/);
+    assert.ok(watch.connected);
+    // Paused while the CLI signs in as the same controller, then back.
+    watch.pause();
+    await waitFor(() => !watch.connected, 'paused watcher to disconnect');
+    watch.resume();
+    await waitFor(() => watch.connected, 'resumed watcher to reconnect');
+    // A waiting chat is also an alert, so a phone can be told.
+    assert.deepEqual(alertsFrom({ waiting: [{ app: 'claude', threadId: 'a-claude', question: '用哪个分支？' }] }), { 'waiting:claude:a-claude': { category: 'waiting', ref: 'a-claude', summary: '用哪个分支？' } });
+  } finally {
+    watch?.stop(); phone?.close(); await link?.stop(); await router?.close(); await relay.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

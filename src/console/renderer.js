@@ -535,11 +535,13 @@ function waitingCard(w) {
   const a = w.awaiting, name = w.title || shortId(w.threadId);
   const what = a.question ?? (a.kind === "approval" ? [a.tool, a.detail].filter(Boolean).join("：") || (a.prompt ? "应用内确认（" + a.prompt + "）" : "") : "");
   const options = a.options?.length ? '<ol class="muted small">' + a.options.map((o) => "<li>" + esc(o) + "</li>").join("") + "</ol>" : "";
-  return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(appName(w.app) + " · " + name + "：" + WAITING_TEXT[a.kind]) + "</b>" +
+  // w.node: a chat on another machine, from the state that machine sends (it can only be answered there).
+  const where = w.node ? (w.node.name || shortId(w.node.id)) + " 上的 " : "";
+  return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(where + appName(w.app) + " · " + name + "：" + WAITING_TEXT[a.kind]) + "</b>" +
     (w.updatedAt ? "<time>" + esc(ago(typeof w.updatedAt === "number" ? new Date(w.updatedAt < 1e12 ? w.updatedAt * 1000 : w.updatedAt).toISOString() : w.updatedAt)) + "</time>" : "") + "</header>" +
     (what ? '<p class="small">' + esc(what) + "</p>" : "") + options +
-    '<p class="muted small">请在 ' + esc(appName(w.app)) + " 里作答，控制台不代答。</p>" +
-    '<div class="ask-actions">' + (OPENS_CHAT.has(w.app) ? '<button class="secondary" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
+    '<p class="muted small">请在 ' + esc(where + appName(w.app)) + " 里作答，控制台不代答。</p>" +
+    '<div class="ask-actions">' + (OPENS_CHAT.has(w.app) && !w.node ? '<button class="secondary" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
     '<button class="link" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button></div></article>';
 }
 // Apps whose links open one chat (console-core SESSION_LINKS). Antigravity has none yet.

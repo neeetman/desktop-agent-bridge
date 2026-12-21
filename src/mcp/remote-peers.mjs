@@ -221,7 +221,10 @@ export class RemotePeers {
           if (read.error) { outcome = 'error'; failure = { code: read.error, message: read.error }; } else result = read;
           break;
         }
-        case 'state.get': result = this.stateSummary({ level: level ?? 'peer' }); break;
+        case 'state.get': {
+          if (level === 'owner' || level === 'watch') await this.refreshWaiting();
+          result = this.stateSummary({ level: level ?? 'peer' }); break;
+        }
         case 'command': {
           if (!isController) throw error(403, 'NOT_A_CONTROLLER', 'only controllers send commands');
           if (!controller) throw error(403, 'CONTROLLER_NOT_AUTHORIZED', 'commands need owner access, granted on this machine with relay access set');
@@ -321,6 +324,31 @@ export class RemotePeers {
 
   // §12.1: what controllers see in this node's state slot. Protected chats show status only.
   // §11.5: peer level gets health and counts only; none gets nothing but the node name.
+  // Chats that wait for their person (§12.1 waiting), for owner and watch controllers only. Listing
+  // every app on each 30-second state check would be wasteful: the rows are kept for maxAgeMs.
+  async refreshWaiting(maxAgeMs = 20000) {
+    if (this.waiting && Date.now() - this.waiting.at < maxAgeMs) return this.waiting.rows;
+    this.waitingLoad ??= (async () => {
+      const rows = [], seen = new Set();
+      await Promise.all(APPS.map(async app => {
+        try {
+          const listed = await this.router.backendRequest(app, '/v1/threads?limit=50&kind=all');
+          for (const thread of [...(listed.pinnedThreads ?? []), ...(listed.threads ?? [])]) {
+            const awaiting = thread?.awaiting, key = `${app}:${thread?.id}`;
+            if (typeof thread?.id !== 'string' || (thread.hostId && thread.hostId !== 'local') || !AWAITING_KINDS.includes(awaiting?.kind) || seen.has(key)) continue;
+            seen.add(key);
+            rows.push({ app, threadId: thread.id, title: thread.title ?? null, kind: awaiting.kind, question: awaiting.question ?? null,
+              options: Array.isArray(awaiting.options) ? awaiting.options : [], tool: awaiting.tool ?? null, detail: awaiting.title ?? null, prompt: awaiting.prompt ?? null,
+              at: thread.updatedAt ?? null });
+          }
+        } catch {}
+      }));
+      this.waiting = { at: Date.now(), rows };
+      return rows;
+    })().finally(() => { this.waitingLoad = null; });
+    return this.waitingLoad;
+  }
+
   stateSummary({ level = 'owner' } = {}) {
     const node = { name: this.state.status?.self?.name ?? null, protocol: 2 };
     if (level === 'none') return { node, access: 'none' };
@@ -343,15 +371,21 @@ export class RemotePeers {
     const health = Object.fromEntries(Object.entries(router.state.health ?? {}).filter(([, row]) => row && typeof row === 'object').map(([app, row]) => [app, { ok: row.ok === true, checkedAt: row.checkedAt ?? null, code: row.code ?? null }]));
     const outgoing = Object.values(this.state.items).filter(item => ['pending', 'sealed'].includes(item.status)).length;
     const relay = { connected: this.state.status?.connected === true, pendingOut: outgoing, paused: this.state.paused === true };
-    if (level !== 'owner') return { node, access: level, health: { apps: health }, queue: { counts }, decisions: [], tasks: [], relay };
+    if (level !== 'owner' && level !== 'watch') return { node, access: level, health: { apps: health }, queue: { counts }, decisions: [], tasks: [], relay };
+    const text = (value, max) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+    const waiting = (this.waiting?.rows ?? []).map(row => protectedIds.has(row.threadId)
+      ? { app: row.app, threadId: row.threadId, kind: row.kind, protected: true, at: row.at }
+      : { app: row.app, threadId: row.threadId, kind: row.kind, title: text(row.title, 120), question: text(row.question, STATE_LIMITS.maxQuestionChars),
+        options: row.options.map(option => text(option, 80)).filter(Boolean).slice(0, 8), tool: text(row.tool, 80), detail: text(row.detail, 300), prompt: text(row.prompt, 80), at: row.at });
     // The slot envelope is at most 64 KiB (§6.3); halve the lists until the body fits well inside.
     let keep = limit, summary;
     do {
       summary = {
-        node, access: 'owner',
+        node, access: level,
         health: { apps: health },
         queue: { counts, attention: attention.slice(0, keep), ...(attention.length > keep ? { truncated: true } : {}) },
         decisions: decisions.slice(0, keep), ...(decisions.length > keep ? { decisionsTruncated: true } : {}),
+        waiting: waiting.slice(0, keep), ...(waiting.length > keep ? { waitingTruncated: true } : {}),
         tasks: [],
         relay,
       };

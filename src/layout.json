@@ -112,6 +112,7 @@
     "bridge-tauri.js": "src/console/bridge-tauri.js",
     "tray-view.js": "src/console/tray-view.js",
     "soft-controller.mjs": "src/relay/soft-controller.mjs",
+    "controller-watch.mjs": "src/relay/controller-watch.mjs",
     "soft-authenticator.mjs": "src/relay/soft-authenticator.mjs",
     "rpc.mjs": "src/relay/rpc.mjs",
     "socket.mjs": "src/relay/socket.mjs",
