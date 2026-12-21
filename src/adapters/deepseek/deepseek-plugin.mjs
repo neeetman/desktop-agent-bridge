@@ -16,7 +16,7 @@ export async function apply(ctx, config) {
   fs.writeFileSync(path.join(directory, 'imported.json'), JSON.stringify({ pid: process.pid, time: new Date().toISOString(), source: import.meta.url }));
   let teardown = () => {};
   try {
-  fs.writeFileSync(path.join(directory, 'scope.json'), JSON.stringify(Object.fromEntries(['sessionController', 'workspaceRegistry', 'tools', 'agents'].map(key => [key, !!ctx.get(key)]))));
+  fs.writeFileSync(path.join(directory, 'scope.json'), JSON.stringify(Object.fromEntries(['sessionController', 'workspaceRegistry', 'tools', 'agents', 'modelController'].map(key => [key, !!ctx.get(key)]))));
   const file = path.join(directory, 'connection.json');
   const token = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)).token : crypto.randomBytes(32).toString('hex');
   const signal = () => AbortSignal.timeout(60000);
@@ -42,7 +42,14 @@ export async function apply(ctx, config) {
       const workspace = existing ?? await ctx.workspaceRegistry.create(directoryPath, title);
       return { created: !existing, workspace: { id: workspace.id, title: workspace.title, path: workspace.path, sessionIds: workspace.sessionIds } };
     },
-    models: () => ctx.sessionController.modelCatalog(),
+    models: () => {
+      if (typeof ctx.sessionController.modelCatalog === 'function') return ctx.sessionController.modelCatalog();
+      // Harness 0.3.0 moved the catalog to the `models` Remote namespace (modelController.catalog).
+      // It is read lazily: cordis has no optional inject, and a required one would keep older Hosts from activating.
+      const models = ctx.get('modelController');
+      if (typeof models?.catalog === 'function') return models.catalog();
+      throw Object.assign(new Error('This DeepSeek Harness exposes no model catalog (neither sessionController.modelCatalog nor modelController.catalog); model selection is unsupported'), { code: 'MODEL_CATALOG_UNSUPPORTED' });
+    },
     create: args => ctx.sessionController.create(args),
     rename: args => ctx.sessionController.rename(args),
     selectModel: args => ctx.sessionController.selectModel(args),

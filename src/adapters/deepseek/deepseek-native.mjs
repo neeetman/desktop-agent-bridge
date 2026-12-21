@@ -13,6 +13,7 @@ export class DeepSeekNative {
     if (!response.ok) {
       const message = value.error ?? `DeepSeek native HTTP ${response.status}`;
       const missing = /\bsession\b.*not found/i.test(message);
+      if (value.code === 'MODEL_CATALOG_UNSUPPORTED') throw Object.assign(new Error(message), {status: 501, code: value.code, dispatchNotStarted: true, dispatchStage: 'notStarted'});
       throw Object.assign(new Error(message), missing ? {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'} : {status: response.status});
     }
     return value.result;
@@ -40,7 +41,10 @@ export function deepseekTurns(events) {
 }
 export function deepseekSelection(catalog, model, effort, provider) {
   const group = catalog.groups?.find(g => g.models?.some(m => m.id === model) && (!provider || g.id === provider)) ?? catalog.groups?.find(g => g.models?.some(m => m.id === model));
-  if (!group) throw new Error('Unknown DeepSeek model; inspect its native model catalog');
+  if (!group) {
+    const failed = (catalog.failures ?? []).map(item => `${item.id}: ${item.message}`);
+    throw Object.assign(new Error(`Unknown DeepSeek model ${model}; use bridge_models${failed.length ? ` (providers that failed to list: ${failed.join('; ')})` : ''}`), {status: 400});
+  }
   const nativeEffort = effort === 'none' ? 'off' : effort;
   const info = group.models.find(m => m.id === model);
   if (nativeEffort && !info.reasoning?.efforts?.some(item => item.id === nativeEffort)) throw new Error(`DeepSeek model supports reasoning efforts: ${(info.reasoning?.efforts ?? []).map(item => item.id).join(', ')}`);
@@ -50,6 +54,16 @@ export class DeepSeekTools {
   provider = 'deepseek'; transport = 'deepseek-desktop-host-plugin'; callerThread = 'deepseek-desktop-native-controller';
   effortValues = ['none', 'low', 'high', 'max'];
   constructor(connectionFile) { this.native = new DeepSeekNative(connectionFile); }
+  async listModels() {
+    const catalog = await this.native.request('models');
+    const efforts = info => (info.reasoning?.efforts ?? []).map(item => item.id === 'off' ? 'none' : item.id);
+    return {
+      models: (catalog.groups ?? []).flatMap(group => (group.models ?? []).map(info => ({ id: info.id, name: info.name ?? info.id, provider: group.id, efforts: efforts(info), ...(info.reasoning?.defaultEffort ? { defaultEffort: info.reasoning.defaultEffort === 'off' ? 'none' : info.reasoning.defaultEffort } : {}) }))),
+      default: catalog.default ?? null,
+      failures: catalog.failures ?? [],
+      source: 'deepseek-native',
+    };
+  }
   async listing() { return (await this.native.request('list')).items; }
   title(row) { const title = row.projections?.values?.title; return typeof title === 'string' ? title : title?.title ?? row.title ?? row.sessionId; }
   async readSettings(threadId) {
