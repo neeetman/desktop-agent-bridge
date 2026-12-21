@@ -36,3 +36,41 @@ test('exposure accepts read and still rejects unknown actions', () => {
   validateExposure({ version: 1, rules: [{ peers: ['*'], app: 'codex', threads: ['t'], allow: ['read'] }] });
   assert.throws(() => validateExposure({ version: 1, rules: [{ peers: ['*'], app: 'codex', threads: ['t'], allow: ['write'] }] }), /allow/);
 });
+
+test('requests survive ordinary clock drift; a really expired one gets an EXPIRED answer and the clock offset shows', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { RemotePeers } = await import('../../src/mcp/remote-peers.mjs');
+  const { makeRequest, checkRequest, RPC_LIMITS } = await import('../../src/relay/rpc.mjs');
+  const A = 'n_' + 'a'.repeat(26), B = 'n_' + 'b'.repeat(26);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-clock-'));
+  try {
+    fs.writeFileSync(path.join(directory, 'exposure.json'), JSON.stringify({ version: 1, rules: [] }));
+    const status = self => ({ self: { nodeId: self, name: self === A ? 'a' : 'b' }, connected: true, nodes: [{ nodeId: A, name: 'a' }, { nodeId: B, name: 'b', features: ['rpc'] }] });
+    const router = { directory, state: {}, save() {}, commitQueue() {}, backendRequest: async () => ({ threads: [] }) };
+    const peers = new RemotePeers(router, { relayDirectory: directory });
+    peers.setStatus(status(B));
+    // 30 s past the deadline on the receiver's clock is within the tolerance: answered normally.
+    const now = Date.now();
+    const late = makeRequest({ from: { node: A }, to: { node: B }, method: 'threads.list', params: {}, deadline: now - 30000, sentAt: now - 60000 });
+    assert.equal(checkRequest(late).expired, false);
+    await peers.inbound({ from: A, fromName: 'a', eid: 'e1', inner: late });
+    let [reply] = Object.values(peers.state.items).map(item => item.inner);
+    assert.equal(reply.outcome, 'ok'); assert.deepEqual(reply.result, { results: [] }); assert.ok(Number.isSafeInteger(reply.at));
+    // Past the tolerance: never run, answered with EXPIRED and the two clocks.
+    peers.state.items = {};
+    const gone = makeRequest({ from: { node: A }, to: { node: B }, method: 'threads.list', params: {}, deadline: now - RPC_LIMITS.clockSkewMs - 5000, sentAt: now - 120000 });
+    await peers.inbound({ from: A, fromName: 'a', eid: 'e2', inner: gone });
+    [reply] = Object.values(peers.state.items).map(item => item.inner);
+    assert.equal(reply.outcome, 'error'); assert.equal(reply.error.code, 'EXPIRED'); assert.match(reply.error.message, /reads 120s after the sender.s send time/);
+    assert.equal(peers.state.responses[gone.id], undefined);
+    // The sender sees the code and message, and the responder's clock offset in its node list.
+    const asker = new RemotePeers({ directory, state: {}, save() {}, commitQueue() {} }, { relayDirectory: directory, queryTimeoutMs: 2000 });
+    asker.setStatus(status(A));
+    const pending = asker.queryThreads({ node: 'b' });
+    const request = Object.values(asker.state.items)[0].inner;
+    await asker.inbound({ from: B, fromName: 'b', eid: 'e3', inner: { kind: 'response', id: 'r1', from: { node: B }, ref: request.id, outcome: 'error', at: Date.now() + 30000, error: { code: 'EXPIRED', message: 'request expired on arrival' } } });
+    assert.deepEqual(await pending, { node: B, code: 'EXPIRED', error: 'request expired on arrival' });
+    const offset = asker.nodes().nodes.find(node => node.nodeId === B).clockOffsetMs;
+    assert.ok(offset > 29000 && offset <= 30000, String(offset));
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});

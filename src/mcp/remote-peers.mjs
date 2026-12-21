@@ -71,7 +71,7 @@ export class RemotePeers {
     router.state.relay ??= {};
     this.state = router.state.relay; this.state.items ??= {}; this.state.seen ??= {};
     // Protocol 2: cached responses by request id, and controller commands by command id (§8.5, §11.4).
-    this.state.responses ??= {}; this.state.commands ??= {};
+    this.state.responses ??= {}; this.state.commands ??= {}; this.state.clock ??= {};
     this.waiters = new Map();
   }
   get self() { return this.state.status?.self?.nodeId ?? null; }
@@ -179,7 +179,10 @@ export class RemotePeers {
       case 'query': await this.answerQuery(from, fromName, inner); break;
       case 'query.result': this.waiters.get(inner.ref)?.(inner.body); this.waiters.delete(inner.ref); break;
       case 'request': await this.handleRequest(from, fromName, inner, { verified: false }); break;
-      case 'response': this.waiters.get(inner.ref)?.(inner); this.waiters.delete(inner.ref); break;
+      case 'response':
+        // The responder's clock against ours, give or take the transit time.
+        if (Number.isSafeInteger(inner.at)) this.state.clock[from] = { offsetMs: inner.at - Date.now(), at: new Date().toISOString() };
+        this.waiters.get(inner.ref)?.(inner); this.waiters.delete(inner.ref); break;
       default: throw error(400, 'REMOTE_KIND_UNSUPPORTED', `unsupported kind ${inner.kind}`);
     }
     this.state.seen[eid] = expiresAt ?? Date.now() + RECEIPT_TTL_MS;
@@ -191,7 +194,14 @@ export class RemotePeers {
   async handleRequest(from, fromName, inner, { verified }) {
     let request;
     try { request = checkRequest(inner); } catch { return {}; }
-    if (request.expired) return {};
+    // An expired request is answered, never run: the sender learns why, and how far apart the clocks are.
+    if (request.expired) {
+      const now = Date.now(), skew = Number.isSafeInteger(request.sentAt) ? Math.round((now - request.sentAt) / 1000) : null;
+      const failure = { code: 'EXPIRED', message: `request expired on arrival: deadline ${new Date(request.deadline).toISOString()}, this machine's clock ${new Date(now).toISOString()}` +
+        (skew === null ? '' : `; it reads ${skew}s after the sender's send time, so the clocks likely differ by about that much`) };
+      this.queueItem(from, makeResponse({ request, from: { node: this.self }, outcome: 'error', error: failure }), RPC_LIMITS.responseGraceMs);
+      return {};
+    }
     const cached = this.state.responses[request.id];
     if (cached) { this.queueItem(from, cached.response, responseTtlMs(request)); return {}; }
     const isController = CONTROLLER_ID.test(from);
@@ -488,12 +498,13 @@ export class RemotePeers {
     const reply = await answer;
     if (!rpc || !reply) return { nodeId, body: reply };
     if (reply.outcome === 'ok') return { nodeId, body: reply.result };
-    return { nodeId, body: { error: reply.error?.code ?? 'REMOTE_ERROR' } };
+    return { nodeId, body: { error: reply.error?.code ?? 'REMOTE_ERROR', message: reply.error?.message ?? null } };
   }
   // MCP: bridge_list_threads({node}).
   async queryThreads({ node, app, q, limit }) {
     const { nodeId, body } = await this.ask(node, { what: 'threads', app, q, limit });
-    if (!body) return { node: nodeId, pending: true, code: 'NODE_NO_ANSWER', error: 'The node did not answer in time (offline, or nothing is exposed to this machine).' };
+    if (!body) return { node: nodeId, pending: true, code: 'NODE_NO_ANSWER', error: 'The node did not answer in time (offline, slow, or its clock is far off).' };
+    if (body.error) return { node: nodeId, code: body.error, error: body.message ?? body.error };
     return { node: nodeId, results: body.results };
   }
   // MCP: bridge_read_thread({toNode}).
@@ -502,7 +513,7 @@ export class RemotePeers {
     const { nodeId, body } = await this.ask(node, { what: 'thread', app, threadId, turnLimit }, this.queryTimeoutMs ?? 55000);
     if (!body) throw error(504, 'NODE_NO_ANSWER', 'The node did not answer in time (offline or slow); nothing was read.');
     if (body.error) throw error(body.error === 'THREAD_NOT_EXPOSED' ? 404 : 502, body.error, body.error === 'THREAD_NOT_EXPOSED'
-      ? `Thread ${threadId} on ${node} is not exposed to this machine for reading (or does not exist).` : `The node could not read the thread (${body.error}).`);
+      ? `Thread ${threadId} on ${node} is not exposed to this machine for reading (or does not exist).` : `The node could not read the thread (${body.message ?? body.error}).`);
     return { node: nodeId, ...body };
   }
 
@@ -510,7 +521,11 @@ export class RemotePeers {
     const status = this.state.status;
     if (!status) return { configured: false, nodes: [] };
     return { configured: true, connected: status.connected, self: status.self, meshId: status.meshId, rosterVersion: status.rosterVersion, updatedAt: status.at,
-      nodes: status.nodes.filter(node => node.nodeId !== status.self.nodeId) };
+      nodes: status.nodes.filter(node => node.nodeId !== status.self.nodeId).map(node => {
+        // Seen in that node's last response within a day; positive means its clock is ahead.
+        const clock = this.state.clock?.[node.nodeId];
+        return clock && Date.now() - Date.parse(clock.at) < 24 * 3600 * 1000 ? { ...node, clockOffsetMs: clock.offsetMs, clockSeenAt: clock.at } : node;
+      }) };
   }
 
   expireItems() {
