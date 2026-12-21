@@ -84,6 +84,7 @@ test('Claude adapter falls back to the user-input path only when native delivery
   for(const code of ['CAPABILITY_UNSUPPORTED','CONTRACT_MISMATCH']){
     const legacy=tools(Object.assign(new Error('no'),{code,dispatchNotStarted:true}));await legacy.t.sendNotification(args);assert.deepEqual(legacy.calls,['peerSend','sendMessage']);
   }
+  const olderRelay=tools(Object.assign(new Error('Unsupported native API method or arguments'),{status:400}));await olderRelay.t.sendNotification(args);assert.deepEqual(olderRelay.calls,['peerSend','sendMessage']);
   const refused=tools({delivery:'undelivered',reasonCode:'refused'});await assert.rejects(refused.t.sendNotification(args),{code:'PEER_REFUSED'});assert.deepEqual(refused.calls,['peerSend']);
   const unknown=tools(new Error('Claude lifecycle timeout; operation outcome may be unknown'));await assert.rejects(unknown.t.sendNotification(args),/outcome may be unknown/);assert.deepEqual(unknown.calls,['peerSend']);
   const delegated=tools({delivery:'delivered'});await delegated.t.sendNotification({...args,prompt:header()+'\n'+DELEGATION_NOTICE_LEAD+' codex:x。\nhello'});assert.deepEqual(delegated.calls,['sendMessage']);

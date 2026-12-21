@@ -105,7 +105,9 @@ export class ClaudeTools {
       let result;
       try{result=await this.native.request('peerSend',[peer]);}
       catch(error){
-        if(!(error.dispatchNotStarted&&['CAPABILITY_UNSUPPORTED','CONTRACT_MISMATCH'].includes(error.code)))throw error;
+        // A relay older than peerSend rejects the method before queueing it.
+        const olderRelay=error.status===400&&/^Unsupported native API method/.test(error.message??'');
+        if(!olderRelay&&!(error.dispatchNotStarted&&['CAPABILITY_UNSUPPORTED','CONTRACT_MISMATCH'].includes(error.code)))throw error;
       }
       if(result!==undefined)return peerOutcome(result);
     }
