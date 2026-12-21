@@ -539,9 +539,11 @@ function waitingCard(w) {
     (w.updatedAt ? "<time>" + esc(ago(typeof w.updatedAt === "number" ? new Date(w.updatedAt < 1e12 ? w.updatedAt * 1000 : w.updatedAt).toISOString() : w.updatedAt)) + "</time>" : "") + "</header>" +
     (what ? '<p class="small">' + esc(what) + "</p>" : "") + options +
     '<p class="muted small">请在 ' + esc(appName(w.app)) + " 里作答，控制台不代答。</p>" +
-    '<div class="ask-actions"><button class="secondary" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' +
+    '<div class="ask-actions">' + (OPENS_CHAT.has(w.app) ? '<button class="secondary" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
     '<button class="link" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button></div></article>';
 }
+// Apps whose links open one chat (console-core SESSION_LINKS). Antigravity has none yet.
+const OPENS_CHAT = new Set(["codex", "claude"]);
 // Sessions with something happening, longest-waiting first is the wrong order for a glance:
 // newest activity first, and anything stuck for ten minutes says so.
 function renderDoing() {

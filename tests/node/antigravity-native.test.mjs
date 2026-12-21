@@ -10,7 +10,7 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {
-  AntigravityNative, AntigravityTools, MAX_INLINE_CHARS, antigravityTurns, discoverHub, readTail, readTranscript, runAgentApi,
+  AntigravityNative, AntigravityTools, MAX_INLINE_CHARS, antigravityAwaiting, antigravityTurns, discoverHub, readTail, readTranscript, runAgentApi,
 } from '../../src/adapters/antigravity/antigravity-native.mjs';
 import {canonicalArguments, consumeBinding} from '../../src/adapters/antigravity/antigravity-binding.mjs';
 import {verifiedPeer} from '../../src/mcp/delegations.mjs';
@@ -315,4 +315,40 @@ test('router queues messages for a closed Antigravity desktop and delivers them 
     const health = await router.health('all');
     assert.ok(health.results.some(row => row.app === 'antigravity'));
   } finally { router.close(); fs.rmSync(directory, {recursive: true, force: true}); }
+});
+
+test('a waiting Antigravity step becomes the same awaiting shape the console lists for Claude and Codex', () => {
+  const waiting = requestedInteraction => ({type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_WAITING', requestedInteraction});
+  const done = {type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE'};
+  assert.equal(antigravityAwaiting([done]), null);
+  assert.equal(antigravityAwaiting([{...done, requestedInteraction: {askQuestion: {questions: [{question: 'old'}]}}}]), null, 'answered steps are not waiting');
+  assert.deepEqual(antigravityAwaiting([done, waiting({askQuestion: {questions: [{question: ' Keep the cache? ', options: [{id: 'a', text: 'Yes'}, {id: 'b', text: 'No'}]}]}})]),
+    {kind: 'input', question: 'Keep the cache?', options: ['Yes', 'No']});
+  assert.deepEqual(antigravityAwaiting([waiting({elicitation: {serverName: 'github', message: 'Pick a repository'}})]), {kind: 'input', question: 'Pick a repository', tool: 'github'});
+  assert.deepEqual(antigravityAwaiting([waiting({permission: {reason: 'Write outside the workspace', resource: {}}})]), {kind: 'approval', tool: 'permission', title: 'Write outside the workspace'});
+  assert.deepEqual(antigravityAwaiting([{...waiting({runCommand: {}}), runCommand: {commandLine: 'npm test'}}]), {kind: 'approval', tool: 'runCommand', title: 'npm test'});
+});
+
+test('Antigravity list_threads asks the hub only about running and recent chats, and a failing hub leaves the list as it is', async () => {
+  const {home, paths} = fixture();
+  try {
+    const asked = [];
+    const fetchImpl = async (url, init) => {
+      if (/healthz/.test(url)) return {status: 200};
+      const body = JSON.parse(init.body);
+      asked.push(body);
+      assert.equal(init.headers['x-codeium-csrf-token'], TOKEN);
+      assert.match(url, /localhost:4100\/exa\.language_server_pb\.LanguageServerService\/GetCascadeTrajectorySteps$/);
+      return {status: 200, text: async () => JSON.stringify({steps: [{status: 'CORTEX_STEP_STATUS_WAITING', requestedInteraction: {askQuestion: {questions: [{question: 'Which build?'}]}}}]})};
+    };
+    const native = new AntigravityNative({paths, fetchImpl, alive: () => true});
+    const tools = new AntigravityTools({native, spillDirectory: path.join(home, 'spill')});
+    const listed = await tools.call('list_threads', {limit: 10});
+    assert.deepEqual(listed.threads[0].awaiting, {kind: 'input', question: 'Which build?'});
+    assert.deepEqual(asked, [{cascadeId: ID, stepOffset: Math.max(0, listed.threads[0].stepCount - 8)}]);
+    const broken = new AntigravityTools({native: new AntigravityNative({paths, fetchImpl: async url => /healthz/.test(url) ? {status: 200} : {status: 500, text: async () => ''}, alive: () => true}), spillDirectory: path.join(home, 'spill')});
+    const plain = await broken.call('list_threads', {limit: 10});
+    assert.deepEqual(plain.threads.map(row => row.id), [ID]);
+    assert.equal(plain.threads[0].awaiting, undefined);
+  } finally { fs.rmSync(home, {recursive: true, force: true}); }
 });

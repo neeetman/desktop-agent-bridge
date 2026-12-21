@@ -266,6 +266,29 @@ export function readTranscript(brainDir, threadId, {turnLimit = 10, maxChars} = 
   return {steps: window.records, fromStart: window.fromStart};
 }
 
+// A chat that waits for its person: its newest step is WAITING with a requested
+// interaction (a question, an MCP elicitation, or a permission or tool approval).
+// The shape matches the other adapters' awaiting so the console lists it the same way.
+const clipText = (value, max = 300) => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined;
+const definedOnly = value => Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
+export function antigravityAwaiting(steps) {
+  const step = [...(Array.isArray(steps) ? steps : [])].reverse()
+    .find(item => item?.status === 'CORTEX_STEP_STATUS_WAITING' && item.requestedInteraction && typeof item.requestedInteraction === 'object');
+  if (!step) return null;
+  const requested = step.requestedInteraction;
+  if (requested.askQuestion) {
+    const first = Array.isArray(requested.askQuestion.questions) ? requested.askQuestion.questions[0] : null;
+    const options = Array.isArray(first?.options) ? first.options.map(option => clipText(option?.text, 80)).filter(Boolean).slice(0, 8) : [];
+    return definedOnly({kind: 'input', question: clipText(first?.question), options: options.length ? options : undefined});
+  }
+  if (requested.elicitation) return definedOnly({kind: 'input', question: clipText(requested.elicitation.message), tool: clipText(requested.elicitation.serverName, 80)});
+  const [kind, spec] = Object.entries(requested).find(([, value]) => value && typeof value === 'object') ?? [];
+  if (!kind) return null;
+  const detail = step[kind] && typeof step[kind] === 'object' ? step[kind] : {};
+  return definedOnly({kind: 'approval', tool: clipText(kind, 80),
+    title: clipText(spec.actionDescription) ?? clipText(spec.reason) ?? clipText(detail.commandLine) ?? clipText(detail.proposedCommandLine) ?? clipText(spec.url) ?? clipText(detail.url)});
+}
+
 export class AntigravityNative {
   constructor({paths = antigravityPaths(), fetchImpl = fetch, alive = pidAlive, spawnImpl = spawn, contractTtlMs = 600000} = {}) {
     Object.assign(this, {paths, fetchImpl, alive, spawnImpl, contractTtlMs});
@@ -276,6 +299,21 @@ export class AntigravityNative {
     const {hub, checked} = await this.hub();
     if (!hub) throw Object.assign(notStarted('APP_NOT_RUNNING', 'Antigravity is not running (no live Language Server Hub); the message stays queued'), {hubChecks: checked});
     return hub;
+  }
+  // The hub's own RPC, the one Antigravity's window uses (Connect, JSON). Read-only callers only.
+  async rpc(method, body, {hub, timeoutMs = 5000} = {}) {
+    hub ??= await this.liveHub();
+    const response = await this.fetchImpl(`http://localhost:${hub.httpPort}/exa.language_server_pb.LanguageServerService/${method}`, {
+      method: 'POST', body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(timeoutMs),
+      headers: {'content-type': 'application/json', 'connect-protocol-version': '1', 'x-codeium-csrf-token': hub.csrfToken}});
+    const text = await response.text();
+    if (response.status !== 200) throw fail(502, `Antigravity hub ${method} answered HTTP ${response.status}`, {code: 'ANTIGRAVITY_RPC_FAILED'});
+    return text ? JSON.parse(text) : {};
+  }
+  // Only the last steps: a waiting step is the newest one.
+  async awaiting(threadId, stepCount = 0, options = {}) {
+    const {steps} = await this.rpc('GetCascadeTrajectorySteps', {cascadeId: threadId, stepOffset: Math.max(0, Number(stepCount) - 8)}, options);
+    return antigravityAwaiting(steps);
   }
   agentapi(args, hub, options = {}) {
     if (!fs.existsSync(this.paths.languageServer)) return Promise.reject(notStarted('ANTIGRAVITY_NOT_INSTALLED', 'Antigravity language_server.exe not found'));
@@ -416,6 +454,19 @@ export class AntigravityTools {
     const head = prompt.slice(0, MAX_INLINE_CHARS - 600);
     return `${head}\n\n[desktop-bridge] This message was ${prompt.length} characters, longer than the Antigravity command line allows. Read the complete text, including the part cut off above, from: ${file}`;
   }
+  // Running chats, and the few most recent ones, are asked whether they wait for
+  // their person. Best effort: a hub that is down or slow leaves the list as it is.
+  async markAwaiting(threads) {
+    const recent = new Set([...threads].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 3));
+    const candidates = threads.filter(thread => thread.status === 'active' || recent.has(thread)).slice(0, 12);
+    if (!candidates.length || typeof this.native.awaiting !== 'function') return;
+    let hub;
+    try { ({hub} = await this.native.hub()); } catch { return; }
+    if (!hub) return;
+    await Promise.all(candidates.map(async thread => {
+      try { const awaiting = await this.native.awaiting(thread.id, thread.stepCount, {hub}); if (awaiting) thread.awaiting = awaiting; } catch {}
+    }));
+  }
   async call(tool, args = {}) {
     switch (tool) {
       case 'list_projects':
@@ -423,7 +474,9 @@ export class AntigravityTools {
       case 'list_threads': {
         const projects = readProjects(this.native.paths.config);
         const rows = await this.summaries({limit: Math.min(Math.max(Number(args.limit) || 50, 1), 200)});
-        return {defaultKind: 'antigravity', pinnedThreads: [], threads: rows.map(row => summaryRow(row, projects))};
+        const threads = rows.map(row => summaryRow(row, projects));
+        await this.markAwaiting(threads);
+        return {defaultKind: 'antigravity', pinnedThreads: [], threads};
       }
       case 'read_thread': {
         const thread = await this.thread(args.threadId);

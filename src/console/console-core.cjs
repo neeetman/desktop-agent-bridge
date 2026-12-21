@@ -450,7 +450,7 @@ async function loadTitles() {
 }
 // Chats that wait for their person (a question or an approval), read from the same native
 // thread lists. Read-only: the console points at the chat and never answers in its place.
-const WAITING_APPS = ["codex", "claude"];
+const WAITING_APPS = ["codex", "claude", "antigravity"];
 let waiting = { at: 0, value: [], loading: null };
 const waitingRow = (app, thread) => {
   const a = thread?.awaiting;
