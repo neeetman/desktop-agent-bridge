@@ -76,3 +76,63 @@ test('an unknown build is looked up in the repository before certification, once
   now+=31*60000;assert.deepEqual(await fetchUnknownBuilds(prefs,deps),[]);
   assert.ok(pruneDue({},now));assert.ok(!pruneDue({prunedAt:new Date(now-3600000).toISOString()},now));
 });
+
+test('a build with no package anywhere is attached for reading only, after a live read probe',async()=>{
+  const {readFallback}=await import('../../src/compat/certify.mjs');
+  const {validateProfile}=await import('../../src/compat/compatibility.mjs');
+  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'compat-fallback-'));
+  try{
+    const asarSha256='d'.repeat(64);
+    const candidate=()=>{const profile=structuredClone(seed);profile.hashes={...profile.hashes,asarSha256};
+      for(const m of Object.values(profile.manifests))m.asarSha256=asarSha256;
+      profile.id='codex-26.1300.0.0-dddddddddddddddd-candidate';profile.evidence={baseline:'Unverified structural candidate',stage:'candidate',seed:seed.id};
+      return {folder,profile,adapterRoot:ROOT,build:{pid:1,hashes:profile.hashes}};};
+    const service={locked:fn=>fn(),alive:()=>false};
+    const lock=path.join(folder,'runner.json');
+    let closed=0,calls=[];
+    const made=await readFallback('codex',{service,lock,discoverBuild:async()=>candidate(),check:async()=>{},
+      open:async(c,thread,runId,ms)=>{assert.equal(thread,undefined);assert.ok(ms<=120000);return {call:async m=>{calls.push(m);return {connected:true,transport:'rpc'};},close:()=>closed++};}});
+    assert.deepEqual(calls,['probe']);assert.equal(closed,1);assert.ok(!fs.existsSync(lock));
+    assert.match(made.profileId,/-read-[a-f0-9]{8}$/);assert.equal(made.seed,seed.id);
+    const written=JSON.parse(fs.readFileSync(path.join(folder,'profile.json'),'utf8'));
+    assert.deepEqual(written.capabilities,['read']);assert.equal(written.evidence.stage,'read-verified');
+    validateProfile(written);
+    // Anything beyond reads is refused for this kind of package.
+    assert.throws(()=>validateProfile({...written,capabilities:['read','send']}),/reads only/);
+    // A probe that fails leaves nothing behind and releases the lock.
+    fs.rmSync(path.join(folder,'profile.json'));
+    await assert.rejects(readFallback('codex',{service,lock,discoverBuild:async()=>candidate(),check:async()=>{},
+      open:async()=>({call:async()=>({connected:false}),close:()=>closed++})}),/read probe failed/);
+    assert.ok(!fs.existsSync(path.join(folder,'profile.json')));assert.ok(!fs.existsSync(lock));assert.equal(closed,2);
+  }finally{fs.rmSync(folder,{recursive:true,force:true});}
+});
+
+test('an empty GitHub lookup tries the read fallback once, and a read-only build keeps looking for its package',async()=>{
+  let now=1e12;const notes=[],activations=[];let fallbacks=0,reply={status:'missing'};
+  const hashes={asarSha256:'b'.repeat(64)};
+  let row={code:'BUILD_UNSUPPORTED',runningBuild:{hashes}};
+  const deps={doctor:async()=>({apps:{codex:row}}),fetchShared:async()=>reply,
+    fallback:async()=>{fallbacks++;return {profileId:'codex-read'};},activate:async(app,id)=>activations.push(id),
+    notify:(title,body)=>notes.push(title+'|'+body),save:()=>{},now:()=>now,certifying:false};
+  const prefs={};
+  await fetchUnknownBuilds(prefs,deps);
+  assert.equal(fallbacks,1);assert.deepEqual(activations,['codex-read']);
+  assert.equal(notes.length,1);assert.match(notes[0],/只开读取/);
+  // Now attached read-only: no second fallback, but GitHub is still checked every 30 minutes.
+  row={runningBuild:{hashes},profileId:'codex-read',capabilities:['read']};
+  now+=31*60000;reply={status:'found',profileId:'codex-real'};
+  assert.deepEqual(await fetchUnknownBuilds(prefs,deps),[{app:'codex',status:'found'}]);
+  assert.equal(fallbacks,1);assert.deepEqual(activations,['codex-read','codex-real']);
+  // A failed fallback is recorded and not retried by itself.
+  const failing={...deps,doctor:async()=>({apps:{claude:{code:'BUILD_UNSUPPORTED',runningBuild:{hashes:{asarSha256:'c'.repeat(64)}}}}}),
+    fallback:async()=>{fallbacks++;throw Error('No compatible baseline adapter available');}};
+  reply={status:'missing'};const p2={};await fetchUnknownBuilds(p2,failing);now+=31*60000;await fetchUnknownBuilds(p2,failing);
+  assert.equal(fallbacks,2);assert.equal(Object.values(p2.fetches)[0].fallback.status,'failed');
+});
+
+test('automatic validation still treats a read-only build as unknown',async()=>{
+  const {unknownPair}=await import('../../src/compat/canary-watch.mjs');
+  const build=h=>({hashes:{asarSha256:h}});
+  assert.equal(unknownPair({codex:{runningBuild:build('a'),capabilities:['read','send']},claude:{runningBuild:build('b'),capabilities:['read','send']}}),null);
+  assert.deepEqual(unknownPair({codex:{runningBuild:build('a'),capabilities:['read']},claude:{runningBuild:build('b'),capabilities:['read','send']}}).unknown,['codex']);
+});

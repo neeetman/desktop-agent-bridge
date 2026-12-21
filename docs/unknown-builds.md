@@ -7,6 +7,7 @@ A desktop update changes the executable and `app.asar` hashes (and `chrome.dll` 
 The maintained package catalog lives under `compat/` on the main branch of the project's GitHub repository. A machine never writes packages into it.
 
 - **Fetch.** While the console runs it checks once a minute for an unknown build, and for each one looks on the remote branch (`origin/main`) of this checkout at most every 30 minutes. A package is used only if its hashes match the running build exactly and its adapter digest matches this checkout's own adapter files. Only the profile data comes from the remote, never code; it is imported and activated the next time every chat of that desktop is idle. If GitHub has the build but for newer adapter code, the console says to `git pull` first. **从 GitHub 获取** on an unknown build's card runs the same check at once. Fetching runs whether or not automatic validation is on.
+- **Read-only fallback.** When GitHub has nothing for a build, the console tries once to attach it for reading through the closest validated adapter: the newest catalog profile for that app. Discovery must find every entry point in the new `app.asar` and the V8 exports the injector needs, and one live probe must pass that only reads (Claude's session list and session methods, or Codex's connection and conversation manager). The resulting local package carries `read` alone, so sending, creating chats and permission changes stay blocked; the app card shows **只读附着**. The console keeps looking on GitHub for that build every 30 minutes and switches to a real package when one appears; automatic validation, if on, also still treats the build as unknown. A failed attempt is recorded and not retried on its own.
 - **Cleanup.** Each app keeps its active package, the previous one (for rollback), any package an activation or a live worker still refers to, and anything imported in the last day. Other local packages are removed once a day and after each activation. Catalog profiles are never removed.
 
 ## Validation
@@ -21,6 +22,7 @@ The equivalent CLI commands are:
 
 ```powershell
 desktop-agent-bridge compat fetch --app codex
+desktop-agent-bridge compat fallback --app codex
 desktop-agent-bridge compat certify --app claude
 desktop-agent-bridge compat prune
 desktop-agent-bridge compat import <verified-package-directory>

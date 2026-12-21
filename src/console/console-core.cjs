@@ -258,6 +258,8 @@ async function checkUnknown() {
       // The page's own refresh already ran doctor; reuse it rather than a second inventory.
       doctor:async()=>lastSnapshot?{apps:lastSnapshot.apps}:cli("doctor"),
       fetchShared:app=>cli("compat","fetch","--app",app),
+      // Nothing on GitHub: read the build's chats through the closest validated adapter.
+      fallback:app=>{updating.label="用最接近的适配包只读附着 "+app;return cli("compat","fallback","--app",app);},
       activate:activateWhenIdle,
       notify,save,now:Date.now,certifying:prefs.enabled,
     });

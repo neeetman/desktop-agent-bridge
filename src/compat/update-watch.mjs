@@ -1,6 +1,6 @@
 // Automatic follow-up after desktop updates. The console owns the timer and the
 // notification surface; everything here is injected so it can run against fakes.
-import { unknownPair } from "./canary-watch.mjs";
+import { readOnly, unknownPair } from "./canary-watch.mjs";
 
 export const WATCH_POLICY = Object.freeze({
   retryAfterMs: 30 * 60000,
@@ -136,16 +136,21 @@ export function pruneDue(prefs, now, policy = FETCH_POLICY) {
 
 /**
  * Before any certification, look on GitHub for a package of each unknown
- * build. One look per build every 30 minutes; the person is told once per build.
+ * build, and of each build attached only for reading. One look per build every
+ * 30 minutes; the person is told once per build. When GitHub has nothing for a
+ * build that is not attached at all, the closest validated adapter is tried once
+ * for reading only (deps.fallback), so its chats can at least be read.
  * deps: doctor() -> {apps}, fetchShared(app) -> {status, profileId}, activate(app, id),
- *       notify(title, body), save(prefs), now(), certifying (automatic certification on)
+ *       fallback(app) -> {profileId} (optional), notify(title, body), save(prefs), now(),
+ *       certifying (automatic certification on)
  */
 export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
   const now = deps.now(), apps = (await deps.doctor()).apps, results = [];
   prefs.fetches ??= {};
   for (const [app, row] of Object.entries(apps)) {
     const hashes = row?.runningBuild?.hashes;
-    if (row?.code !== "BUILD_UNSUPPORTED" || !hashes?.asarSha256) continue;
+    const unsupported = row?.code === "BUILD_UNSUPPORTED";
+    if (!(unsupported || readOnly(row)) || !hashes?.asarSha256) continue;
     const key = app + ":" + hashes.asarSha256.slice(0, 16), previous = prefs.fetches[key];
     if (previous?.done || (previous && now < (previous.nextAt ?? 0))) continue;
     const name = app === "codex" ? "Codex" : app === "claude" ? "Claude" : app;
@@ -163,11 +168,23 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
         deps.notify(`${name} 适配包已获取，但激活失败`, e.message.slice(0, 200));
       }
     } else {
-      prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false };
-      if (!prefs.fetches[key].notified) {
-        prefs.fetches[key].notified = true;
-        if (result.status === "needs-update") deps.notify(`${name} 新版本需要先更新本机代码`, "GitHub 上已有这个版本的适配包，但它对应的适配代码比本机新。git pull 后自动生效。");
-        else if (result.status === "missing") deps.notify(`${name} 新版本还没有适配包`, deps.certifying ? "GitHub 上没有，将自动验收。" : "GitHub 上没有。到「适配」页开始验收。");
+      prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false, fallback: previous?.fallback };
+      const entry = prefs.fetches[key];
+      // One read-only attempt per build; a failure is not retried on its own.
+      if (unsupported && deps.fallback && !entry.fallback) {
+        try {
+          const made = await deps.fallback(app);
+          await deps.activate(app, made.profileId);
+          entry.fallback = { status: "attached", profileId: made.profileId, at: record.at };
+        } catch (e) {
+          entry.fallback = { status: "failed", error: e.message.slice(0, 300), at: record.at };
+        }
+      }
+      if (!entry.notified) {
+        entry.notified = true;
+        const reading = entry.fallback?.status === "attached";
+        if (result.status === "needs-update") deps.notify(`${name} 新版本需要先更新本机代码`, "GitHub 上已有这个版本的适配包，但它对应的适配代码比本机新。git pull 后自动生效。" + (reading ? "在那之前只开读取。" : ""));
+        else if (result.status === "missing") deps.notify(`${name} 新版本还没有适配包`, (reading ? "已用最接近版本的适配包只开读取，发送等功能暂停。" : "") + (deps.certifying ? "将自动验收。" : "到「适配」页开始验收。"));
       }
     }
     deps.save(prefs);
