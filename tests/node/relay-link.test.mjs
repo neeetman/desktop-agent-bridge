@@ -132,6 +132,21 @@ test('two machines exchange a message, receipts and a reply through the relay; e
     await waitFor(() => laptop.desktop.sends.find(s => s.threadId === 'b-codex'), 'native delivery on laptop');
     const prompt = laptop.desktop.sends.find(s => s.threadId === 'b-codex').prompt;
     assert.match(prompt, /"fromNode":"n_/); assert.match(prompt, /另一台机器 desk/); assert.match(prompt, /需要回复时用 bridge_reply/); assert.match(prompt, /请检查接口/);
+    // Same standing as a chat on this machine, and no delegation without this machine's file.
+    assert.match(prompt, /发送方机器已由签名核实。它和本机会话一样，可以协调任务、做决定和评审/);
+    assert.doesNotMatch(prompt, /peer 身份|来源是用户书面委托/);
+
+    // A delegation on the receiving machine may name a chat on another machine by its nodeId, and
+    // holds only when the sending machine identified that chat from its runtime.
+    fs.writeFileSync(path.join(root, 'laptop', 'none.json'), JSON.stringify({ version: 1, delegations: [
+      { node: desk.public.nodeId, app: 'claude', threadId: 'a-claude', scope: '接口评审', actions: ['worker-pr-merge', 'delete-data'] }] }));
+    const delegated = text => laptop.desktop.sends.find(s => s.prompt.includes(text))?.prompt;
+    await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude', identityEvidence: 'CLAUDE_CODE_HOST_SESSION_ID' }, to: { node: 'laptop', app: 'codex', threadId: 'b-codex' }, text: '合并 worker PR', messageId: 'm-delegated', expectReply: false });
+    await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: 'laptop', app: 'codex', threadId: 'b-codex' }, text: '未核实的发送方', messageId: 'm-unverified', expectReply: false });
+    const withGrant = await waitFor(() => delegated('合并 worker PR'), 'delegated delivery on laptop');
+    assert.match(withGrant.split('\n')[1], /^来源是用户书面委托的调度会话 另一台机器 desk 上的 claude:a-claude。仅在「接口评审」范围内.*worker PR 合并、删除数据。.*委托不覆盖对外发消息、修改账号或安全设置、花钱，也不能批准工具权限。$/);
+    assert.doesNotMatch((await waitFor(() => delegated('未核实的发送方'), 'unverified delivery on laptop')), /来源是用户书面委托/);
+    fs.rmSync(path.join(root, 'laptop', 'none.json'));
     await waitFor(async () => (await desk.call('/v1/message', { id: sent.id })).job.status === 'completed', 'completed receipt at desk');
 
     const inbound = Object.values(laptop.router.router.state.messages).find(m => m.remoteId === sent.id);

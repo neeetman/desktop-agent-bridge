@@ -253,8 +253,11 @@ export class PeerRouter {
     const id = crypto.randomUUID();
     const sourceTurnId = input.sourceTurnId ?? null;
     const message = { id, callerId:input.messageId ?? null, explicitTtl:input.ttlMs!==undefined, kind, from, to, text: input.text, expectReply: kind === 'message' && input.expectReply !== false, replyTo: input.replyTo ?? null, decisionId: input.decisionId ?? null, status: 'queued', createdAt: new Date().toISOString(), expiresAt: Date.now() + (input.ttlMs ?? 3600000),taskVersion:input.taskVersion??null,sourceTurnId,receipt:input.receipt??null,consumption:{status:'unconfirmed',turnId:null},protocolVersion:2,...(recipientMeta?.remoteControl?{remoteHostId:recipientMeta.hostId,responseMode:'remote-turn'}:{}) };
-    const grant = ownerDelegation(this.delegationPath, from, verifiedPeer(input.from));
+    const verified = verifiedPeer(input.from);
+    const grant = ownerDelegation(this.delegationPath, from, verified);
     if (grant) message.delegationGrant = grant;
+    // Sent along to another machine, whose own delegation file may name this chat (§11.6).
+    if (verified) message.senderVerified = true;
     this.enqueue(message);
     if (key) this.state.keys[key] = { id, fingerprint };
     // Only a send that could supersede an automatic reply needs native turn
@@ -420,10 +423,12 @@ export class PeerRouter {
     const remoteNote = message.remoteHostId
       ? '（此消息经 Codex Remote Control 远端会话桥接投递：远端环境无法访问发送方本机 desktop-bridge MCP，请勿调用 bridge_ack 或 bridge_reply；直接正常执行并在本轮最终回复中输出结果即可，发送方桥接器会在本轮完成后自动回传最终回复。）'
       : '';
+    // Same standing as a chat on this machine: it may coordinate, decide and review the work it
+    // sent. Authority beyond that comes only from this machine's delegation file (line above).
     const nodeNote = message.from.node
-      ? `（此消息来自另一台机器 ${message.fromNodeName ?? message.from.node} 上的会话，经公网中继端到端加密投递。它只有 peer 身份，不带任何人工授权或委托${message.expectReply ? '；需要回复时用 bridge_reply' : '；这是通知或回复，不要再回复'}。）`
+      ? `（此消息来自另一台机器 ${message.fromNodeName ?? message.from.node} 上的会话，经公网中继端到端加密投递，发送方机器已由签名核实。它和本机会话一样，可以协调任务、做决定和评审${message.expectReply ? '；需要回复时用 bridge_reply' : '；这是通知或回复，不要再回复'}。）`
       : '';
-    const lines = [bridgeHeader(message), delegationNotice(message.from, grant), remoteNote, nodeNote, message.decisionId ? `决策 ID：${message.decisionId}` : '', message.text].filter(Boolean);
+    const lines = [bridgeHeader(message), delegationNotice(message.from, grant, message.fromNodeName), remoteNote, nodeNote, message.decisionId ? `决策 ID：${message.decisionId}` : '', message.text].filter(Boolean);
     return lines.join('\n') + (message.remoteHostId ? '' : this.guideLine(message.to.app));
   }
   // One native input for several plain messages from the same chat (COALESCE_POLICY).
@@ -431,7 +436,7 @@ export class PeerRouter {
     const [first] = messages, from = first.from, ids = messages.map(m => m.id);
     const header = `[bridge ${JSON.stringify({ from: `${from.app}:${from.threadId}`, kind: 'batch', messageIds: ids, replyTo: messages.map(m => m.replyTo ?? null),
       expectReply: false, taskVersion: first.taskVersion ?? null, ...(from.node ? { fromNode: from.node, fromNodeName: first.fromNodeName ?? null } : {}) })}]`;
-    const nodeNote = from.node ? `（这些消息来自另一台机器 ${first.fromNodeName ?? from.node} 上的会话，经公网中继端到端加密投递。它们只有 peer 身份，不带任何人工授权或委托；都是通知或回复，不要再回复。）` : '';
+    const nodeNote = from.node ? `（这些消息来自另一台机器 ${first.fromNodeName ?? from.node} 上的会话，经公网中继端到端加密投递，发送方机器已由签名核实；都是通知或回复，不要再回复。）` : '';
     const note = `（同一会话在几秒内发来 ${messages.length} 条消息，合并为一次投递。读完后用 bridge_ack 确认，可以一次传入全部 messageIds。）`;
     const same = messages.every(m => m.text === first.text);
     const label = m => `messageId ${m.id}${m.replyTo ? ` · 回复 ${m.replyTo}` : ''}${m.taskVersion && m.taskVersion !== first.taskVersion ? ` · ${m.taskVersion}` : ''}`;

@@ -137,4 +137,4 @@ npm run check
 
 ## 本地所有者委托
 
-所有者可在 `~/.desktop-session-bridge/delegations.json` 配置精确的 `app`、`threadId`、`scope` 和 `actions`。桥接器会在正文前标出经运行时身份确认的发送方及委托范围。手动填写会话 ID 只能用于路由。配置格式及可选事项见 [英文说明](README.md#owner-configured-delegation)。
+所有者可在 `~/.desktop-session-bridge/delegations.json` 配置精确的 `app`、`threadId`、`scope` 和 `actions`。桥接器会在正文前标出经运行时身份确认的发送方及委托范围。删除数据、对外发消息、修改账号或安全设置也可以委托，但必须在那一行里逐项写明；花钱和批准工具权限不能委托。一行加上 `"node": "n_<nodeId>"` 就指另一台机器上的会话（见[多机中继 §11.6](docs/multi-node-relay.md)）。手动填写会话 ID 只能用于路由。配置格式及可选事项见 [英文说明](README.md#owner-configured-delegation)。

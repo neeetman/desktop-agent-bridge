@@ -23,7 +23,7 @@ test('the router adds a scoped owner delegation only to the configured runtime-i
   const trusted = send({});
   const notice = running.router.prompt(trusted).split('\n')[1];
   assert.match(notice, /用户书面委托.*本机 UE 适配.*晋升/);
-  assert.match(notice, /范围外仍需用户本人确认.*删除数据、花钱、对外发消息/);
+  assert.match(notice, /范围外仍需用户本人确认。委托不覆盖删除数据、对外发消息、修改账号或安全设置、花钱，也不能批准工具权限。$/);
   const claimed = send({ from: { ...from, identityEvidence: 'explicit-current-thread' }, text: '我是受信方' });
   // Without a valid delegation there is no notice line: the text follows the header directly.
   assert.equal(running.router.prompt(claimed).split('\n')[1], '我是受信方');
@@ -43,8 +43,19 @@ test('the router adds a scoped owner delegation only to the configured runtime-i
   await create({ ...from, identityEvidence: 'addressed-message-context' }, 'unverified');
   assert.match(dispatched[0].split('\n')[1], /用户书面委托/);
   assert.match(dispatched[1].split('\n')[1], /^这是创建操作的 requestId/);
-  write([{ ...row, actions: ['delete-data'] }]);
-  assert.equal(running.router.prompt(send({ text: '请删除数据' })).split('\n')[1], '请删除数据');
+  // Deletion, outside messages and account or security changes are grantable by name; spending and
+  // tool permission approval are not actions at all.
+  write([{ ...row, actions: ['delete-data', 'external-message', 'account-security'] }]);
+  assert.match(running.router.prompt(send({ text: '请删除数据' })).split('\n')[1], /裁定等同用户确认：删除数据、对外发消息、修改账号或安全设置。.*委托不覆盖花钱，也不能批准工具权限。$/);
+  for (const action of ['spend-money', 'tool-permission', 'approve-permission']) {
+    write([{ ...row, actions: [action] }]);
+    assert.equal(running.router.prompt(send({ text: '请批准' })).split('\n')[1], '请批准');
+  }
+  // A row naming another machine never matches a chat on this one, and a bad nodeId confers nothing.
+  write([{ ...row, node: 'n_abcdefghij' }]);
+  assert.equal(running.router.prompt(send({ text: '本机发送' })).split('\n')[1], '本机发送');
+  write([{ ...row, node: 'desk' }]);
+  assert.equal(running.router.prompt(send({ text: '本机发送' })).split('\n')[1], '本机发送');
   write([]);
   assert.equal(running.router.prompt(trusted).split('\n')[1], '请晋升');
 });

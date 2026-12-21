@@ -11,6 +11,7 @@ import { readJson, writeJson } from '../lib/json-storage.mjs';
 import { validateExposure, exposed } from '../relay/exposure.mjs';
 import { checkRequest, makeRequest, makeResponse, responseTtlMs, RPC_LIMITS } from '../relay/rpc.mjs';
 import { accessLevel } from '../relay/controller-access.mjs';
+import { ownerDelegation } from './delegations.mjs';
 
 const NODE_ID = /^n_[a-z2-7]{26}$/, CONTROLLER_ID = /^c_[a-z2-7]{26}$/;
 // Controller actions this node executes (docs/multi-node-relay.md §11.4, P2a). The rest answer UNSUPPORTED_ACTION.
@@ -110,7 +111,9 @@ export class RemotePeers {
     const self = this.self;
     if (!self) throw error(503, 'RELAY_NOT_CONFIGURED', 'relay identity unknown');
     const job = this.router.state.jobs[message.id]; job.relay = true;
-    const from = { node: self, app: message.from.app, threadId: message.from.threadId };
+    // verified: this machine's router identified the sending chat from its runtime, as for local
+    // delegation. The receiving machine trusts it only because the envelope is signed by this node.
+    const from = { node: self, app: message.from.app, threadId: message.from.threadId, ...(message.senderVerified ? { verified: true } : {}) };
     let inner;
     if (message.kind === 'message') {
       inner = { kind: 'message', id: message.id, from, to: message.to,
@@ -423,6 +426,8 @@ export class RemotePeers {
       taskVersion: inner.body.taskVersion ?? null, sourceTurnId: null, receipt: null, consumption: { status: 'unconfirmed', turnId: null }, protocolVersion: 2,
       lastReportedStage: 'accepted',
     };
+    const grant = ownerDelegation(this.router.delegationPath, message.from, inner.from.verified === true);
+    if (grant) message.delegationGrant = grant;
     this.router.enqueue(message);
     this.router.state.keys[key] = { id: message.id, fingerprint: canonicalJson(inner) };
     this.receipt(message, 'accepted');
@@ -436,6 +441,8 @@ export class RemotePeers {
     const reply = this.router.prepareMessage({ from: { node: fromNode, app: inner.from.app, threadId: inner.from.threadId }, to: original.from, text: inner.body.text,
       replyTo: original.id, messageId: `reply:${original.id}`, expectReply: false, ...(original.taskVersion ? { taskVersion: original.taskVersion } : {}) }, 'reply');
     reply.fromNodeName = this.nodeEntry(fromNode)?.name ?? null;
+    const grant = ownerDelegation(this.router.delegationPath, reply.from, inner.from.verified === true);
+    if (grant) reply.delegationGrant = grant;
     // Replies report their delivery back too; otherwise the sender's copy stays 'relayed' forever and cannot be archived.
     Object.assign(reply, { remoteId: inner.id, remoteOrigin: true, lastReportedStage: 'accepted' });
     this.receipt(reply, 'accepted');
