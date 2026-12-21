@@ -3,7 +3,7 @@ import sys as _bridge_sys
 from pathlib import Path as _BridgePath
 _bridge_sys.path.insert(0, str(_BridgePath(__file__).resolve().parents[1] / 'lib'))
 from bridge_paths import ROOT, source_file
-import re
+import hashlib, re
 
 MARKER='# desktop-session-bridge managed entry'
 
@@ -16,6 +16,17 @@ def plugin_sources(root):
         source = re.sub(r"from (['\"])[^'\"]*/(peer-(?:catalog|call)\.mjs)\1", lambda match: "from './" + match.group(2) + "'", source)
         sources[name] = source.encode('utf8')
     return sources
+
+def plugin_revision(root):
+    """The release id install-deepseek-plugin.py would write for this checkout."""
+    return hashlib.sha256(b''.join(plugin_sources(root).values())).hexdigest()[:16]
+
+
+def installed_revision(profile_text):
+    """The release DeepSeek Harness loads, from our managed profile entry; None when absent."""
+    match = re.search(r'["\']?id["\']?\s*:\s*["\']desktop-session-bridge-([a-f0-9]{16})["\']', profile_text or '')
+    return match.group(1) if match else None
+
 
 def replace_managed_block(before, replacement):
     pattern=r'(?ms)^# desktop-session-bridge managed entry\r?\n- insert:\r?\n(?:(?!^(?:- |#)).)*(?=^(?:- |#)|\Z)'

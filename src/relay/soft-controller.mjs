@@ -142,6 +142,19 @@ export class SoftController {
       return payloads;
     });
   }
+  // A machine's name lives in the signed roster: renaming it is a new roster version.
+  // Its nodeId and keys stay the same, so nothing on that machine has to change.
+  async renameNode({ node, name }) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name ?? '')) throw new Error('a machine name uses letters, digits, dot, underscore or hyphen, starts with a letter or digit, up to 64 characters');
+    return this.update(async next => {
+      const target = next.nodes.find(entry => entry.nodeId === node || entry.name === node);
+      if (!target) throw new Error(`${node} is not a machine in the roster`);
+      if (target.name === name) throw new Error(`${node} is already called ${name}`);
+      if ([...next.nodes, ...next.controllers].some(entry => entry !== target && entry.name === name)) throw new Error(`another member already uses the name ${name}`);
+      target.name = name;
+      return [];
+    });
+  }
   revoke({ names, reason = 'revoked by owner' }) {
     return this.update(async next => {
       for (const name of names) {

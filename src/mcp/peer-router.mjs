@@ -18,6 +18,16 @@ import {SCRIPT_ROUTE,scriptCreateTask} from './script-callers.mjs';
 import {skillGuide,skillLookup} from './bridge-skill.mjs';
 import {RemotePeers} from './remote-peers.mjs';
 
+// Several plain messages or replies from one chat to another within a few seconds reach the
+// recipient as one native input, so it wakes once (see docs/peer-delivery.md). The first of a
+// burst goes out at once; later ones wait until the sender has been quiet for quietMs, or at
+// most maxHoldMs. Each message keeps its own ID, receipts and acknowledgement. coalesce: null turns it off.
+export const COALESCE_POLICY = Object.freeze({ quietMs: 4000, maxHoldMs: 15000, maxMessages: 20 });
+const coalescable = (message, job) => job?.status === 'queued' && !job.needsLookup && !job.relay && !job.batchLead &&
+  ['message', 'reply'].includes(message?.kind) && message.expectReply !== true && !message.delegationGrant &&
+  !message.remoteHostId && !message.decisionId;
+const pairKey = message => `${message.from.node ?? ''}|${message.from.app}:${message.from.threadId}>${message.to.app}:${message.to.threadId}`;
+
 const ROOT = fileURLToPath(projectURL(''));
 const bad = (status, message) => Object.assign(new Error(message), { status });
 const notStartedBad = (status, code, message) => Object.assign(bad(status, message), { code, dispatchNotStarted: true, dispatchStage: 'notStarted' });
@@ -71,7 +81,7 @@ const REVIEWABLE_STAGES = new Set(['unknown', 'failed', 'interrupted']);
 const DELETABLE_MESSAGE = new Set(['completed', 'replied', 'consumed', 'failed', 'interrupted', 'expired']);
 
 export class PeerRouter {
-  constructor({ directory = sourcePath(ROOT, 'runtime/router'), backendRequest, pollMs = 1000, healthOptions = {}, delegationPath = delegationFile, skillState = skillLookup({home: process.env.DESKTOP_BRIDGE_SKILL_HOME || undefined}), archiveDirectory, relayDirectory, storeOptions = {} } = {}) {
+  constructor({ directory = sourcePath(ROOT, 'runtime/router'), backendRequest, pollMs = 1000, healthOptions = {}, delegationPath = delegationFile, skillState = skillLookup({home: process.env.DESKTOP_BRIDGE_SKILL_HOME || undefined}), archiveDirectory, relayDirectory, storeOptions = {}, coalesce = COALESCE_POLICY } = {}) {
     this.delegationPath = delegationPath; this.skillState = skillState;
     this.directory = directory; fs.mkdirSync(directory, { recursive: true });
     // <root>/runtime/router -> <root>/archive, next to the protocol-file archives.
@@ -86,6 +96,7 @@ export class PeerRouter {
     }
     this.backendRequest = backendRequest ?? this.nativeRequest.bind(this);
     this.busy = new Set(); this.replyLocks=new Map();this.state.health??={};this.state.healthSubscribers??={};
+    this.coalesce = coalesce; this.lastPairDispatch = new Map(); this.pendingBatches = new Map();
     this.healthLogAt=new Map();
     this.callbackForwarder=new CallbackForwarder(this);
     this.remote=new RemotePeers(this,{relayDirectory});
@@ -123,6 +134,18 @@ export class PeerRouter {
       throw error;
     }
     const result = await response.json(); if (!response.ok) throw Object.assign(bad(response.status,typeof result.error==='string'?result.error:JSON.stringify(result)),{code:result.code,dispatchNotStarted:result.dispatchNotStarted,dispatchStage:result.dispatchStage}); return result;
+  }
+  // The folder the creating chat works in, so a chat it creates loads the same project's
+  // skills, memory and permissions. The bridge's own scratch folders under runtime/ are not workspaces.
+  async creatorWorkspace(who) {
+    let settings;
+    try { settings = await this.backendRequest(who.app, `/v1/threads/${encodeURIComponent(who.threadId)}/settings`); } catch { return null; }
+    const cwd = settings?.settings?.cwd ?? settings?.cwd;
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
+    const scratch = path.resolve(this.directory, '..');
+    const inside = path.relative(scratch, path.resolve(cwd));
+    if (!inside || (!inside.startsWith('..') && !path.isAbsolute(inside))) return null;
+    return path.resolve(cwd);
   }
   async validate(who) { address(who);try{await this.backendRequest(who.app, `/v1/threads/${encodeURIComponent(who.threadId)}/settings`);}catch{await this.backendRequest(who.app,`/v1/threads/${encodeURIComponent(who.threadId)}`);} }
   async validateRecipient(who, { kind = 'message' } = {}) {
@@ -173,6 +196,11 @@ export class PeerRouter {
     return {consumedMessageIds:incoming.filter(item=>item.consumption?.status==='acknowledged'&&(turnId?item.consumption.turnId===turnId:item.id===onlyId)).map(item=>item.id),turnId:turnId??null,queuedCount:incoming.filter(item=>['queued','dispatching'].includes(this.state.jobs[item.id]?.status)).length,unconfirmedDeliveredCount:unconfirmed.filter(item=>!legacy(item)&&item.expectReply&&!['completed','replied','failed','interrupted','expired'].includes(item.status)).length,legacyUnconfirmedCount:unconfirmed.filter(legacy).length,archivedCount:incoming.filter(item=>item.archivedAt).length};
   }
   async acknowledge(input){
+    if(Array.isArray(input.messageIds)){
+      if(!input.messageIds.length||input.messageIds.length>50)throw bad(400,'messageIds must list 1 to 50 messages');
+      const results=[];for(const messageId of input.messageIds){try{results.push(await this.acknowledge({...input,messageIds:undefined,messageId}));}catch(error){results.push({messageId,error:error.message,code:error.code??null,status:error.status??null});}}
+      return {acknowledged:results.filter(r=>!r.error).length,results};
+    }
     let message=this.state.messages[text(input.messageId,'messageId')];if(!message)throw bad(404,'Message not found');
     if(!equal(address(input.from),message.to))throw bad(403,'Only the recipient can acknowledge this message');
     if(!message.consumption?.acknowledgedAt){
@@ -297,6 +325,12 @@ export class PeerRouter {
       ...(job.faultSince?{faultSince:job.faultSince,faultCount:job.faultCount,faultCode:job.lastErrorCode??null}:{})};
   }
   async reply(input) {
+    // One text answering several requests: one reply per request, delivered together by coalescing.
+    if(Array.isArray(input.messageIds)){
+      if(!input.messageIds.length||input.messageIds.length>50)throw bad(400,'messageIds must list 1 to 50 messages');
+      const results=[];for(const messageId of input.messageIds){try{const reply=await this.reply({...input,messageIds:undefined,messageId});results.push({messageId,replyId:reply.id,status:reply.status});}catch(error){results.push({messageId,error:error.message,code:error.code??null,status:error.status??null});}}
+      return {replied:results.filter(r=>!r.error).length,results};
+    }
     const key=text(input.messageId,'messageId'),previous=this.replyLocks.get(key)??Promise.resolve();
     const operation=previous.catch(()=>{}).then(()=>this.replyOnce(input));this.replyLocks.set(key,operation);
     try{return await operation;}finally{if(this.replyLocks.get(key)===operation)this.replyLocks.delete(key);}
@@ -356,8 +390,20 @@ export class PeerRouter {
     if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
     await this.validateRecipient(decision.from, { kind: 'decision_answer' });
     if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
-    const message = this.prepareMessage({ from: input.from, to: decision.from, text: `已选择「${input.answer}」。${input.context ? ` ${input.context}` : ''}\n请继续原任务。`, decisionId: decision.id, messageId: `decision-answer:${decision.id}`, expectReply: false }, 'decision_answer');
+    // A reopened decision (its earlier answer never reached the desktop) answers under a new message ID.
+    const attempt = decision.reopenCount ? `:${decision.reopenCount}` : '';
+    const message = this.prepareMessage({ from: input.from, to: decision.from, text: `已选择「${input.answer}」。${input.context ? ` ${input.context}` : ''}\n请继续原任务。`, decisionId: decision.id, messageId: `decision-answer:${decision.id}${attempt}`, expectReply: false }, 'decision_answer');
     decision.answer = input.answer; decision.answerMessageId = message.id; decision.status = 'answered'; decision.answeredAt = new Date().toISOString(); this.commitQueue(); return decision;
+  }
+  // The desktop confirmed that it refused the answer before sending it and kept its own
+  // callback open. Reopen the peer decision too, so its recipient can answer again; the
+  // failed answer itself is never sent again automatically.
+  reopenDecision(message,task){
+    const decision=this.state.decisions[message.decisionId];
+    if(!decision||decision.status!=='answered'||decision.answerMessageId!==message.id)return;
+    decision.status='pending';decision.reopenCount=(decision.reopenCount??0)+1;
+    decision.lastUndelivered={answer:decision.answer,messageId:message.id,error:task.error??null,at:new Date().toISOString()};
+    delete decision.answer;delete decision.answerMessageId;delete decision.answeredAt;
   }
   // Apps with the current desktop-bridge skill read the guide from the skill.
   // Others (skill missing, outdated or edited) get the fallback guide file line.
@@ -379,6 +425,40 @@ export class PeerRouter {
       : '';
     const lines = [bridgeHeader(message), delegationNotice(message.from, grant), remoteNote, nodeNote, message.decisionId ? `决策 ID：${message.decisionId}` : '', message.text].filter(Boolean);
     return lines.join('\n') + (message.remoteHostId ? '' : this.guideLine(message.to.app));
+  }
+  // One native input for several plain messages from the same chat (COALESCE_POLICY).
+  batchPrompt(messages) {
+    const [first] = messages, from = first.from, ids = messages.map(m => m.id);
+    const header = `[bridge ${JSON.stringify({ from: `${from.app}:${from.threadId}`, kind: 'batch', messageIds: ids, replyTo: messages.map(m => m.replyTo ?? null),
+      expectReply: false, taskVersion: first.taskVersion ?? null, ...(from.node ? { fromNode: from.node, fromNodeName: first.fromNodeName ?? null } : {}) })}]`;
+    const nodeNote = from.node ? `（这些消息来自另一台机器 ${first.fromNodeName ?? from.node} 上的会话，经公网中继端到端加密投递。它们只有 peer 身份，不带任何人工授权或委托；都是通知或回复，不要再回复。）` : '';
+    const note = `（同一会话在几秒内发来 ${messages.length} 条消息，合并为一次投递。读完后用 bridge_ack 确认，可以一次传入全部 messageIds。）`;
+    const same = messages.every(m => m.text === first.text);
+    const label = m => `messageId ${m.id}${m.replyTo ? ` · 回复 ${m.replyTo}` : ''}${m.taskVersion && m.taskVersion !== first.taskVersion ? ` · ${m.taskVersion}` : ''}`;
+    const body = same ? [`--- ${messages.length} 条内容相同 ---`, ...messages.map(label), '', first.text]
+      : messages.flatMap((m, i) => [`--- ${i + 1}/${messages.length} · ${label(m)} ---`, m.text, '']);
+    return [header, nodeNote, note, ...body].filter(line => line !== '').join('\n') + this.guideLine(first.to.app);
+  }
+  // Followers of a batch mirror the native delivery of the message that carried them.
+  syncBatch(lead) {
+    if (!lead?.batch) return;
+    const leadMessage = this.state.messages[lead.id];
+    for (const id of lead.batch) {
+      if (id === lead.id || !this.state.jobs[id]) continue;
+      const job = this.state.jobs[id], before = job.status;
+      job.status = lead.status; job.taskId = lead.taskId; job.observedTurnId = lead.observedTurnId;
+      if (lead.error) job.error = lead.error; else delete job.error;
+      if (before === job.status && job.status !== 'delivered') continue;
+      const message = this.mutable(id); if (!message) continue;
+      message.batchedWith = lead.id;
+      if (leadMessage?.deliveredAt) message.deliveredAt ??= leadMessage.deliveredAt;
+      if (leadMessage?.nativeAcceptance) { message.nativeAcceptance = leadMessage.nativeAcceptance; message.responseMode ??= leadMessage.responseMode; }
+      if (message.replyMessageId) continue;
+      if (job.status === 'completed') { if (['delivered', 'consumed'].includes(message.status)) message.status = 'completed'; }
+      else if (job.status === 'delivered') message.status = message.consumption?.acknowledgedAt ? 'consumed' : 'delivered';
+      else if (!['queued', 'dispatching'].includes(job.status)) message.status = job.status;
+    }
+    this.save();
   }
   async processJob(job) {
     const message = this.state.messages[job.id];
@@ -427,6 +507,18 @@ export class PeerRouter {
         }
       }
       if(message.kind==='decision_answer'&&this.state.decisions[message.decisionId]?.status!=='answered')return;
+      // A burst from the same chat goes out as one input; the batch is fixed before the write-ahead save.
+      const followers = (this.pendingBatches.get(job.id) ?? []).filter(id => id !== job.id && coalescable(this.state.messages[id], this.state.jobs[id]));
+      this.pendingBatches.delete(job.id);
+      if (!job.batch && followers.length) {
+        const live = followers.filter(id => { const m = this.state.messages[id], j = this.state.jobs[id];
+          if (Date.now() <= m.expiresAt) return true; j.status = m.status = 'expired'; j.error = 'Message TTL elapsed before native dispatch'; return false; });
+        if (live.length) {
+          job.batch = [job.id, ...live];
+          for (const id of live) { const j = this.state.jobs[id]; j.status = 'dispatching'; j.batchLead = job.id; }
+          job.prompt = this.batchPrompt(job.batch.map(id => this.state.messages[id]));
+        }
+      }
       job.status = 'dispatching';
       if (message.delegationGrant || !job.prompt) job.prompt = this.prompt(message);
       // Write-ahead: after a crash a 'dispatching' record makes the restart look the
@@ -475,6 +567,8 @@ export class PeerRouter {
         message.responseMode='explicit';message.nativeAcceptance=task.completionEvidence;
       }
       job.taskId = task.id;job.status = ['unknown', 'failed'].includes(task.status) ? task.status : 'delivered';
+      if(job.status!=='delivered'){job.error=task.error??null;job.errorCode=task.errorCode??null;}
+      if(message.kind==='decision_answer'&&job.resumeDecisionId&&task.status==='failed'&&task.dispatchOutcome==='not-started')this.reopenDecision(message,task);
       if(!message.replyMessageId)message.status=message.consumption?.acknowledgedAt?'consumed':job.status;
       if(job.status==='delivered')message.deliveredAt = new Date().toISOString();this.save();
       delete job.lastError;delete job.lastErrorCode;delete job.blockedByUpdate;delete job.faultSince;delete job.faultCount;this.save();
@@ -525,18 +619,41 @@ export class PeerRouter {
       const candidates = new Map();
       // Answers unblock paused tasks and may overtake older unsent notifications.
       const jobs=Object.values(this.state.jobs).sort((a,b)=>Number(this.state.messages[b.id]?.kind==='decision_answer')-Number(this.state.messages[a.id]?.kind==='decision_answer'));
+      // A batch follower only moves with its lead. If the router stopped between the lead's
+      // dispatch and the copy to its followers, copy now; a follower whose lead is gone is unknown.
       for (const job of jobs) {
-        if (job.relay || !job.needsLookup && !['queued', 'dispatching', 'delivered'].includes(job.status)) continue;
+        if (!job.batchLead || !['queued', 'dispatching'].includes(job.status)) continue;
+        const lead = this.state.jobs[job.batchLead];
+        if (!lead) { job.status = 'unknown'; job.error = 'Batch lead record is missing'; const m = this.mutable(job.id); if (m && !m.replyMessageId) m.status = 'unknown'; this.save(); continue; }
+        if (!['queued', 'dispatching'].includes(lead.status) && !this.busy.has(`${this.state.messages[lead.id]?.to.app}:${this.state.messages[lead.id]?.to.threadId}`)) this.syncBatch(lead);
+      }
+      const now = Date.now(), held = new Set();
+      for (const job of jobs) {
+        if (job.relay || job.batchLead || !job.needsLookup && !['queued', 'dispatching', 'delivered'].includes(job.status)) continue;
         const message = this.state.messages[job.id];
         // Serialize native inputs, not model turns. Polling a previously delivered
         // task must never hold up the next input to the same conversation.
         const lane=job.status==='delivered'?`:receipt:${job.id}`:'';
         const key = `${message.to.app}:${message.to.threadId}${lane}`;
-        if (!candidates.has(key)) candidates.set(key, job);
+        if (candidates.has(key) || held.has(key)) continue;
+        if (this.coalesce && coalescable(message, job) && !job.batch) {
+          const pair = pairKey(message);
+          const group = jobs.filter(other => coalescable(this.state.messages[other.id], other) && pairKey(this.state.messages[other.id]) === pair)
+            .map(other => this.state.messages[other.id]).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).slice(0, this.coalesce.maxMessages);
+          const burst = now - (this.lastPairDispatch.get(pair) ?? 0) < this.coalesce.quietMs;
+          const newest = Date.parse(group.at(-1).createdAt), oldest = Date.parse(group[0].createdAt);
+          // Anything else waiting for this chat (a request, a decision) goes out now, after the held messages: order is kept.
+          const behind = jobs.some(other => other.status === 'queued' && !other.relay && !other.batchLead && !coalescable(this.state.messages[other.id], other) &&
+            `${this.state.messages[other.id]?.to.app}:${this.state.messages[other.id]?.to.threadId}` === key);
+          if (!behind && (burst || group.length > 1) && now - newest < this.coalesce.quietMs && now - oldest < this.coalesce.maxHoldMs) { held.add(key); continue; }
+          if (group.length > 1) { const lead = this.state.jobs[group[0].id]; this.pendingBatches.set(lead.id, group.map(m => m.id)); candidates.set(key, lead); continue; }
+        }
+        candidates.set(key, job);
       }
       await Promise.allSettled([...candidates].map(async ([key, job]) => {
         if (this.busy.has(key)) return;
         this.busy.add(key);
+        const before = job.status, message = this.state.messages[job.id];
         try { await this.processJob(job); }
         catch (error) {
           // Unexpected failures outside the dispatch handlers (sender validation, reads) are
@@ -544,7 +661,12 @@ export class PeerRouter {
           if(job.lastError!==error.message||!job.faultSince){job.faultSince=new Date().toISOString();job.faultCount=0;}
           job.faultCount=(job.faultCount??0)+1;
           job.lastError = error.message;job.lastErrorCode=error.code;if(error.status===503)job.blockedByUpdate=error.code; this.save(); }
-        finally { this.busy.delete(key); }
+        finally {
+          this.pendingBatches.delete(job.id);
+          if (before === 'queued' && job.status !== 'queued' && message && ['message', 'reply'].includes(message.kind)) this.lastPairDispatch.set(pairKey(message), Date.now());
+          if (job.batch) { try { this.syncBatch(job); } catch (error) { console.error(`batch sync failed: ${error.message}`); } }
+          this.busy.delete(key);
+        }
       }));
   }
   receive(who, after = '',includeArchived=false,summaryOnly=false) { address(who); const rows = Object.values(this.state.messages).filter(message => equal(message.to, who)); const index = after ? rows.findIndex(row => row.id === after) : -1; const visible=rows.slice(index + 1).filter(row=>includeArchived||!row.archivedAt);return { messages:summaryOnly?visible.map(({id,kind,status,from,to,archivedAt,consumption,taskVersion})=>({id,kind,status,from,to,archivedAt,consumption,taskVersion})):visible, cursor: rows.at(-1)?.id ?? after,receipt:this.receipt(who,null) }; }
@@ -748,7 +870,24 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
           const grant = ownerDelegation(router.delegationPath, data.from, verifiedPeer(data.from));
           const notice = grant ? delegationNotice(data.from, grant) : '';
           const input={...data.input,prompt:`${header}\n${notice}这是创建操作的 requestId，不是可 ack/reply 的收件箱 messageId；任务状态由 bridge_task 跟踪。\n\n${data.input.prompt}`};
-          return reply(202,await router.backendRequest(data.app,'/v1/tasks','POST',input,`mcp-create:${data.from.app}:${data.from.threadId}:${data.idempotencyKey}`));
+          // Without a project, workspace or cwd the new chat works where its creator works.
+          // projectless:true opts out. Antigravity cannot choose a workspace yet.
+          let workspace = { source: 'explicit' };
+          const projectless = input.projectless === true; delete input.projectless;
+          if (projectless) { input.target = { type: 'projectless' }; workspace = { source: 'none' }; }
+          else if (!['projectId', 'workspaceId', 'cwd', 'target'].some(key => input[key] !== undefined)) {
+            const cwd = data.app === 'antigravity' ? null : await router.creatorWorkspace(data.from);
+            if (cwd) { input.cwd = cwd; workspace = { source: 'creator', cwd }; }
+            else workspace = { source: 'none', reason: data.app === 'antigravity' ? 'Antigravity cannot choose a workspace yet' : 'the creating chat has no workspace folder' };
+          }
+          try {
+            const created = await router.backendRequest(data.app,'/v1/tasks','POST',input,`mcp-create:${data.from.app}:${data.from.threadId}:${data.idempotencyKey}`);
+            return reply(202,{...created,workspace});
+          } catch (error) {
+            if (workspace.source === 'creator' && error.code === 'CWD_NOT_REGISTERED')
+              throw Object.assign(bad(400, `The new chat would use the creating chat's folder ${workspace.cwd}, but it is not a registered ${data.app} project. Add that folder as a project in ${data.app}, pass projectId, or pass projectless:true. No chat was created.`), { code: 'WORKSPACE_NOT_REGISTERED', dispatchNotStarted: true, dispatchStage: 'notStarted' });
+            throw error;
+          }
         }
         case '/v1/set-permissions':{
           address(data.from);await router.validate(data.from);if(data.app!=='codex')throw bad(400,'Permission updates are Codex-only');text(data.threadId,'threadId');

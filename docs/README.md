@@ -18,6 +18,8 @@ The default project overview and contribution workflow are available in English.
 | [Update design](update-resilience.md) | Chinese | Design and implementation phases |
 | [Console design](console-design.md) | Chinese | The collaboration space, where each feature lives, shared tokens and the planned Tauri shell |
 | [Multi-node relay](multi-node-relay.md) | Chinese | Draft protocol for cross-machine messaging, the public relay and the phone controller |
+| [P2P transport study](research/p2p-transport.md) | Chinese | Research: reducing reliance on the public relay (direct links, rendezvous, costs, phone constraints) |
+| [Native messaging study](research/native-messaging.md) | Chinese | Research: showing bridge messages as native cross-session message cards in Claude, Codex and Antigravity |
 | [Validation scope](validation.md) | Chinese | Completed checks and outstanding live validation |
 | [Active-chat delivery validation](validation-message-delivery-1105.md) | English | Running-chat inputs, read recovery, queue deadlines and restart receipts |
 | [npm releases](npm-release.md) | Chinese | Maintainer publication and npm installation |

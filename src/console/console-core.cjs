@@ -3,6 +3,7 @@
 // The Electron shell (main.cjs) and the Tauri sidecar (host.cjs) both load it and supply
 // the three things only a shell can do: ask the owner, pick a folder, show a notification.
 const fs = require("node:fs/promises");
+const { existsSync } = require("node:fs");
 const path = require("node:path");
 const { tmpdir } = require("node:os");
 const { pathToFileURL } = require("node:url");
@@ -148,7 +149,22 @@ async function relayStatus() {
     protectedCount: (protectedThreads?.threadIds ?? []).length,
     service: supervisor?.services?.["relay-link"] ?? null,
   });
+  // A machine's name is signed into the roster, so only a machine holding a controller can rename it.
+  lastRelay.canRename = !!(identity && lastRelay.self && existsSync(relayFile("controller")));
   return lastRelay;
+}
+// Renames this machine: a new roster version signed by this machine's software controller.
+async function relayRename(name) {
+  if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name))
+    return { ok: false, error: "名称只能用字母、数字、点、下划线和连字符，以字母或数字开头，最多 64 个字符" };
+  const identity = await optionalJson(path.join(relayDir, "identity.json"));
+  if (!identity?.public?.nodeId) return { ok: false, error: "本机还没有加入多机线路" };
+  if (!existsSync(relayFile("controller"))) return { ok: false, error: "本机没有主控，不能签发新名册；请在有主控的设备上改名" };
+  try {
+    const result = await cli("relay", "controller", "rename", "--node", identity.public.nodeId, "--name", name);
+    relayNodesCache = { at: 0, value: null };
+    return { ok: true, version: result.version, relay: await relayStatus() };
+  } catch (error) { return { ok: false, error: String(error.message ?? error).split("\n").pop() }; }
 }
 let lastRelay = null;
 async function relayExposure(action, draft, baseRevision) {
@@ -249,9 +265,26 @@ async function checkUnknown() {
   beginMaintenance("检查未知桌面构建");
   try {
     const prefs=await watchSettings();
-    if(!prefs.enabled)return;
-    const {watchUnknownBuilds,watchMcpGap}=await compatModule("update-watch.mjs");
+    const {watchUnknownBuilds,watchMcpGap,fetchUnknownBuilds,pruneDue}=await compatModule("update-watch.mjs");
     const {atomicJson,readJson}=await compatModule("compatibility.mjs");
+    const save=value=>atomicJson(watchFile,value);
+    // A build with a package on GitHub is fetched whether or not automatic
+    // certification is on. Certification runs only for the rest.
+    const fetched=await fetchUnknownBuilds(prefs,{
+      // The page's own refresh already ran doctor; reuse it rather than a second inventory.
+      doctor:async()=>lastSnapshot?{apps:lastSnapshot.apps}:cli("doctor"),
+      fetchShared:app=>cli("compat","fetch","--app",app),
+      // Nothing on GitHub: read the build's chats through the closest validated adapter.
+      fallback:app=>{updating.label="用最接近的适配包只读附着 "+app;return cli("compat","fallback","--app",app);},
+      activate:activateWhenIdle,
+      notify,save,now:Date.now,certifying:prefs.enabled,
+    });
+    if(fetched.some(r=>r.status==="found"))return;
+    if(pruneDue(prefs,Date.now())){
+      await cli("compat","prune").catch(e=>logLine("Package cleanup:",e.message));
+      prefs.prunedAt=new Date().toISOString();save(prefs);
+    }
+    if(!prefs.enabled)return;
     const {idleProtectedMaintenance}=await import(pathToFileURL(path.join(root,"src/core/maintenance-settings.mjs")).href);
     const cfg=await config();
     const deps={
@@ -303,84 +336,32 @@ async function checkDeepseek() {
 function confirm(title, detail) {
   return ui.confirm(title, detail);
 }
-async function update(action, value, chosenProfile) {
+async function update(action, value) {
   const desktop = checkedApp(value);
   beginMaintenance(({
-    probe:"检查 " + desktop + " 连接", discover:"生成 " + desktop + " 候选包",
-    local:"导入本机适配包", upstream:"检查 GitHub 适配包", activate:"激活适配包",
+    probe: "检查 " + desktop + " 连接", fetch: "从 GitHub 获取 " + desktop + " 适配包",
   })[action] || "处理适配包");
-  let dir;
   try {
     if (action === "probe") {
       const result = await cli("doctor", "--app", desktop, "--probe");
       return result.probe.ready ? "原生接口已就绪。" : "原生接口正在等待连接。";
     }
-    if (action === "discover") {
-      const result = await cli("compat","discover","--app",desktop);
-      return "候选包已生成，尚待验收。 "+result.folder;
-    }
-    if (action === "local") {
-      const folder = await ui.pickFolder("选择可信适配包目录");
-      if (!folder) return "";
-      const profile = JSON.parse(
-          await fs.readFile(path.join(folder, "profile.json"), "utf8"),
-        );
-      if (profile.app !== desktop) throw Error("该适配包与所选桌面不匹配");
-      if (!(await confirm("导入本机适配包？", profile.id + "\n" + folder)))
-        return "";
-      const result = await cli("compat", "import", folder);
-      return {
-        message: "已导入适配包 " + result.profileId + "。请选择“空闲时激活”以附着并检查就绪状态。",
-        profileId: result.profileId,
-      };
-    }
-    if (action === "upstream") {
-      const data = await cli("doctor", "--app", desktop);
-      dir = await fs.mkdtemp(path.join(tmpdir(), "desktop-bridge-profile-"));
-      const result = await run(
-        (await config()).python || "python",
-        [path.join(root, "scripts/runtime/console_upstream.py"), desktop, dir],
-        JSON.stringify(data.apps[desktop]?.runningBuild?.hashes ?? null),
-      );
-      if (
-        !(await confirm(
-          "导入匹配的 GitHub 适配包？",
-          result.id + "\nneeetman/desktop-agent-bridge @ " + result.revision,
-        ))
-      )
-        return "";
-      const imported = await cli("compat", "import", dir);
-      return {
-        message: "已导入适配包 " + imported.profileId + "。请选择“空闲时激活”以附着并检查就绪状态。",
-        profileId: imported.profileId,
-      };
-    }
-    if (action === "activate") {
-      const profile = await cli(
-        "compat",
-        "plan",
-        "--app",
-        desktop,
-        ...(chosenProfile ? ["--profile", chosenProfile] : []),
-      );
-      if (!(await confirm("空闲时激活适配包？", profile.to))) return "";
-      await cli(
-        "compat",
-        "activate",
-        "--app",
-        desktop,
-        "--profile",
-        profile.to,
-        "--when-idle",
-      );
-      return "已激活 " + profile.to;
+    if (action === "fetch") {
+      const result = await cli("compat", "fetch", "--app", desktop);
+      if (result.status === "supported") return "当前版本已有适配包。";
+      if (result.status === "missing") return "GitHub 上还没有这个版本的适配包，需要验收。";
+      if (result.status === "needs-update") return "GitHub 上有这个版本的适配包，但对应的适配代码比本机新。先 git pull 更新本机代码。";
+      await activateWhenIdle(desktop, result.profileId);
+      return "已从 GitHub 获取 " + result.profileId + "，空闲时生效。";
     }
     throw Error("Unknown operation");
-  } finally {
-    try {
-      if (dir) await fs.rm(dir, { recursive: true, force: true });
-    } finally { updating = null; }
-  }
+  } finally { updating = null; }
+}
+// A package is activated the next time every chat of that desktop is idle; old
+// packages nothing needs any more are then removed.
+async function activateWhenIdle(app, profileId) {
+  await cli("compat", "activate", "--app", app, "--profile", profileId, "--when-idle");
+  await cli("compat", "prune").catch((e) => logLine("Package cleanup:", e.message));
 }
 const handlers = {};
 handlers["queue"] = queueWithReviews;
@@ -448,12 +429,131 @@ handlers["desktops"] = async () => {
 };
 handlers["relay"] = relayStatus;
 handlers["relay-exposure"] = relayExposure;
+handlers["relay-rename"] = relayRename;
 handlers["message-detail"] = messageDetail;
-handlers["update"] = (action, desktop, id) => {
-  if (id && (typeof id !== "string" || !/^[a-z0-9._-]{1,96}$/.test(id)))
-    throw Error("Invalid profile ID");
-  return update(action, desktop, id);
+// Names, first lines and icons for the hive board. All read-only and cached: session titles
+// come from each app's native thread list through the router, a message's first line from
+// the router's record, and icons from the installed applications on this machine.
+const BOARD_APPS = ["codex", "claude", "deepseek", "antigravity"];
+let titles = { at: 0, value: {}, loading: null };
+async function loadTitles() {
+  const value = {};
+  await Promise.all(BOARD_APPS.map(async (app) => {
+    try {
+      const list = await localPost("runtime/router/connection.json", "/v1/native", { app, route: "/v1/threads?limit=50&kind=all" }, 30000);
+      for (const thread of [...(list.pinnedThreads ?? []), ...(list.threads ?? [])])
+        if (typeof thread?.id === "string" && typeof thread.title === "string" && thread.title.trim()) value[app + "|" + thread.id] = thread.title.trim().slice(0, 120);
+    } catch {}
+  }));
+  titles = { at: Date.now(), value, loading: null };
+  return value;
+}
+// Chats that wait for their person (a question or an approval), read from the same native
+// thread lists. Read-only: the console points at the chat and never answers in its place.
+const WAITING_APPS = ["codex", "claude"];
+let waiting = { at: 0, value: [], loading: null };
+const waitingRow = (app, thread) => {
+  const a = thread?.awaiting;
+  if (typeof thread?.id !== "string" || !a || !["input", "approval"].includes(a.kind)) return null;
+  const text = (value, max) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined);
+  const options = Array.isArray(a.options) ? a.options.map((item) => text(item, 80)).filter(Boolean).slice(0, 8) : [];
+  return { app, threadId: thread.id, title: text(thread.title, 120) ?? null, updatedAt: thread.updatedAt ?? null,
+    awaiting: { kind: a.kind, question: text(a.question, 300), options: options.length ? options : undefined, tool: text(a.tool, 80), detail: text(a.title, 300), prompt: text(a.prompt, 80) } };
 };
+async function loadWaiting() {
+  const value = [];
+  await Promise.all(WAITING_APPS.map(async (app) => {
+    try {
+      const list = await localPost("runtime/router/connection.json", "/v1/native", { app, route: "/v1/threads?limit=50&kind=all" }, 20000);
+      const seen = new Set();
+      for (const thread of [...(list.pinnedThreads ?? []), ...(list.threads ?? [])]) {
+        const row = !seen.has(thread?.id) && waitingRow(app, thread);
+        if (row) { seen.add(row.threadId); value.push(row); }
+      }
+    } catch {}
+  }));
+  waiting = { at: Date.now(), value, loading: null };
+  return value;
+}
+// Opens the chat in its own app. The address is built here from a checked ID, never taken from a page.
+const SESSION_LINKS = {
+  codex: (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && "codex://threads/" + id,
+  claude: (id) => /^local_[A-Za-z0-9-]{1,80}$/.test(id) && "claude://code/needs-input?session=" + encodeURIComponent(id),
+};
+function openSession(app, threadId) {
+  const url = typeof threadId === "string" && Object.hasOwn(SESSION_LINKS, app) && SESSION_LINKS[app](threadId);
+  if (!url) throw Error("Unsupported chat link");
+  const [command, args] = process.platform === "win32" ? ["explorer.exe", [url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  execFile(command, args, { windowsHide: true }, () => {});
+  return { opened: true };
+}
+// "titles" (default): names for the board. "waiting": chats that wait for their person.
+// "open": show one chat in its app. One method keeps the console shells' method lists unchanged.
+handlers["threads"] = async (what, app, threadId) => {
+  if (what === "open") return openSession(app, threadId);
+  if (what === "waiting") {
+    if (Date.now() - waiting.at < 15 * 1000) return waiting.value;
+    waiting.loading ??= loadWaiting();
+    return waiting.loading;
+  }
+  if (Date.now() - titles.at < 3 * 60 * 1000) return titles.value;
+  titles.loading ??= loadTitles();
+  return titles.loading;
+};
+const previewCache = new Map();
+const firstLine = (text) => (String(text ?? "").split(/\r?\n/).map((line) => line.replace(/^[\s#>*\-]+/, "").trim()).find(Boolean) ?? "").slice(0, 100);
+handlers["previews"] = async (ids) => {
+  if (!Array.isArray(ids)) throw Error("Invalid message IDs");
+  const wanted = [...new Set(ids.filter((id) => typeof id === "string" && /^[\w:.-]{1,160}$/.test(id)))].slice(0, 60);
+  const missing = wanted.filter((id) => !previewCache.has(id));
+  for (let i = 0; i < missing.length; i += 4) await Promise.all(missing.slice(i, i + 4).map(async (id) => {
+    try { const record = await localPost("runtime/router/connection.json", "/v1/message", { id }, 10000); previewCache.set(id, firstLine(record.message?.text)); } catch {}
+  }));
+  while (previewCache.size > 3000) previewCache.delete(previewCache.keys().next().value);
+  return Object.fromEntries(wanted.map((id) => [id, previewCache.get(id) ?? ""]));
+};
+// An .ico keeps its large sizes as embedded PNGs: take the largest one.
+function pngFromIco(buffer) {
+  if (buffer.length < 6 || buffer.readUInt16LE(0) !== 0 || buffer.readUInt16LE(2) !== 1) return null;
+  let best = null;
+  for (let i = 0, count = buffer.readUInt16LE(4); i < count && 6 + i * 16 + 16 <= buffer.length; i++) {
+    const at = 6 + i * 16, width = buffer[at] || 256, size = buffer.readUInt32LE(at + 8), offset = buffer.readUInt32LE(at + 12);
+    if (offset + size > buffer.length || buffer.readUInt32BE(offset) !== 0x89504e47) continue;
+    if (!best || width > best.width) best = { width, offset, size };
+  }
+  return best ? buffer.subarray(best.offset, best.offset + best.size) : null;
+}
+async function iconData(file, ico = false) {
+  try {
+    const stat = await fs.stat(file);
+    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return null;
+    const bytes = await fs.readFile(file), png = ico ? pngFromIco(bytes) : bytes;
+    return png && png.readUInt32BE(0) === 0x89504e47 ? "data:image/png;base64," + png.toString("base64") : null;
+  } catch { return null; }
+}
+async function packageRoot(executable) {
+  for (let dir = path.dirname(executable), i = 0; i < 3; i++, dir = path.dirname(dir))
+    if (await fs.stat(path.join(dir, "AppxManifest.xml")).then(() => true, () => false)) return dir;
+  return null;
+}
+let iconCache = { key: "", value: null };
+handlers["icons"] = async () => {
+  const apps = (await config()).apps ?? {}, localAppData = process.env.LOCALAPPDATA || path.join(require("node:os").homedir(), "AppData", "Local");
+  const key = JSON.stringify([apps.claude?.executable, apps.codex?.executable, apps.deepseek?.executable, localAppData]);
+  if (iconCache.key === key && iconCache.value) return iconCache.value;
+  const logo = (variant) => "assets/Square44x44Logo.targetsize-256_altform-" + variant + ".png";
+  const [claudeRoot, codexRoot] = await Promise.all([apps.claude?.executable, apps.codex?.executable].map((exe) => (typeof exe === "string" ? packageRoot(exe) : null)));
+  const value = {
+    // tile: the picture sits on its own square; the console keys the square out.
+    claude: claudeRoot ? { src: await iconData(path.join(claudeRoot, logo("unplated"))), tile: true } : null,
+    codex: codexRoot ? { dark: await iconData(path.join(codexRoot, logo("unplated"))), light: await iconData(path.join(codexRoot, logo("lightunplated"))) } : null,
+    deepseek: typeof apps.deepseek?.executable === "string" ? { src: await iconData(path.join(path.dirname(apps.deepseek.executable), "resources", "icon.png")), tile: true } : null,
+    antigravity: { src: await iconData(path.join(localAppData, "Programs", "antigravity", "resources", "app.asar.unpacked", "icon.ico"), true) },
+  };
+  iconCache = { key, value };
+  return value;
+};
+handlers["update"] = (action, desktop) => update(action, desktop);
 handlers["certify"] = async (app)=>{
   checkedApp(app);
   beginMaintenance("验收桌面能力（最长约 17 分钟）");
@@ -463,9 +563,9 @@ handlers["certify"] = async (app)=>{
     const summary=result.packages[app].capabilities.join(" · ");
     const manualApps=Object.entries(result.cleanup??{}).filter(([,c])=>c?.manualCleanupRequired).map(([name,c])=>name+"("+(c.threadIds?.length??0)+")");
     const cleanupNote=manualApps.length?"注意："+manualApps.join("、")+" 的测试会话未自动归档（未验证 archive 能力或归档跳过），请手动清理。":"本次创建的测试会话已自动归档。";
-    if(!await confirm("导入按能力验收的适配包？",summary+"\n"+result.profileId+"\n"+result.package+"\n"+cleanupNote))return "已验证 "+summary+"。"+cleanupNote+"适配包 "+result.package;
     await cli("compat","import",result.package);
-    return "已导入 "+result.profileId+"（"+summary+"）。"+cleanupNote+"请选择“空闲时激活”以附着并检查就绪状态。报告 "+result.report;
+    await activateWhenIdle(app,result.profileId);
+    return "已验证并导入 "+result.profileId+"（"+summary+"），空闲时生效。"+cleanupNote+"报告 "+result.report;
   } finally {updating=null;}
 };
 // MCP + skill setup. Every config write happens in scripts/install/setup-apps.py, run

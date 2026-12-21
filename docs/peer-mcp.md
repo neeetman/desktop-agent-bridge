@@ -59,6 +59,16 @@ Codex、Claude 和 Antigravity 使用 `peer-client.mjs` 的 stdio MCP；DeepSeek
 
 先用 `bridge_projects`、`bridge_models` 确认目标项目和可用模型，再用 `bridge_create_task` 创建。创建新会话需要用户授权和非空初始 prompt。传入 model/effort 后，用 `bridge_settings` 读回实际设置，不能把请求值当成已生效值。使用 `bridge_task` 跟踪任务，使用 `bridge_read_thread` 读取原生会话。
 
+不传 `projectId`、`workspaceId` 或 `cwd` 时，新会话使用发起创建的那个会话所在的文件夹作为工作区，这样它会加载同一个项目的 skill、记忆和权限配置。传 `projectless: true` 可以不用工作区。桥接自己在 `runtime/` 下的临时目录不算工作区。各应用的处理：
+- Claude：直接在该文件夹启动会话。
+- DeepSeek：用该文件夹已有的工作区，没有就新建一个。
+- Codex：该文件夹必须是 Codex 里登记过的项目，或其已验证的 git worktree；否则报 `WORKSPACE_NOT_REGISTERED` 并写明文件夹，不会退回成无项目会话。
+- Antigravity：暂时不能选择工作区，仍然创建无项目会话。
+
+返回结果的 `workspace` 字段说明用了哪个工作区（`source` 为 `creator`、`explicit` 或 `none`）。
+
+`archiveWhenDone: true` 让新会话在任务成功完成后自动归档；失败、中断或需要处理的任务不归档。目前只有 Codex 有原生归档，其他应用会把任务的 `archive.status` 记为 `unsupported`。
+
 Codex 支持登记项目及其现有本地 worktree 目录的严格匹配；不提供创建新 git worktree 或 cloud 环境的桥接操作。已有会话保持项目归属。
 
 DeepSeek 的 workspaceId、workspaceName、workspacePath、originCwd 和 cwd 分别读回；cwd 不代替工作区身份。外部 HTTP `/v1/workspaces` 可列出、登记原生工作区。

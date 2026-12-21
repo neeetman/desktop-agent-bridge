@@ -1,19 +1,32 @@
 # Validating an unfamiliar desktop build
 
-Open **适配管理 → 未知版本 · 生成与验收** in the console and select the package to import. Both Windows desktops must be running with desktop-bridge MCP installed. The validator creates its own test chats in run-specific workspaces and records their IDs in the report.
+A desktop update changes the executable and `app.asar` hashes (and `chrome.dll` for Codex). The bridge attaches only to a build whose exact hashes have a validated package, so every new build needs one. Most builds reuse the existing adapter code unchanged; what is new is the fingerprint and the list of capabilities that passed validation.
+
+## Packages from GitHub
+
+The maintained package catalog lives under `compat/` on the main branch of the project's GitHub repository. A machine never writes packages into it.
+
+- **Fetch.** While the console runs it checks once a minute for an unknown build, and for each one looks on the remote branch (`origin/main`) of this checkout at most every 30 minutes. A package is used only if its hashes match the running build exactly and its adapter digest matches this checkout's own adapter files. Only the profile data comes from the remote, never code; it is imported and activated the next time every chat of that desktop is idle. If GitHub has the build but for newer adapter code, the console says to `git pull` first. **从 GitHub 获取** on an unknown build's card runs the same check at once. Fetching runs whether or not automatic validation is on.
+- **Read-only fallback.** When GitHub has nothing for a build, the console tries once to attach it for reading through the closest validated adapter: the newest catalog profile for that app. Discovery must find every entry point in the new `app.asar` and the V8 exports the injector needs, and one live probe must pass that only reads (Claude's session list and session methods, or Codex's connection and conversation manager). The resulting local package carries `read` alone, so sending, creating chats and permission changes stay blocked; the app card shows **只读附着**. The console keeps looking on GitHub for that build every 30 minutes and switches to a real package when one appears; automatic validation, if on, also still treats the build as unknown. A failed attempt is recorded and not retried on its own.
+- **Cleanup.** Each app keeps its active package, the previous one (for rollback), any package an activation or a live worker still refers to, and anything imported in the last day. Other local packages are removed once a day and after each activation. Catalog profiles are never removed.
+
+## Validation
+
+When GitHub has no package for a build, its card shows **开始验收**, which runs discovery and a live test. A passed package is imported and activated when idle. **GitHub 上没有时自动验收** does the same automatically, once per build pair, after the GitHub lookup found nothing; it is off by default. Enable the console's Windows login preference to keep these checks running after sign-in.
+
+Both Windows desktops must be running with desktop-bridge MCP installed. The validator creates its own test chats in run-specific workspaces and records their IDs in the report.
 
 Validation chats use the cheapest suitable models: Codex chats use `gpt-6.1-terra` with `low` reasoning effort, and Claude chats use `claude-haiku-5-5`. Native model readback must match before the fixture is accepted; validation does not fall back to the desktop's default model or borrow the model of another open chat. The report records this selection with the fixture.
-
-Import validates and stores a package. **已匹配** means the package matches the running build; use **空闲时激活** to attach and verify readiness. Import alone does not attach a helper. While maintenance or automatic validation is running, the console displays the operation and its start time and disables conflicting actions.
-
-**开始验收** runs discovery and a live test. **检测到未知构建时自动验收** checks once per minute while the console is running and creates fresh test chats for each new build pair. The automatic check stages packages for review. Import a verified folder through **导入本机包**. Enable the console's Windows login preference to start monitoring after sign-in. Automatic validation is off by default.
 
 The equivalent CLI commands are:
 
 ```powershell
-desktop-agent-bridge compat discover --app codex
+desktop-agent-bridge compat fetch --app codex
+desktop-agent-bridge compat fallback --app codex
 desktop-agent-bridge compat certify --app claude
+desktop-agent-bridge compat prune
 desktop-agent-bridge compat import <verified-package-directory>
+desktop-agent-bridge compat activate --app codex --profile <id> --when-idle
 ```
 
 For diagnostic runs, the CLI also accepts both `--codex-thread` and `--claude-thread`. Supply two dedicated, idle, unprotected chats with MCP available. Keep the Codex chat in recent or pinned chats and use one without a bridge-managed execution policy.
@@ -26,4 +39,4 @@ For diagnostic runs, the CLI also accepts both `--codex-thread` and `--claude-th
 - A Codex build selected without `mcp` (its check was deferred) is followed up by the console's automatic validation: once a global reload is allowed (no protected chats, or the opt-in above), it re-certifies that build at most three times, 30 minutes apart, imports the package that earned `mcp` and switches to it when idle, retrying a busy switch every 5 minutes.
 - Each package declares only its passed capabilities under `runtime/candidates`. The report records individual failures and deferrals. Codex read-only and workspace-write use on-request approval and no extra writable roots. Full access (`danger-full-access` with approval `never`) is allowed when the build certified `fullAccess` through its own native creation and settings readback, or when a local operator sets `allowFullAccess: true` in the Bridge execution policy settings on a build with certified permissions. Either way, every full-access request requires native next-turn permission readback before work is sent. Older known profiles keep their original policies. Import requires a bridge that understands core API v2.
 - Inspect `runtime/router/canary/<runId>/report.json` for the failed step or linked message and native turn IDs. Automatic validation records each fingerprint pair before dispatch and attempts it only once, including across console restarts. On timeout, concurrent input or a crash, inspect the report and dedicated chat before manually starting another run. A desktop update during the test invalidates the result.
-- Profiles and evidence are local. This workflow does not publish packages to the shared catalog or npm.
+- Packages, reports and evidence from a validation stay on the machine that ran it.

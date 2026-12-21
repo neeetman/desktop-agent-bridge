@@ -88,7 +88,7 @@ function attach(config, operations) {
     if (method === "create") return advanced.claude(method, renderer, manager, s);
     if (!s) throw Error("Create a dedicated Claude validation chat first");
     if (method === "send") {
-      if (s.turnRunning || s.isRunning || s.pendingPermissionRequest)
+      if (advanced.claudeBusy(s, manager.sessions?.get?.(id)))
         throw Error("Test chat is busy");
       if (
         typeof text !== "string" ||

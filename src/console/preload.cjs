@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("bridge", {
   messageDetail: (id) => ipcRenderer.invoke("bridge:message-detail", id),
   relay: () => ipcRenderer.invoke("bridge:relay"),
   relayExposure: (action, draft, revision) => ipcRenderer.invoke("bridge:relay-exposure", action, draft, revision),
+  relayRename: (name) => ipcRenderer.invoke("bridge:relay-rename", name),
   desktops: () => ipcRenderer.invoke("bridge:desktops"),
   maintenance: () => ipcRenderer.invoke("bridge:maintenance"),
   certify: (app) => ipcRenderer.invoke("bridge:certify",app),
@@ -20,4 +21,7 @@ contextBridge.exposeInMainWorld("bridge", {
   copy: (value) => ipcRenderer.invoke("bridge:copy", value),
   reviewMessage: (id, action, outcome, note) => ipcRenderer.invoke("bridge:review-message", id, action, outcome, note),
   deleteMessage: (id) => ipcRenderer.invoke("bridge:delete-message", id),
+  threads: (...args) => ipcRenderer.invoke("bridge:threads", ...args),
+  previews: (ids) => ipcRenderer.invoke("bridge:previews", ids),
+  icons: () => ipcRenderer.invoke("bridge:icons"),
 });

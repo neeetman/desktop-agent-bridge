@@ -3,6 +3,31 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {withCapability} from '../../compat/compatibility.mjs';
+import {DELEGATION_NOTICE_LEAD} from '../../mcp/delegations.mjs';
+
+// Host prompts of the Claude desktop that stop a chat until its person answers (19.39161.4).
+const CLAUDE_PENDING_PROMPTS = ['pendingRefusalFallbackPrompt', 'pendingAutoModeServerFallbackPrompt', 'pendingSendToProjectRemoteControlOffer', 'pendingLanyardConsent', 'pendingViolinBowPrompt', 'pendingCwdTrustPrompt'];
+const clip = (value, max = 300) => typeof value === 'string' && value.trim() ? value.trim().replace(/\s+/g, ' ').slice(0, max) : undefined;
+const defined = value => Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
+// Whether a Claude chat waits for its person, read from its session view (docs/research/native-messaging.md §7).
+// Shows a question's own text and choices, and only the tool name and title of an approval: never
+// its input, which can hold commands or file contents. Unknown shapes give no hint.
+export function claudeAwaiting(session) {
+  const requests = Array.isArray(session?.pendingToolPermissions) ? session.pendingToolPermissions.filter(item => item && typeof item === 'object') : [];
+  const asking = requests.find(item => item.toolName === 'AskUserQuestion' || /(^|[:_])elicitation/i.test(item.toolName ?? ''));
+  if (asking) {
+    const first = Array.isArray(asking.input?.questions) ? asking.input.questions[0] : null;
+    const options = Array.isArray(first?.options) ? first.options.map(option => clip(option?.label, 80)).filter(Boolean).slice(0, 8) : [];
+    return defined({ kind: 'input', question: clip(first?.question) ?? clip(asking.title), options: options.length ? options : undefined });
+  }
+  if (requests.length) return defined({ kind: 'approval', tool: clip(requests[0].toolName, 80), title: clip(requests[0].title) ?? clip(requests[0].description) });
+  const prompt = CLAUDE_PENDING_PROMPTS.find(key => session?.[key]);
+  if (prompt) return { kind: 'approval', prompt: prompt.replace(/^pending/, '').replace(/Prompt$/, '') };
+  const summary = session?.postTurnSummary;
+  if (!(session?.isRunning || session?.turnRunning) && ['blocked', 'need_input'].includes(summary?.status_category))
+    return defined({ kind: 'input', question: clip(summary.needs_action) ?? clip(summary.status_detail) });
+  return null;
+}
 
 export class ClaudeNative {
   constructor(connectionFile = fileURLToPath(projectURL("runtime/claude-relay/connection.json"))) {
@@ -53,12 +78,72 @@ export function claudeTurns(messages, session) {
   return turns;
 }
 
+const APP_LABELS = {codex: 'Codex', claude: 'Claude', deepseek: 'DeepSeek', antigravity: 'Antigravity'};
+const sanitizeName = value => {
+  const text = String(value).replace(/\s/gu, ' ').replace(/["<>\p{Cf}\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, '').replace(/ {2,}/g, ' ').trim();
+  const points = [...text];
+  return points.length > 64 ? points.slice(0, 63).join('') + '\u2026' : text;
+};
+// A router peer input that may go through Claude's own cross-session delivery: a local
+// chat, a well-formed [bridge] header, and no owner delegation (the host's peer framing
+// says such a message carries no user authority, so delegated messages keep the user path).
+export function peerDelivery(args) {
+  if ((args.hostId ?? 'local') !== 'local' || typeof args.prompt !== 'string') return null;
+  const lines = args.prompt.split('\n');
+  const match = /^\[bridge (\{.+\})\]$/.exec(lines[0] ?? '');
+  if (!match || (lines[1] ?? '').startsWith(DELEGATION_NOTICE_LEAD)) return null;
+  let header; try { header = JSON.parse(match[1]); } catch { return null; }
+  if (header.deliveryMode === 'remote-control' || typeof header.messageId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(header.messageId)) return null;
+  const at = typeof header.from === 'string' ? header.from.indexOf(':') : -1;
+  const app = at > 0 ? header.from.slice(0, at) : '', thread = at > 0 ? header.from.slice(at + 1) : '';
+  const from = `agent-bridge:${app}:${thread}`;
+  if (!APP_LABELS[app] || !/^agent-bridge:[a-z][a-z0-9-]{0,31}:[A-Za-z0-9._:@-]{1,200}$/.test(from) || !/^local_[A-Za-z0-9-]{1,100}$/.test(args.threadId ?? '')) return null;
+  const short = thread.replace(/^(?:local_|session_)/, '').slice(0, 8);
+  const name = sanitizeName([APP_LABELS[app], header.fromNode ? header.fromNodeName ?? header.fromNode : null, short].filter(Boolean).join(' · '));
+  return {threadId: args.threadId, from, name, body: args.prompt, messageId: `agent-bridge-${header.messageId}`};
+}
+// Map Claude's own delivery outcome onto the bridge's: accepted (delivered or queued,
+// a hold included), unknown (never resent), or not delivered (never retried on another path).
+export function peerOutcome(result) {
+  if (['delivered', 'queued'].includes(result?.delivery)) return {accepted: true, transport: 'claude-peer', delivery: result.delivery};
+  if (result?.delivery === 'undelivered') {
+    const refused = result.reasonCode === 'refused';
+    throw Object.assign(new Error(`Claude did not take the peer message${result.reasonCode ? ` (${result.reasonCode})` : ''}: ${result.reason ?? 'no reason given'}`), {
+      code: refused ? 'PEER_REFUSED' : result.reasonCode === 'archived' ? 'THREAD_NOT_FOUND' : 'PEER_UNDELIVERED', status: refused ? 403 : 409,
+      dispatchNotStarted: true, dispatchStage: 'notStarted', nativeDelivery: result,
+    });
+  }
+  throw Object.assign(new Error(`Claude did not confirm the peer message: ${result?.reason ?? 'no outcome'}. It may still run; it is not sent again.`), {code: 'PEER_UNCONFIRMED', nativeDelivery: result ?? null});
+}
+// A workspace given by path must be an existing absolute directory; nothing is created on a bad path.
+export function existingDirectory(cwd) {
+  let ok = false; try { ok = path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory(); } catch {}
+  if (!ok) throw Object.assign(new Error(`cwd must be an existing absolute directory: ${cwd}; no session was created`), { status: 400, code: 'CWD_NOT_FOUND', dispatchNotStarted: true });
+  return path.resolve(cwd);
+}
+
 export class ClaudeTools {
   provider = 'claude';
   transport = 'claude-desktop-native-main-renderer-rpc';
   callerThread = 'claude-desktop-native-controller';
   constructor(connectionFile) { this.native = new ClaudeNative(connectionFile); }
   async preflightDispatch(){await withCapability('claude','send',async()=>{});}
+  // Peer inputs from the router. A build validated for peerSend gets Claude's native
+  // cross-session card; without it (or before any delivery began) the user-input path stays.
+  async sendNotification(args){
+    const peer=peerDelivery(args);
+    if(peer){
+      let result;
+      try{result=await this.native.request('peerSend',[peer]);}
+      catch(error){
+        // A relay older than peerSend rejects the method before queueing it.
+        const olderRelay=error.status===400&&/^Unsupported native API method/.test(error.message??'');
+        if(!olderRelay&&!(error.dispatchNotStarted&&['CAPABILITY_UNSUPPORTED','CONTRACT_MISMATCH'].includes(error.code)))throw error;
+      }
+      if(result!==undefined)return peerOutcome(result);
+    }
+    return this.call('send_message_to_thread',args);
+  }
   async readTrackedTurn(threadId,turnId){
     let cursor='',rows=[];const cursors=new Set();
     for(let page=0;page<40;page++){
@@ -76,6 +161,14 @@ export class ClaudeTools {
     if (!session) throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
     return { settings: { model: session.model, reasoningEffort: session.effort ?? null, cwd: session.cwd, environmentId: session.startedFromEnvironmentId ?? null, permissionMode: session.permissionMode, cliVersion: session.processCliVersion ?? null } };
   }
+  // A Claude Code session starts in any directory: a cwd is used as the session's folder,
+  // which is what loads that project's CLAUDE.md, skills, memory and permissions.
+  async prepareExecution(execution, { threadId } = {}) {
+    if (threadId || !execution.cwd) return execution;
+    if (execution.target.type === 'project') throw Object.assign(new Error('Give a Claude chat either cwd or projectId, not both'), { status: 400 });
+    execution.cwd = existingDirectory(execution.cwd);
+    return execution;
+  }
   async call(tool, args) {
     switch (tool) {
       case 'list_projects': {
@@ -91,7 +184,7 @@ export class ClaudeTools {
       }
       case 'list_threads': {
         const result = await this.native.request('getSessionList');
-        return { defaultKind: 'claude', pinnedThreads: [], threads: result.sessions.filter(x => !x.isArchived).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, args.limit ?? 50).map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt })) };
+        return { defaultKind: 'claude', pinnedThreads: [], threads: result.sessions.filter(x => !x.isArchived).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, args.limit ?? 50).map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt, ...(claudeAwaiting(x) ? { awaiting: claudeAwaiting(x) } : {}) })) };
       }
       case 'read_thread': {
         const session = await this.native.request('getSession', [args.threadId]);
@@ -101,7 +194,8 @@ export class ClaudeTools {
       }
       case 'create_thread': {
         let cwd;
-        if (args.target.type === 'project') {
+        if (args.cwd) cwd = existingDirectory(args.cwd);
+        else if (args.target.type === 'project') {
           const { projects } = await this.call('list_projects', {});
           cwd = projects.find(project => project.projectId === args.target.projectId)?.path;
           if (!cwd) throw new Error('Unknown Claude projectId; query /v1/projects');

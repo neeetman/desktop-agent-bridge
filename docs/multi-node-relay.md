@@ -142,9 +142,12 @@
 desktop-agent-bridge relay controller create --name <名称>
 RELAY_MESH_TOKEN=... desktop-agent-bridge relay controller mesh --link <入网链接> [--link ...]
 desktop-agent-bridge relay controller add --link <入网链接>
+desktop-agent-bridge relay controller rename --node <名称或 nodeId> --name <新名称>
 desktop-agent-bridge relay controller revoke --node <名称> --yes
 desktop-agent-bridge relay controller status
 ```
+
+机器名称写在名册里，改名就是签发新版名册：nodeId 和密钥不变，所以那台机器上什么都不用改，收到新名册后自己显示新名字（`relay-link` 以名册里的名字为准，`identity.json` 保留创建时的名字）。名称规则同 §4.1（字母、数字、`.`、`_`、`-`，最多 64 个字符），不能与名册里其他成员重名。控制台设置页的“本机名称”只在本机持有控制端时可改，否则只显示。
 
 状态保存在 `runtime/relay/controller/`（`controller.json` 与名册链），签名计数每次签名后立即保存。
 
@@ -340,18 +343,19 @@ MCP 工具的变化：
 ```json
 { "kind": "request", "id": "<请求 ID>", "from": { "node": "n_A" }, "to": { "node": "n_B" },
   "method": "thread.read", "params": { "app": "codex", "threadId": "...", "turnLimit": 5 },
-  "deadline": 1765872055000 }
+  "deadline": 1765872055000, "sentAt": 1765872025000 }
 
 { "kind": "response", "id": "<响应 ID>", "from": { "node": "n_B" }, "ref": "<请求 ID>",
-  "outcome": "ok", "result": { } }
+  "outcome": "ok", "result": { }, "at": 1765872026000 }
 ```
 
-- `method`：`threads.list`、`thread.read`（规则同第 10 节）、`state.get`（立即生成一份第 12.1 节的状态，不等下一次发布）、`command`（`params.command` 为第 11.1 节的命令对象）。不认识的方法回 `outcome:"error", error:{code:"UNKNOWN_METHOD"}`。
+- `method`：`threads.list`（每个会话给 `id`、`title`、`status`、`updatedAt`；`owner` 级控制端另外看到 `awaiting:"input"|"approval"`，表示这个会话停下来等人回答或批准，只给类别，不给问题内容）、`thread.read`（规则同第 10 节）、`state.get`（立即生成一份第 12.1 节的状态，不等下一次发布）、`command`（`params.command` 为第 11.1 节的命令对象）。不认识的方法回 `outcome:"error", error:{code:"UNKNOWN_METHOD"}`。
 - `outcome`：
   - `ok`：成功，结果在 `result`。
   - `error`：没有产生任何作用，原因在 `error.code`/`error.message`。
   - `unknown`：命令已经开始执行，但原生结果无法确认（第 9.2 节），任何一方都不自动重试。
-- `deadline` 为请求方愿意等待的截止时间；请求信封的过期时间不晚于它。接收方在截止时间之后才收到的请求直接丢弃，不执行。响应信封的过期时间为截止时间之后 5 分钟。
+- `deadline` 为请求方愿意等待的截止时间；请求信封的过期时间不晚于它。两台机器的时钟不会完全一致，接收方按本机时钟判断时允许 60 秒误差：超过截止时间 60 秒以上才收到的请求不执行，回 `outcome:"error", error:{code:"EXPIRED"}`，`message` 写明截止时间、本机时间，以及（有 `sentAt` 时）与请求方发送时间相差多少秒，请求方据此能看出时钟差。这种应答不进缓存。响应信封的过期时间为截止时间之后 5 分钟。
+- `sentAt`（可选）是请求方发出时的时钟，`at` 是应答方生成响应时的时钟。接收方只用它们报告时钟差，不用来判断过期。请求方按收到的 `at` 记下每个节点相对本机的时钟差，`bridge_nodes` 和中继状态里显示为 `clockOffsetMs`（正数表示对方时钟偏快），一天内没有新响应就不再显示。旧版本的成员忽略这两个字段。
 - 请求 `id` 是幂等键：接收方把响应缓存到截止时间之后 1 小时，重复的请求原样返回缓存的响应，不重新执行。
 - 请求方等待超时只表示“没收到响应”，不代表对方没有执行；对 `command`，界面要显示“结果未知”，让用户先查看状态再决定。
 

@@ -351,8 +351,20 @@ test("Claude archive capability verifies round-trip LocalSessions.archive/unarch
     globalThis.setTimeout = origSetTimeout;
   }
 
-  // Archives cleanly when idle, even after validation window expiry, and is idempotent.
+  // A pending approval on the renderer view (newer builds) or the live session (older) also defers.
   state.isRunning = false;
+  state.pendingToolPermissions = [{ requestId: "r", toolName: "Bash" }];
+  await assert.rejects(
+    ops.claude("archiveCleanup", renderer, { sessions: new Map() }, null, "local_disposable"),
+    /busy/,
+  );
+  state.pendingToolPermissions = [];
+  await assert.rejects(
+    ops.claude("archiveCleanup", renderer, { sessions: new Map([["local_disposable", { pendingPermissionRequest: { id: "r" } }]]) }, null, "local_disposable"),
+    /busy/,
+  );
+
+  // Archives cleanly when idle, even after validation window expiry, and is idempotent.
   const cleaned = await ops.claude("archiveCleanup", renderer, { sessions: new Map() }, null, "local_disposable");
   assert.equal(cleaned.archived, true);
   assert.equal(state.isArchived, true);
@@ -499,4 +511,16 @@ test("Codex reload check waits for a validation chat that is still settling befo
   assert.equal((await run(5_000)).verified, "tool-call");
   assert.equal(samples, 4);
   assert.equal(reloads, 1);
+});
+
+test("Claude validation counts pending approvals and host dialogs from old and new builds as busy", () => {
+  const { claudeBusy } = operations({ root: os.tmpdir(), app: "claude", runId: "busy-test", expiresAt: Date.now() + 10000 }, createRequire(import.meta.url));
+  assert.equal(claudeBusy({}), false);
+  assert.equal(claudeBusy({ pendingToolPermissions: [] }, {}), false);
+  assert.equal(claudeBusy({ isRunning: true }), true);
+  assert.equal(claudeBusy({ turnRunning: true }), true);
+  assert.equal(claudeBusy({ pendingToolPermissions: [{ requestId: "r", toolName: "AskUserQuestion" }] }), true);
+  assert.equal(claudeBusy({ pendingCwdTrustPrompt: {} }), true);
+  assert.equal(claudeBusy({ pendingPermissionRequest: { id: "r" } }), true);
+  assert.equal(claudeBusy({}, { pendingPermissionRequest: { id: "r" } }), true);
 });

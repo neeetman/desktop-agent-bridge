@@ -37,9 +37,12 @@ export function ownerDelegation(file, from, verified) {
   }
 }
 
+// Adapters that deliver under a host's peer framing (which carries no user authority)
+// recognize a delegated message by this opening and keep it on the user-input path.
+export const DELEGATION_NOTICE_LEAD = '来源是用户书面委托的调度会话';
 export function delegationNotice(from, grant) {
   // Without an owner delegation the message carries no notice line (owner ruling 2026-11-16).
   if (!grant) return '';
   const actions = grant.actions.map(action => actionNames.get(action)).join('、');
-  return `来源是用户书面委托的调度会话 ${from.app}:${from.threadId}。仅在「${grant.scope}」范围内，其对以下事项的裁定等同用户确认：${actions}。范围外仍需用户本人确认。委托不覆盖删除数据、花钱、对外发消息、修改账号或安全设置，也不能批准工具权限。`;
+  return `${DELEGATION_NOTICE_LEAD} ${from.app}:${from.threadId}。仅在「${grant.scope}」范围内，其对以下事项的裁定等同用户确认：${actions}。范围外仍需用户本人确认。委托不覆盖删除数据、花钱、对外发消息、修改账号或安全设置，也不能批准工具权限。`;
 }

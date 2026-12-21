@@ -9,7 +9,7 @@ const icons = {
   messages: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8m-8 3h5"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 13 9 5 9-5"/>',
   pulse: '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.2 4.2l2.1 2.1m11.4 11.4 2.1 2.1M2 12h3m14 0h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/>',
   check: '<path d="m5 12 4 4 10-10"/>',
@@ -64,7 +64,7 @@ const CODES = {
   IDENTITY_MISMATCH: "运行中的桌面与适配包身份不一致，桌面可能刚刚更新",
   CONTRACT_MISMATCH: "原生接口与适配包契约不符",
   REFRESH_DEFERRED_BUSY: "桌面正忙，附着推迟到空闲时",
-  ADAPTER_STALE: "附着中的适配包已过期，需要空闲时激活或重启桌面",
+  ADAPTER_STALE: "附着中的适配包已过期，需要重新获取适配包或重启桌面",
   ATTACHMENT_ERROR: "附着过程出错",
   ENOENT: "原生管道不存在，桌面可能未运行或尚未附着",
   ECONNREFUSED: "后端服务拒绝连接",
@@ -105,17 +105,19 @@ const FILTERS = [["", "全部"], ["pending", "待处理"], ["delivered", "已投
 const PAGES = {
   messages: ["消息台账", "全部投递记录：筛选、复核记录与删除"],
   relay: ["多机", "经公网中继连接的其他机器与暴露清单"],
-  compat: ["适配", "桌面构建与适配包、未知版本的验收与导入"],
+  compat: ["适配", "桌面构建与适配包：从 GitHub 获取或验收"],
   health: ["健康", "应用诊断、健康探测与后台服务"],
   setup: ["接入", "各应用的 MCP 配置与 desktop-bridge skill"],
   settings: ["设置", "外观与启动偏好"],
 };
 
 const state = {
-  page: "space", rows: [], index: 0, sel: null, detail: null, returnTo: null, scope: null, filter: "", busy: false,
+  page: "space", rows: [], waiting: [], index: 0, sel: null, detail: null, returnTo: null, scope: null, filter: "", busy: false,
   snapshot: null, queueError: "", adapterError: "", certifyApp: null, maintenance: null,
   setup: null, setupError: "", setupLoading: false,
   relay: null, relayError: "", crossOnly: false, exposureDraft: null, exposureBase: null,
+  // The board: session names, first lines of messages, app icons, and the camera (null = fit all).
+  titles: {}, previews: {}, icons: {}, glyphs: {}, cam: null, camView: null, level: "normal", scheme: null,
 };
 let watching = false;
 // Console maintenance (manual or automatic validation, imports, activation) runs one at a time in
@@ -136,7 +138,9 @@ function ago(value) {
   return time(value);
 }
 const badge = (tone, text) => '<span class="badge ' + esc(tone) + '">' + esc(text) + "</span>";
-const monogram = (id) => '<span class="monogram" data-hue="' + esc(meta(id).hue) + '">' + esc(meta(id).mono) + "</span>";
+// The app's own mark where the console has it (read from the installed app), its letters otherwise.
+const monogram = (id) => { const src = boardIcons()[id];
+  return src ? '<span class="monogram mark"><img src="' + esc(src) + '" alt=""></span>' : '<span class="monogram" data-hue="' + esc(meta(id).hue) + '">' + esc(meta(id).mono) + "</span>"; };
 const tag = (id) => '<span class="tag" data-hue="' + esc(meta(id).hue) + '">' + esc(appName(id)) + "</span>";
 function group(stage) {
   if (["unknown", "failed", "interrupted"].includes(stage)) return "issue";
@@ -206,8 +210,8 @@ function diagnose(id) {
     return { tone: "bad", label: "未知构建", steps, issue: {
       tone: "bad", title: "未知构建：版本 " + version(row) + " 没有可用的适配包", raw: true,
       lines: [esc(CODES[code] ?? row?.error ?? code), "<code>" + esc(code) + "</code>" + (row?.error ? " " + esc(row.error) : "")],
-      next: "在「适配」页检查 GitHub 上的适配包，或运行验收生成新适配包。",
-      actions: [goCertify, { label: "检查 GitHub", kind: "upstream" }] } };
+      next: "控制台每 30 分钟会从 GitHub 查找这个版本的适配包；GitHub 上没有时，运行验收。",
+      actions: [{ label: "从 GitHub 获取", kind: "fetch" }, { ...goCertify, label: "开始验收" }] } };
   }
   if (row?.transition) {
     return { tone: "info", label: "切换适配包中", steps, issue: { tone: "info", title: "正在切换到 " + (row.transition.to ?? "新适配包"),
@@ -227,14 +231,14 @@ function diagnose(id) {
       return { tone: "warn", label: "已匹配 · 未附着", steps, issue: { tone: "warn", raw: true,
         title: "MCP 未附着：当前适配包未验证 " + capLabel(capName) + " 能力", lines,
         next: check?.reason && /protected/i.test(check.reason)
-          ? "让所有 " + m.name + " 会话空闲、解除受保护会话后重新运行验收，通过后导入新适配包。"
-          : "满足验收条件后重新运行验收，通过后导入新适配包。",
+          ? "让所有 " + m.name + " 会话空闲、解除受保护会话后重新运行验收，通过后会在空闲时自动切换。"
+          : "满足验收条件后重新运行验收，通过后会在空闲时自动切换。",
         actions: [goCertify, probe] } };
     }
     return { tone: mon.state === "attachment_error" ? "bad" : "warn", label: mon.state === "attachment_error" ? "附着失败" : "已匹配 · 未附着", steps, issue: {
       tone: mon.state === "attachment_error" ? "bad" : "warn", title: "附着被阻止：" + (CODES[code] ?? code),
       lines: ["<code>" + esc(code) + "</code> " + esc(mon.error ?? "")], raw: true,
-      next: code === "IDENTITY_MISMATCH" ? "桌面可能刚更新。检查 GitHub 适配包或重新验收。" : "空闲时检查连接；仍失败时到「健康」页查看服务状态。",
+      next: code === "IDENTITY_MISMATCH" ? "桌面可能刚更新。从 GitHub 获取适配包或重新验收。" : "空闲时检查连接；仍失败时到「健康」页查看服务状态。",
       actions: code === "IDENTITY_MISMATCH" ? [goCertify, probe] : [probe, { label: "查看健康", kind: "health" }] } };
   }
   if (monitorWaiting) {
@@ -254,6 +258,12 @@ function diagnose(id) {
       lines: ["适配包 <code>" + esc(row.profileId) + "</code>"], raw: true, next: "检查连接以确认原生接口是否就绪。", actions: [probe] } };
   }
   if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
+  // Attached through the closest validated adapter: only reads were checked.
+  if ((row.capabilities ?? []).length === 1 && row.capabilities[0] === "read") {
+    return { tone: "warn", label: "只读附着", steps, issue: { tone: "warn", title: "这个版本还没有适配包，只开了读取",
+      lines: ["用最接近版本的适配包附着，只验证了读取。发送、创建会话和权限切换暂停。"],
+      next: "控制台每 30 分钟从 GitHub 查找这个版本的适配包；也可以现在验收。", actions: [{ label: "从 GitHub 获取", kind: "fetch" }, goCertify] } };
+  }
   return { tone: "ok", label: "已附着", steps, issue: null };
 }
 function healthIssue(id, health, steps) {
@@ -352,10 +362,8 @@ function counts() {
   return { all: state.rows.length, pending: by("pending"), issue: by("issue"), read: by("read"), delivered: by("delivered"), reviewed: by("reviewed"),
     cross: state.rows.filter((row) => row.crossNode).length };
 }
-/* ---------- The space: machines as zones, sessions as nodes, messages as flows ---------- */
-const svgEsc = esc;
-const clip = (value, max) => { const text = String(value ?? ""); return text.length > max ? text.slice(0, max - 1) + "…" : text; };
 const nodeLabel = (id, name) => name || (id ? id.slice(0, 10) + "…" : "");
+const clip = (value, max) => { const text = String(value ?? ""); return text.length > max ? text.slice(0, max - 1) + "…" : text; };
 const RELAY_PHASES = {
   not_initialized: { tone: "idle", label: "未入网", sub: "这台机器还没有多机身份" },
   not_enrolled: { tone: "idle", label: "等待入网", sub: "已生成身份，尚未加入 mesh" },
@@ -366,187 +374,220 @@ const RELAY_PHASES = {
 };
 const relayPhase = () => (state.relay ? RELAY_PHASES[state.relay.phase] ?? { tone: "idle", label: state.relay.phase, sub: "" } : null);
 const joined = () => !!state.relay && !["not_initialized", "not_enrolled"].includes(state.relay.phase);
-
-// space-model.js is loaded before this file; without it (unit tests of this file alone) the space stays empty.
-const Space = typeof SpaceModel === "undefined" ? null : SpaceModel;
 const shortId = (threadId) => String(threadId ?? "").replace(/^local_/, "").slice(0, 8);
-const locate = (address) => Space?.locate(address) ?? { key: "" };
-const flowKey = (row) => [locate(row.from).key, locate(row.to).key].sort().join(" ~ ");
 const nodeName = (id) => state.relay?.nodes?.find((node) => node.nodeId === id)?.name ?? nodeLabel(id);
-const placeApp = (key) => (key.startsWith("dock|") ? key.slice(5) : key.includes("|") && !key.startsWith("zone|") ? key.split("|")[1] : "");
-const placeNode = (key) => (key.startsWith("zone|") ? key.slice(5) : key.startsWith("dock|") || key === "router" ? "" : key.split("|")[0]);
-const placeThread = (key) => (key === "router" || key.startsWith("dock|") || key.startsWith("zone|") ? "" : key.split("|").slice(2).join("|"));
-function placeLabel(key) {
-  if (key === "router") return "本机路由";
-  const node = placeNode(key), app = placeApp(key), thread = placeThread(key);
-  return [app ? appName(app) : "", thread ? shortId(thread) : "", node ? "@" + nodeName(node) : ""].filter(Boolean).join(" ") || "本机";
-}
-const beltCell = (key) => Space?.BELT.find((cell) => cell.key === key);
+// A session is "node|app|threadId" (node empty on this machine), the same key the hive uses.
+const sessionKey = (address) => (address?.app && address.app !== "bridge" && address.threadId ? (address.node || "") + "|" + address.app + "|" + address.threadId : "");
+// Ledger scopes by stage, for links into the message ledger.
+const SCOPES = { issue: { label: "需检查", stages: ["unknown", "failed", "interrupted"] }, pending: { label: "在途", stages: PENDING } };
+const beltCell = (key) => SCOPES[key];
 const inStage = (row, key) => { const cell = beltCell(key); return !!cell && cell.stages.includes(row.stage) && (key !== "issue" || !row.review); };
 
-// What the current selection lights up: the flows it travels and the places they join.
-function focusOf(model) {
-  const sel = state.sel;
-  if (!sel || !model) return null;
-  const flows = new Set(), places = new Set(), ids = new Set();
-  const take = (flow) => { flows.add(flow.key); flow.ends.forEach((end) => places.add(end)); };
-  if (sel.type === "message") {
-    const row = state.rows.find((item) => item.id === sel.id);
-    if (!row) return null;
-    ids.add(row.id);
-    places.add(locate(row.from).key).add(locate(row.to).key);
-    flows.add(flowKey(row));
-  } else if (sel.type === "flow") model.flows.filter((flow) => flow.key === sel.key).forEach(take);
-  else if (sel.type === "session") { places.add(sel.key); model.flows.filter((flow) => flow.ends.includes(sel.key)).forEach(take); }
-  else if (sel.type === "app") { places.add("dock|" + sel.id); model.flows.filter((flow) => flow.ends.some((end) => !placeNode(end) && placeApp(end) === sel.id)).forEach(take); }
-  else if (sel.type === "node") { places.add("zone|" + sel.id); model.flows.filter((flow) => flow.ends.some((end) => placeNode(end) === sel.id)).forEach(take); }
-  else if (sel.type === "router") { places.add("router"); model.flows.filter((flow) => flow.ends.includes("router")).forEach(take); }
-  else if (sel.type === "gate") model.flows.filter((flow) => flow.cross).forEach(take);
-  else if (sel.type === "stage") {
-    for (const row of state.rows) if (inStage(row, sel.key)) { ids.add(row.id); flows.add(flowKey(row)); places.add(locate(row.from).key).add(locate(row.to).key); }
-  }
-  return { flows, places, ids };
+/* ---------- The hive board: machines as clusters of app cells on one lattice ---------- */
+const Hive = typeof HiveModel === "undefined" ? null : HiveModel;
+const Board = typeof HiveView === "undefined" ? null : HiveView;
+const todayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString(); };
+const dayAgo = () => new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 13);
+const sessionTitle = (address) => (address?.threadId && !address.node ? state.titles[address.app + "|" + address.threadId] ?? "" : "");
+const cellName = (key) => { const [node, app] = String(key).split("|"); return (app ? appName(app) : "这台机器") + (node ? "（" + nodeName(node) + "）" : ""); };
+const rowTitle = (row) => state.previews[row.id] || row.callerId || kinds[row.kind] || row.kind;
+let hiveModel = null, hiveKey = "";
+function hiveSize() {
+  const box = $("hive-wrap"), w = box.clientWidth || 900, h = box.clientHeight || 480;
+  return { w: Math.max(240, w), h: Math.max(200, h) };
 }
-function countPill(x, y, n, tone) {
-  const w = n > 99 ? 28 : n > 9 ? 23 : 18;
-  return '<g class="count ' + tone + '"><rect x="' + (x - w) + '" y="' + (y - 8) + '" width="' + w + '" height="16" rx="8"/><text x="' + (x - w / 2) + '" y="' + (y + 4) + '" text-anchor="middle">' + n + "</text></g>";
+function buildHive() {
+  if (!Hive) return null;
+  const apps = appIds().map((id) => ({ id }));
+  const key = JSON.stringify([state.rows.length, state.rows[0]?.id, state.rows.map((r) => r.stage + (r.review ? 1 : 0)).join(""), apps, state.relay?.nodes, state.relay?.self, Object.keys(state.titles).length, todayStart(), dayAgo()]);
+  if (key !== hiveKey || !hiveModel) {
+    hiveKey = key;
+    hiveModel = Hive.build({ rows: state.rows, apps, nodes: state.relay?.nodes ?? [], self: state.relay?.self ?? null, since: todayStart(), recent: dayAgo(), titles: state.titles });
+  }
+  return hiveModel;
 }
-// Quiet lines (nothing on its way, nothing to check) appear only for a selection, and then
-// only the most recent few: a session that has talked to forty others is not forty lines.
-const QUIET_LINES = 12;
-function drawnFlows(model, focus) {
-  const quiet = model.flows.filter((flow) => flow.quiet && focus?.flows.has(flow.key)).sort((a, b) => b.last.localeCompare(a.last));
-  const keep = new Set(quiet.slice(0, QUIET_LINES).map((flow) => flow.key));
-  return { flows: model.flows.filter((flow) => !flow.quiet || keep.has(flow.key)), omitted: quiet.length - keep.size };
+function camera(model, size) {
+  const cam = state.cam ?? Hive.fit(model.bounds, size.w, size.h);
+  return Hive.limit(cam, model.bounds, size.w, size.h);
 }
-function chipSvg(chip, focus) {
-  const cls = ["seat", chip.issue ? "has-issue" : chip.pending ? "has-pending" : "", chip.remote ? "remote" : "",
-    state.sel?.type === "session" && state.sel.key === chip.key ? "sel" : "", focus && !focus.places.has(chip.key) ? "dim" : ""].filter(Boolean).join(" ");
-  const note = chip.issue ? chip.issue + " 条需检查" : chip.pending ? chip.pending + " 条在途" : chip.unread ? chip.unread + " 条未读" : chip.total + " 条消息";
-  const cy = chip.y + chip.h / 2, room = chip.w - 30 - (chip.issue || chip.pending || chip.unread ? 32 : chip.worker ? 14 : 0);
-  return '<g class="' + cls + '" data-session="' + esc(chip.key) + '" tabindex="0" role="button" aria-label="' + esc(appName(chip.app) + " 会话 " + shortId(chip.threadId) + "，" + note) + '">' +
-    '<rect x="' + chip.x + '" y="' + chip.y + '" width="' + chip.w + '" height="' + chip.h + '" rx="8"/>' +
-    '<line class="tick" data-hue="' + esc(meta(chip.app).hue) + '" x1="' + (chip.x + 9) + '" y1="' + (cy - 7) + '" x2="' + (chip.x + 9) + '" y2="' + (cy + 7) + '"/>' +
-    '<text class="id" x="' + (chip.x + 18) + '" y="' + (cy + 4) + '">' + svgEsc(clip(shortId(chip.threadId), Math.max(4, Math.floor(room / 7)))) + "</text>" +
-    (chip.issue ? countPill(chip.x + chip.w - 6, cy, chip.issue, "bad") : chip.pending ? countPill(chip.x + chip.w - 6, cy, chip.pending, chip.remote ? "remote" : "wire")
-      : chip.unread ? countPill(chip.x + chip.w - 6, cy, chip.unread, "unread") + "<title>" + chip.unread + " 条已投递、尚未读取</title>"
-      : chip.worker ? '<circle class="live" cx="' + (chip.x + chip.w - 12) + '" cy="' + cy + '" r="3"><title>MCP 进程在线</title></circle>' : "") + "</g>";
+function cellInfo(model) {
+  const info = {};
+  for (const cell of model.cells) {
+    if (cell.node) { info[cell.key] = { on: !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online, label: cellName(cell.key) + "，" + (cell.today || cell.total) + " 条往来" }; continue; }
+    const d = diagnose(cell.app), off = d.tone === "idle" && /未运行|没有运行|未启动/.test(d.label);
+    info[cell.key] = { on: !off, attention: ["warn", "bad"].includes(d.tone), label: appName(cell.app) + "，本机，" + d.label + (cell.issue ? "，" + cell.issue + " 条需检查" : "") };
+  }
+  return info;
 }
-function moreSvg(more, focus, target) {
-  const lit = !focus || more.keys.some((key) => focus.places.has(key));
-  return '<g class="seat more' + (lit ? "" : " dim") + '" ' + target + ' tabindex="0" role="button" aria-label="另有 ' + more.count + ' 个会话">' +
-    '<rect x="' + more.x + '" y="' + more.y + '" width="' + more.w + '" height="' + more.h + '" rx="8"/>' +
-    '<text class="id" x="' + (more.x + 12) + '" y="' + (more.y + more.h / 2 + 4) + '">另有 ' + more.count + " 个会话</text>" +
-    (more.issue ? countPill(more.x + more.w - 6, more.y + more.h / 2, more.issue, "bad") : more.pending ? countPill(more.x + more.w - 6, more.y + more.h / 2, more.pending, more.remote ? "remote" : "wire") : "") + "</g>";
+const linkTitle = (item) => (item.pairs ? item.pairs.map((id) => id.split("~").map(cellName).join(" ⇄ ")).join("；") : item.a ? cellName(item.a) + " ⇄ " + cellName(item.b) : "") + "，今天 " + item.today + " 条";
+// The scheme chosen in the console wins over the system's; "system" follows the system.
+const darkScheme = () => (state.scheme ? state.scheme === "dark" : typeof matchMedia !== "function" || matchMedia("(prefers-color-scheme: dark)").matches);
+function boardIcons() {
+  const dark = darkScheme();
+  const out = {};
+  for (const [app, icon] of Object.entries(state.icons ?? {})) {
+    if (!icon) continue;
+    const src = icon.tile ? state.glyphs[app] : app === "codex" ? (dark ? icon.dark : icon.light) : icon.src;
+    if (src) out[app] = src;
+  }
+  return out;
 }
-function spaceSvg(model) {
-  const focus = focusOf(model), parts = [], lines = [], seats = [], sel = state.sel, relay = state.relay, phase = relayPhase(), down = !!state.queueError;
-  const { local, gate, hub } = model;
-  // Zones
-  parts.push('<rect class="zone" x="' + local.x + '" y="' + local.y + '" width="' + local.w + '" height="' + local.h + '" rx="14"/>' +
-    '<text class="zone-name" x="' + (local.x + 16) + '" y="' + (local.y + 27) + '">本机' + (relay?.self?.name ? " · " + svgEsc(clip(relay.self.name, 20)) : "") + "</text>" +
-    '<text class="zone-sub" x="' + (local.x + local.w - 16) + '" y="' + (local.y + 27) + '" text-anchor="end">' + svgEsc(down ? "路由离线，消息暂停流转" : (model.seated < model.sessions ? "显示 " + model.seated + " / " : "") + model.sessions + " 个会话 · " + state.rows.length + " 条消息") + "</text>");
-  // Flows are drawn over the zones and docks but under every session, the gate and the router.
-  const drawn = drawnFlows(model, focus);
-  for (const flow of drawn.flows) {
-    const cls = ["flow", flow.tone, flow.live ? "live" : "", focus && !focus.flows.has(flow.key) ? "dim" : "", sel?.type === "flow" && sel.key === flow.key ? "sel" : "", focus?.flows.has(flow.key) ? "lit" : ""].filter(Boolean).join(" ");
-    lines.push('<g class="' + cls + '" data-flow="' + esc(flow.key) + '" tabindex="0" role="button" aria-label="' + esc(flow.ends.map(placeLabel).join(" 与 ") + " 之间 " + flow.count + " 条消息") + '">' +
-      '<path class="hit" d="' + flow.d + '"/><path class="line" data-sw="' + flow.weight + '" d="' + flow.d + '"/></g>');
-  }
-  // Relay gate
-  const live = relay?.phase === "connected", gateTone = !relay || !joined() ? "ghost" : live ? "remote" : phase.tone;
-  seats.push('<g class="gate ' + gateTone + (sel?.type === "gate" ? " sel" : "") + '" data-gate="1" tabindex="0" role="button" aria-label="中继：' + esc(phase?.label ?? "正在读取") + '">' +
-    '<rect class="rail" x="' + (gate.x - 4) + '" y="' + (gate.y + 62) + '" width="8" height="' + (gate.h - 62) + '" rx="4"/>' +
-    '<rect class="plate" x="' + (gate.x - 33) + '" y="' + gate.y + '" width="66" height="50" rx="10"/>' +
-    '<text class="lbl" x="' + gate.x + '" y="' + (gate.y + 21) + '" text-anchor="middle">中继</text>' +
-    '<text class="sub" x="' + gate.x + '" y="' + (gate.y + 38) + '" text-anchor="middle">' + svgEsc(clip(phase?.label ?? "读取中", 6)) + "</text></g>");
-  // Local docks
-  for (const dock of model.docks) {
-    const d = dock.info ?? { tone: "idle", label: "" };
-    const dim = focus && !focus.places.has("dock|" + dock.app) && ![...dock.chips.map((chip) => chip.key), ...(dock.more?.keys ?? [])].some((key) => focus.places.has(key));
-    const cls = esc(d.tone) + (sel?.type === "app" && sel.id === dock.app ? " sel" : "") + (dim ? " dim" : "");
-    const label = 'data-app="' + esc(dock.app) + '" tabindex="0" role="button" aria-label="' + esc(appName(dock.app) + "：" + d.label) + '"';
-    parts.push('<g class="dock ' + cls + '" ' + label + '><rect class="box" x="' + dock.x + '" y="' + dock.y + '" width="' + dock.w + '" height="' + dock.h + '" rx="10"/>' +
-      (dock.chips.length || dock.more ? "" : '<text class="hint" x="' + (dock.x + 24) + '" y="' + (dock.y + 62) + '">还没有消息往来</text>') + "</g>");
-    // The dock's name and state sit above the flows so a line never strikes them out.
-    seats.push('<g class="dock head ' + cls + '" data-app="' + esc(dock.app) + '" aria-hidden="true">' +
-      '<rect class="hue" data-hue="' + esc(meta(dock.app).hue) + '" x="' + (dock.x + 12) + '" y="' + (dock.y + 13) + '" width="4" height="16" rx="2"/>' +
-      '<text class="lbl" x="' + (dock.x + 24) + '" y="' + (dock.y + 26) + '">' + svgEsc(clip(appName(dock.app), 14)) + "</text>" +
-      '<text class="sub" x="' + (dock.x + dock.w - 32) + '" y="' + (dock.y + 26) + '" text-anchor="end">' + svgEsc(clip([d.label, subtitle(dock.app)].filter(Boolean).join(" · "), Math.max(6, Math.floor((dock.w - 150) / 8)))) + "</text>" +
-      '<circle class="state" cx="' + (dock.x + dock.w - 20) + '" cy="' + (dock.y + 21) + '" r="4.5"/></g>');
-    for (const chip of dock.chips) seats.push(chipSvg(chip, focus));
-    if (dock.more) seats.push(moreSvg(dock.more, focus, 'data-app="' + esc(dock.app) + '"'));
-  }
-  // Router
-  seats.push('<g class="hub' + (down ? " down" : "") + (sel?.type === "router" ? " sel" : "") + (focus && !focus.places.has("router") ? " dim" : "") + '" data-router="1" tabindex="0" role="button" aria-label="本机路由">' +
-    '<rect x="' + hub.x + '" y="' + hub.y + '" width="' + hub.w + '" height="' + hub.h + '" rx="12"/>' +
-    '<circle class="state" cx="' + (hub.x + hub.w / 2) + '" cy="' + (hub.y + 22) + '" r="5"/>' +
-    '<text class="lbl" x="' + (hub.x + hub.w / 2) + '" y="' + (hub.y + 50) + '" text-anchor="middle">路由</text>' +
-    '<text class="sub" x="' + (hub.x + hub.w / 2) + '" y="' + (hub.y + 68) + '" text-anchor="middle">' + (down ? "离线" : "在线") + "</text></g>");
-  // Other machines
-  for (const zone of model.zones) {
-    const dim = focus && !focus.places.has("zone|" + zone.nodeId) && ![...zone.chips.map((chip) => chip.key), ...(zone.more?.keys ?? [])].some((key) => focus.places.has(key));
-    parts.push('<g class="zone-remote' + (zone.online ? " online" : "") + (sel?.type === "node" && sel.id === zone.nodeId ? " sel" : "") + (dim ? " dim" : "") + '" data-node="' + esc(zone.nodeId) + '" tabindex="0" role="button" aria-label="' + esc(zone.name + (zone.online ? " 在线" : " 离线")) + '">' +
-      '<rect class="zone" x="' + zone.x + '" y="' + zone.y + '" width="' + zone.w + '" height="' + zone.h + '" rx="14"/>' +
-      '<circle class="state" cx="' + (zone.x + 20) + '" cy="' + (zone.y + 22) + '" r="4.5"/>' +
-      '<text class="zone-name" x="' + (zone.x + 32) + '" y="' + (zone.y + 27) + '">' + svgEsc(clip(zone.name, 16)) + "</text>" +
-      '<text class="zone-sub" x="' + (zone.x + zone.w - 14) + '" y="' + (zone.y + 27) + '" text-anchor="end">' + (zone.known ? (zone.online ? "在线" : "离线") : "不在名册") + "</text>" +
-      (zone.chips.length || zone.more ? "" : '<text class="hint" x="' + (zone.x + 20) + '" y="' + (zone.y + 64) + '">还没有跨机消息</text>') + "</g>");
-    for (const chip of zone.chips) seats.push(chipSvg(chip, focus));
-    if (zone.more) seats.push(moreSvg(zone.more, focus, 'data-node="' + esc(zone.nodeId) + '"'));
-  }
-  if (model.overflow) {
-    const box = model.overflow;
-    parts.push('<g class="zone-remote more" data-page="relay" tabindex="0" role="button"><rect class="zone" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="14"/>' +
-      '<text class="zone-name" x="' + (box.x + 32) + '" y="' + (box.y + box.h / 2 + 5) + '">另有 ' + box.count + " 台机器</text>" +
-      '<text class="zone-sub" x="' + (box.x + box.w - 14) + '" y="' + (box.y + box.h / 2 + 5) + '" text-anchor="end">' + box.online + " 台在线</text></g>");
-  }
-  if (model.ghost) {
-    const box = model.ghost, lines = !relay ? ["正在读取多机状态"] : !joined() ? ["这台机器还没有加入多机线路。", "加入后，名册里的其他机器", "会作为区域出现在这里。"]
-      : ["connected", "offline"].includes(relay.phase) ? ["名册里还没有其他机器。"] : ["中继链路就绪后，", "这里显示名册里的其他机器。"];
-    parts.push('<g class="zone-remote ghost" data-page="relay" tabindex="0" role="button" aria-label="其他机器：查看多机"><rect class="zone" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="14"/>' +
-      '<text class="zone-name" x="' + (box.x + 20) + '" y="' + (box.y + 27) + '">其他机器</text>' +
-      lines.map((line, i) => '<text class="hint" x="' + (box.x + 20) + '" y="' + (box.y + 64 + i * 20) + '">' + svgEsc(line) + "</text>").join("") + "</g>");
-  }
-  parts.push(...lines, ...seats);
-  // Messages standing on their lines: the position is the stage.
-  for (const flow of drawn.flows) {
-    for (const packet of flow.packets) {
-      const single = packet.ids.length === 1, hit = focus?.ids.size ? packet.ids.some((id) => focus.ids.has(id)) : false;
-      const cls = ["packet", packet.tone, packet.moving ? "moving" : "", focus && !focus.flows.has(flow.key) ? "dim" : "", hit ? "sel" : ""].filter(Boolean).join(" ");
-      const stageNames = [...new Set(packet.ids.map((id) => stages[state.rows.find((row) => row.id === id)?.stage] ?? ""))].filter(Boolean).join("、");
-      parts.push('<g class="' + cls + '" ' + (single ? 'data-id="' + esc(packet.ids[0]) + '"' : 'data-flow="' + esc(flow.key) + '"') + ' tabindex="0" role="button" aria-label="' + esc(packet.ids.length + " 条消息：" + stageNames) + '">' +
-        "<title>" + svgEsc(packet.ids.length + " 条 · " + stageNames) + "</title>" +
-        (packet.moving ? '<circle class="halo" cx="' + packet.x + '" cy="' + packet.y + '" r="7"/>' : "") +
-        '<circle class="body" cx="' + packet.x + '" cy="' + packet.y + '" r="' + (single ? 5.5 : 8) + '"/>' +
-        (single ? (packet.tone === "bad" ? '<path class="glyph" d="M' + packet.x + " " + (packet.y - 2.6) + "v2.8m0 2v.4" + '"/>' : "")
-          : '<text x="' + packet.x + '" y="' + (packet.y + 3.6) + '" text-anchor="middle">' + packet.ids.length + "</text>") + "</g>");
+function renderHive() {
+  const model = buildHive(), svg = $("hive");
+  if (!model || !Board) return;
+  const size = hiveSize(), cam = camera(model, size);
+  state.camView = cam;
+  const sel = state.sel?.type === "session" ? { type: "session", place: Hive.placeOf(sessionAddress(state.sel.key)) } : state.sel?.type === "message" ? messageSel(state.sel.id) : state.sel;
+  const out = Board.render(model, { cam, w: size.w, h: size.h, sel, icons: boardIcons(), apps: cellInfo(model), motion: !reducedMotion(), title: linkTitle });
+  svg.setAttribute("viewBox", Hive.viewBox(cam, size.w, size.h));
+  svg.innerHTML = out.markup;
+  state.level = out.level;
+  const waiting = asks().length, busy = model.sessions.filter((s) => s.pending + s.unread > 0).length;
+  $("headline").textContent = state.queueError ? "路由离线，消息暂停流转" : (waiting ? waiting + " 件事等你，" : "") + (busy ? busy + " 个会话在忙" : waiting ? "" : "没有在忙的会话");
+  $("level-hint").textContent = out.level === "far" ? "机器概览 · 放大看应用" : out.level === "near" ? "细节 · 格子里的小六边形是会话" : "滚轮缩放，拖动平移";
+}
+const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+function sessionAddress(key) { const [node, app, ...thread] = String(key).split("|"); return { node: node || undefined, app, threadId: thread.join("|") }; }
+function messageSel(id) {
+  const row = state.rows.find((r) => r.id === id), a = row && Hive.placeOf(row.from), b = row && Hive.placeOf(row.to);
+  return a && b && a !== b ? { type: "pair", id: [a, b].sort().join("~") } : a || b ? { type: "cell", key: a || b } : null;
+}
+// Pan with the pointer, zoom with the wheel. Moving only changes the viewBox; labels are
+// redrawn at the new scale once the wheel settles.
+let drag = null, moved = false, redraw = 0;
+function moveCamera(cam, full) {
+  const model = buildHive(), size = hiveSize();
+  state.cam = Hive.limit(cam, model.bounds, size.w, size.h);
+  state.camView = state.cam;
+  const level = Hive.level(state.cam.k);
+  if (full || level !== state.level) { renderHive(); return; }
+  $("hive").setAttribute("viewBox", Hive.viewBox(state.cam, size.w, size.h));
+  clearTimeout(redraw);
+  redraw = setTimeout(renderHive, 140);
+}
+// A mouse press must not focus the shape under it: the focus ring would flash around it,
+// and the board redraws right after anyway. Tab still moves focus between shapes.
+$("hive").addEventListener("mousedown", (e) => { if (e.button === 0) e.preventDefault(); });
+$("hive").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || !state.camView) return;
+  moved = false;
+  drag = { x: e.clientX, y: e.clientY, cam: { ...state.camView }, id: e.pointerId };
+});
+$("hive").addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+  if (!moved) { moved = true; $("hive").setPointerCapture?.(drag.id); $("hive").classList.add("grabbing"); }
+  moveCamera({ x: drag.cam.x - dx / drag.cam.k, y: drag.cam.y - dy / drag.cam.k, k: drag.cam.k });
+});
+const endDrag = () => { if (drag) { drag = null; $("hive").classList.remove("grabbing"); } };
+$("hive").addEventListener("pointerup", endDrag);
+$("hive").addEventListener("pointercancel", endDrag);
+$("hive").addEventListener("wheel", (e) => {
+  if (!state.camView) return;
+  e.preventDefault();
+  const rect = $("hive").getBoundingClientRect(), size = hiveSize();
+  moveCamera(Hive.zoomAt(state.camView, e.clientX - rect.left, e.clientY - rect.top, Math.exp(-e.deltaY * 0.0015), size.w, size.h));
+}, { passive: false });
+$("hive-fit").addEventListener("click", () => { state.cam = null; renderHive(); });
+function focusMachine(id) {
+  const m = buildHive()?.machines.find((x) => x.id === id);
+  if (m) moveCamera({ x: m.x, y: m.y, k: Math.max(1, state.camView?.k ?? 1) }, true);
+}
+
+// Things that wait for the owner: messages whose outcome nobody knows, and apps in trouble.
+// (Permission prompts from the apps are not read yet.)
+function asks() {
+  const out = [];
+  for (const row of state.rows) if (Hive?.ISSUE.includes(row.stage) && !row.review) out.push({ type: "check", row });
+  for (const id of appIds()) { const d = diagnose(id); if (["warn", "bad"].includes(d.tone)) out.push({ type: "app", id, d }); }
+  for (const w of state.waiting) out.push({ type: "waiting", w });
+  if (state.queueError) out.push({ type: "router" });
+  return out;
+}
+function routeText(row) {
+  const side = (address) => { const t = sessionTitle(address); return (address?.app === "bridge" ? "桥接" : appName(address?.app ?? "?")) + (address?.node ? "（" + nodeName(address.node) + "）" : "") + (t ? " · " + t : address?.threadId ? " · " + shortId(address.threadId) : ""); };
+  return side(row.from) + " → " + side(row.to);
+}
+function renderAsks() {
+  const list = asks();
+  $("ask-count").textContent = list.length || "";
+  $("asks").innerHTML = !list.length ? '<p class="empty">没有等你决定的事。</p>' : list.slice(0, 6).map((item) => {
+    if (item.type === "check") {
+      const r = item.row;
+      return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(rowTitle(r)) + "</b><time>" + esc(ago(r.createdAt)) + "</time></header>" +
+        '<p class="muted small">' + esc(routeText(r)) + " · " + esc(stages[r.stage] ?? r.stage) + "。核对目标会话后记一个结论，不会重发。</p>" +
+        '<div class="ask-actions"><button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_delivered">它已收到</button>' +
+        '<button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_not_delivered">没收到</button>' +
+        '<button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">忽略</button><button class="link" data-id="' + esc(r.id) + '">详情</button></div></article>';
     }
-  }
-  return '<svg class="space-map" width="' + model.width + '" height="' + model.height + '" viewBox="0 0 ' + model.width + " " + model.height + '" role="group" aria-label="协作空间">' + parts.join("") + "</svg>";
+    if (item.type === "waiting") return waitingCard(item.w);
+    if (item.type === "app") return '<article class="ask"><header><span class="sev ' + item.d.tone + '"></span><b>' + esc(appName(item.id) + "：" + (item.d.issue?.title ?? item.d.label)) + "</b></header>" +
+      '<p class="muted small">' + esc(item.d.issue?.next ?? "") + '</p><div class="ask-actions">' + (item.d.issue?.actions?.[0] ? actionButtons(item.id, [{ ...item.d.issue.actions[0], primary: false }]) : "") +
+      '<button class="link" data-cell="|' + esc(item.id) + '">在蜂巢盘里看</button></div></article>';
+    return '<article class="ask"><header><span class="sev bad"></span><b>消息路由不可用</b></header><p class="muted small">' + esc(state.queueError) + "</p></article>";
+  }).join("") + (list.length > 6 ? '<button class="link" data-page="messages">还有 ' + (list.length - 6) + " 件，到消息台账查看</button>" : "");
 }
-let spaceModel = null;
-function renderSpace() {
-  if (!Space) return;
-  const box = $("space"), snap = state.snapshot ?? {};
-  spaceModel = Space.build({
-    width: box.clientWidth, height: box.clientHeight, rows: state.rows,
-    apps: appIds().map((id) => { const d = diagnose(id); return { id, tone: d.tone, label: d.label }; }),
-    nodes: state.relay?.nodes ?? [], workers: snap.workers ?? [],
-  });
-  box.innerHTML = spaceSvg(spaceModel);
+// A chat that waits for its person. Read-only: the answer is given in the chat's own app.
+const WAITING_TEXT = { input: "在等你回答", approval: "在等你批准" };
+function waitingCard(w) {
+  const a = w.awaiting, name = w.title || shortId(w.threadId);
+  const what = a.question ?? (a.kind === "approval" ? [a.tool, a.detail].filter(Boolean).join("：") || (a.prompt ? "应用内确认（" + a.prompt + "）" : "") : "");
+  const options = a.options?.length ? '<ol class="muted small">' + a.options.map((o) => "<li>" + esc(o) + "</li>").join("") + "</ol>" : "";
+  return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(appName(w.app) + " · " + name + "：" + WAITING_TEXT[a.kind]) + "</b>" +
+    (w.updatedAt ? "<time>" + esc(ago(typeof w.updatedAt === "number" ? new Date(w.updatedAt < 1e12 ? w.updatedAt * 1000 : w.updatedAt).toISOString() : w.updatedAt)) + "</time>" : "") + "</header>" +
+    (what ? '<p class="small">' + esc(what) + "</p>" : "") + options +
+    '<p class="muted small">请在 ' + esc(appName(w.app)) + " 里作答，控制台不代答。</p>" +
+    '<div class="ask-actions"><button class="secondary" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' +
+    '<button class="link" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button></div></article>';
 }
-function renderBelt() {
-  if (!Space) return;
-  const cells = Space.belt(state.rows), c = counts();
-  $("belt").innerHTML = '<div class="belt-track">' + cells.map((cell, i) => {
-    const active = state.sel?.type === "stage" && state.sel.key === cell.key;
-    return '<button class="cell ' + cell.tone + (cell.count ? "" : " zero") + (active ? " active" : "") + '" data-stage="' + cell.key + '" aria-pressed="' + active + '">' +
-      "<span>" + esc(cell.label) + "</span><b>" + cell.count + (cell.crossCount && !cell.cross ? "<small>" + cell.crossCount + " 条跨机</small>" : "") + "</b></button>" +
-      (i < 5 ? '<i class="join" aria-hidden="true">›</i>' : i === 5 ? '<i class="gap" aria-hidden="true"></i>' : "");
-  }).join("") + "</div>" +
-    '<div class="belt-side"><span class="muted small">' + (c.reviewed ? "已复核 " + c.reviewed + " 条<br>" : "") + "共 " + c.all + ' 条</span><button class="secondary" data-page="messages">消息台账</button></div>';
+// Sessions with something happening, longest-waiting first is the wrong order for a glance:
+// newest activity first, and anything stuck for ten minutes says so.
+function renderDoing() {
+  const model = buildHive(), list = (model?.sessions ?? []).filter(active).sort((p, q) => q.last.localeCompare(p.last));
+  $("doing-count").textContent = list.length || "";
+  const icons = boardIcons();
+  $("doing").innerHTML = !list.length ? '<p class="empty">现在没有在途、未读或需检查的会话。</p>' : list.slice(0, 30).map((s) => {
+    const what = [s.pending && s.pending + " 条在途", s.unread && s.unread + " 条未读", s.issue && s.issue + " 条需检查"].filter(Boolean).join(" · ");
+    const stale = s.pending && Date.now() - Date.parse(s.last) > 10 * 60 * 1000;
+    return '<button class="doing' + (s.issue ? " wait" : "") + '" data-session="' + esc(s.key) + '">' + avatar(s.app, icons) +
+      '<span class="doing-text"><b>' + esc(s.title || shortId(s.threadId)) + '</b><small>' + esc(appName(s.app) + (s.node ? "（" + nodeName(s.node) + "）" : "") + " · " + what) + "</small></span>" +
+      '<time class="' + (stale ? "stale" : "") + '">' + esc(stale ? Math.round((Date.now() - Date.parse(s.last)) / 60000) + " 分钟没动静" : ago(s.last)) + "</time></button>";
+  }).join("");
 }
+const active = (s) => s.pending + s.unread + s.issue > 0;
+const avatar = (app, icons) => '<span class="avatar">' + (icons[app] ? '<img src="' + esc(icons[app]) + '" alt="">' : esc(meta(app).mono)) + "</span>";
+function feedRows() {
+  const sel = state.sel;
+  if (!sel) return state.rows;
+  const at = (row, test) => test(Hive.placeOf(row.from)) || test(Hive.placeOf(row.to));
+  if (sel.type === "cell") return state.rows.filter((row) => at(row, (p) => p === sel.key));
+  if (sel.type === "machine") return state.rows.filter((row) => at(row, (p) => p && p.split("|")[0] === sel.id));
+  if (sel.type === "session") return state.rows.filter((row) => Hive.sessionOf(row.from) === sel.key || Hive.sessionOf(row.to) === sel.key);
+  if (sel.type === "pair") return state.rows.filter((row) => [Hive.placeOf(row.from), Hive.placeOf(row.to)].sort().join("~") === sel.id);
+  if (sel.type === "link") { const ids = new Set(buildHive()?.links.find((l) => l.id === sel.id)?.pairs ?? []); return state.rows.filter((row) => ids.has([Hive.placeOf(row.from), Hive.placeOf(row.to)].sort().join("~"))); }
+  return state.rows;
+}
+function renderFeed() {
+  const rows = feedRows().slice(0, 40);
+  $("feed-scope").textContent = !state.sel ? "全部" : state.sel.type === "cell" ? "只看 " + cellName(state.sel.key) : state.sel.type === "machine" ? "只看 " + (buildHive()?.machines.find((m) => m.id === state.sel.id)?.name ?? "这台机器")
+    : state.sel.type === "session" ? "只看这个会话" : state.sel.type === "message" ? "全部" : "只看这一对";
+  $("feed").innerHTML = !rows.length ? '<p class="empty">' + (state.queueError ? "队列暂不可用" : "还没有消息") + "</p>" : rows.map((r) => {
+    const tone = r.review ? "idle" : stageTone(r.stage);
+    return '<button class="feed-item ' + tone + (state.sel?.type === "message" && state.sel.id === r.id ? " sel" : "") + '" data-id="' + esc(r.id) + '"><i class="bar"></i><span class="feed-text"><b>' + esc(rowTitle(r)) + "</b><small>" + esc(routeText(r)) + "</small></span>" +
+      '<span class="feed-side">' + stagePill(r) + "<time>" + esc(ago(r.createdAt)) + "</time></span></button>";
+  }).join("");
+  void loadPreviews(rows.map((r) => r.id));
+}
+let previewing = false;
+async function loadPreviews(ids) {
+  const missing = ids.filter((id) => !(id in state.previews));
+  if (previewing || !missing.length || typeof window.bridge.previews !== "function") return;
+  previewing = true;
+  try { Object.assign(state.previews, await window.bridge.previews(missing)); renderFeed(); renderAsks(); if (state.sel) renderInspector(); }
+  catch {} finally { previewing = false; }
+}
+
 function endpoint(address, name) {
   return tag(address?.app ?? "?") + (address?.node ? '<span class="at-node">@' + esc(nodeLabel(address.node, name)) + "</span>" : "");
 }
@@ -574,11 +615,13 @@ function renderMessages() {
   $("prev").disabled = start === 0;
   $("next").disabled = start + size >= filtered.length;
 }
-function workerSummary(id) {
+// quiet: say nothing unless some MCP process runs older code and needs a reload.
+function workerSummary(id, quiet = false) {
   const snap = state.snapshot ?? {}, workers = (snap.workers ?? []).filter((w) => w.app === id);
-  if (snap.unverifiedWorkerApps?.includes(id)) return '<div class="workers">暂时无法核验 MCP 进程，请刷新后再查看。</div>';
-  if (!workers.length) return '<div class="workers">暂无已核实的 MCP 进程</div>';
+  if (snap.unverifiedWorkerApps?.includes(id)) return quiet ? "" : '<div class="workers">暂时无法核验 MCP 进程，请刷新后再查看。</div>';
+  if (!workers.length) return quiet ? "" : '<div class="workers">暂无已核实的 MCP 进程</div>';
   const stale = workers.filter((w) => w.revision && w.revision !== snap.installedRevision).length;
+  if (quiet && !stale) return "";
   const rows = workers.map((w) => "<li>" + esc(w.threadId || "进程 " + w.pid) + " · " + (!w.revision ? "版本未知" : w.revision === snap.installedRevision ? "当前版本" : "建议重载") + "</li>");
   const hint = id === "claude" ? "空闲时可重连指定会话。" : "在空闲且无受保护会话时全局重载。";
   return '<details class="workers"><summary>MCP 进程 ' + workers.length + " 个，" + stale + " 个建议重载</summary><ul>" + rows.join("") + "</ul>" + hint + "</details>";
@@ -586,31 +629,20 @@ function workerSummary(id) {
 function renderCompat() {
   const snap = state.snapshot ?? {}, ids = Object.keys(snap.apps ?? {}).filter((id) => !probeGated(id));
   const gated = Object.keys(snap.apps ?? {}).filter(probeGated);
-  const previous = Object.fromEntries([...$("packages").querySelectorAll("select[data-app]")].map((e) => [e.dataset.app, e.options.length > 1 ? e.value : undefined]));
   const openWorkers = new Set([...$("packages").querySelectorAll("details.workers[open]")].map((e) => e.closest("[data-card]").dataset.card));
   $("packages").innerHTML = ids.map((id) => {
     const row = snap.apps[id] ?? {}, d = diagnose(id), cert = snap.certifications?.[id];
-    const profiles = (snap.profiles ?? []).filter((p) => p.app === id), selected = previous[id] ?? "";
-    const button = (action, title, primary = false) => '<button data-kind="' + action + '" data-app="' + id + '" class="' + (primary ? "primary" : "secondary") + '"' + (locked() ? " disabled" : "") + ">" + title + "</button>";
+    const button = (action, title) => '<button data-kind="' + action + '" data-app="' + esc(id) + '" class="secondary"' + (locked() ? " disabled" : "") + ">" + title + "</button>";
+    // One line for the package in use; the rest only when something needs doing.
+    const line = row.profileId ? '<p class="package-line"><span>适配包</span><code title="' + esc(row.profileId) + '">' + esc(row.profileId) + "</code>" +
+      "</p>" : "";
     return '<article class="app-card compat-card ' + d.tone + '" data-card="' + esc(id) + '"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + esc(version(row)) + "</small></div>" + badge(d.tone, d.label) + "</div>" +
-      '<div class="package-grid"><div class="field"><span>当前适配包</span><code>' + esc(row.profileId || row.code || "尚未匹配") + "</code></div>" +
-      '<div class="field"><span>最近验收</span><b>' + (cert ? esc(cert.runId.slice(0, 8)) + " · " + esc(cert.stage === "passed" ? "通过" : cert.stage) : "—") + "</b></div>" +
-      '<div class="field"><span>附着阶段</span><b>' + esc({ attached: "已附着", ready: "已就绪", selected: "已匹配", notAttached: "未附着", blocked: "已阻止" }[row.phase] ?? row.phase ?? "—") + "</b></div></div>" +
-      issueHtml(id, d.issue) + workerSummary(id) + capsHtml(id) +
-      (cert?.cleanup?.manualCleanupRequired ? '<p class="workers">最近验收的测试会话未自动归档（' + esc(cert.cleanup.hint || "当前构建未验证归档能力或归档跳过") + "），请手动归档清理：<code>" + esc((cert.cleanup.threadIds ?? []).join(", ")) + "</code></p>" :
-        row.profileId && !(row.capabilities ?? []).includes("archive") ? '<p class="workers">当前适配包尚未验证「归档」能力；若运行验收中断将跳过自动归档，需手动清理测试会话。</p>' : "") +
-      '<div class="compat-actions">' + button("probe", "检查连接") + button("upstream", "检查 GitHub") + button("local", "导入本机包") + button("discover", "生成候选") +
-      '<span class="spacer"></span><label>激活<select data-app="' + esc(id) + '"><option value="">自动匹配</option>' +
-      profiles.map((p) => '<option value="' + esc(p.id) + '"' + (p.id === selected ? " selected" : "") + ">" + esc(p.id) + "</option>").join("") + "</select></label>" + button("activate", "空闲时激活", true) + "</div></article>";
+      line + issueHtml(id, d.issue) + workerSummary(id, true) + capsHtml(id) +
+      (cert?.cleanup?.manualCleanupRequired ? '<p class="workers">最近验收的测试会话未自动归档（' + esc(cert.cleanup.hint || "当前构建未验证归档能力或归档跳过") + "），请手动归档清理：<code>" + esc((cert.cleanup.threadIds ?? []).join(", ")) + "</code></p>" : "") +
+      "</article>";
   }).join("") + gated.map((id) => appCard(id).replace("</article>", '<p class="workers">' + esc(appName(id)) + " 不使用适配包：每次连接前实时探测原生接口契约，上方列出各项检查。</p></article>")).join("") ||
     '<p class="empty">没有检测到桌面应用</p>';
   for (const id of openWorkers) $("packages").querySelector('[data-card="' + id + '"] details.workers')?.setAttribute("open", "");
-  const select = $("certify-app"), current = state.certifyApp ?? select.value;
-  select.innerHTML = ids.map((id) => '<option value="' + esc(id) + '"' + (id === current ? " selected" : "") + ">" + esc(appName(id)) + "</option>").join("");
-  const profiles = snap.profiles ?? [];
-  $("profile-count").textContent = profiles.length + " 个";
-  $("profiles").innerHTML = profiles.map((p) => "<tr" + (snap.apps?.[p.app]?.profileId === p.id ? ' class="current"' : "") + '><td><code>' + esc(p.id) + "</code>" + (snap.apps?.[p.app]?.profileId === p.id ? " " + badge("ok", "使用中") : "") + "</td><td>" + tag(p.app) + "</td><td>" + esc(p.version ?? "—") + '</td><td class="err">' + esc((p.capabilities ?? []).map(capLabel).join(" · ") || "—") + "</td></tr>").join("") ||
-    '<tr><td colspan="4" class="empty">没有已安装的适配包</td></tr>';
 }
 function renderHealth() {
   const snap = state.snapshot ?? {}, sup = snap.supervisor;
@@ -670,6 +702,7 @@ const CHANGE_TITLES = {
   "mcp-config": (c) => appName(c.app) + " MCP 配置",
   "cc-switch": () => "cc-switch 登记",
   "antigravity-plugin": () => "Antigravity 插件（MCP 与 skill）",
+  "deepseek-plugin": () => "DeepSeek Harness 插件（桥接工具）",
   skill: (c) => "desktop-bridge skill · " + (SKILL_TARGETS[c.target] ?? c.target),
 };
 function setupPending(plan) {
@@ -975,7 +1008,37 @@ function renderNav() {
     lamp("relay", !phase ? "idle" : phase.tone, "中继", state.relayError ? "无法读取" : !phase ? "读取中" : joined() && state.relay.phase === "connected" ? state.relay.online + " / " + state.relay.nodes.length + " 台在线" : phase.label);
   $("checked-at").textContent = snap?.checkedAt ? "检查于 " + ago(snap.checkedAt) : "";
 }
+// Renaming signs a new roster with this machine's software controller; machines without one only show the name.
+const NODE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+let nodeNameBusy = false, nodeNameError = "";
+function renderNodeName() {
+  const input = $("node-name"), self = state.relay?.self, can = !!state.relay?.canRename;
+  if (document.activeElement !== input && !nodeNameBusy) input.value = self?.name ?? "";
+  const draft = input.value.trim(), changed = !!self && draft !== self.name;
+  input.disabled = !self || !can || nodeNameBusy;
+  $("node-name-save").disabled = input.disabled || !changed || !NODE_NAME.test(draft);
+  $("node-name-save").textContent = nodeNameBusy ? "正在签发…" : "改名";
+  const note = $("node-name-note");
+  note.classList.toggle("bad", !!nodeNameError || (changed && !NODE_NAME.test(draft)));
+  note.textContent = nodeNameError || (!self ? "本机还没有加入多机线路" : !can ? "名称写在主控签名的名册里；本机没有主控，请在有主控的设备上改名" :
+    changed && !NODE_NAME.test(draft) ? "只能用字母、数字、点、下划线和连字符，以字母或数字开头" :
+    changed ? "改名会签发新版名册并通知所有机器；本机 ID 和密钥不变" : "其他机器和中继里显示的名字");
+}
+$("node-name").addEventListener("input", () => { nodeNameError = ""; renderNodeName(); });
+$("node-name-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = $("node-name").value.trim();
+  if (!NODE_NAME.test(name) || nodeNameBusy) return;
+  nodeNameBusy = true; nodeNameError = ""; renderNodeName();
+  try {
+    const result = await window.bridge.relayRename(name);
+    if (!result?.ok) nodeNameError = "改名失败：" + (result?.error ?? "未知错误");
+    else if (result.relay) state.relay = result.relay;
+  } catch (error) { nodeNameError = "改名失败：" + error.message; }
+  nodeNameBusy = false; $("node-name").blur(); renderNodeName(); renderAbout();
+});
 function renderAbout() {
+  renderNodeName();
   const snap = state.snapshot ?? {};
   $("about").innerHTML = [
     ["控制台", "Desktop Agent Bridge Console"],
@@ -1008,13 +1071,13 @@ function rowSteps(r) {
 }
 function endpointBlock(address, nodeName, side) {
   const where = address?.node ? "节点 " + nodeLabel(address.node, nodeName) : "本机";
-  const key = locate(address).key;
-  return '<button class="end" data-session="' + esc(placeThread(key) ? key : "") + '"><small>' + esc(side + "，" + where) + "</small>" + tag(address?.app ?? "?") +
-    '<span class="uid" title="' + esc(address?.threadId ?? "") + '">' + esc(address?.threadId ?? "—") + "</span></button>";
+  const title = sessionTitle(address);
+  return '<button class="end" data-session="' + esc(sessionKey(address)) + '"><small>' + esc(side + "，" + where) + "</small>" + tag(address?.app ?? "?") +
+    (title ? '<span class="end-title" title="' + esc(title) + '">' + esc(title) + "</span>" : "") + '<span class="uid" title="' + esc(address?.threadId ?? "") + '">' + esc(address?.threadId ?? "—") + "</span></button>";
 }
 function msgItem(r) {
-  return '<button class="msg" data-id="' + esc(r.id) + '"><span class="msg-title">' + esc(r.callerId || kinds[r.kind] || r.kind) + "</span>" + stagePill(r) +
-    '<span class="msg-route">' + esc(placeLabel(locate(r.from).key) + " → " + placeLabel(locate(r.to).key)) + "</span><time>" + time(r.createdAt) + "</time></button>";
+  return '<button class="msg" data-id="' + esc(r.id) + '"><span class="msg-title">' + esc(rowTitle(r)) + "</span>" + stagePill(r) +
+    '<span class="msg-route">' + esc(routeText(r)) + "</span><time>" + time(r.createdAt) + "</time></button>";
 }
 function msgList(rows, empty, scope) {
   if (!rows.length) return '<p class="empty">' + esc(empty) + "</p>";
@@ -1067,107 +1130,101 @@ async function loadDetail(id) {
     if (ticket === detailRequest && state.sel?.type === "message" && state.sel.id === id) { state.detail = detail; renderInspector(); }
   } catch {} // the queue row is enough to show the record
 }
-const rowsAt = (test) => state.rows.filter((row) => test(locate(row.from).key) || test(locate(row.to).key));
+const rowsAt = (test) => state.rows.filter((row) => test(sessionKey(row.from)) || test(sessionKey(row.to)));
 function inspectSession(key) {
-  const app = placeApp(key), node = placeNode(key), thread = placeThread(key), rows = rowsAt((place) => place === key);
+  const address = sessionAddress(key), app = address.app, node = address.node ?? "", thread = address.threadId, rows = rowsAt((place) => place === key);
   const snap = state.snapshot ?? {}, worker = !node && (snap.workers ?? []).find((w) => w.app === app && w.threadId === thread);
   const facts = [["所在机器", node ? nodeName(node) : "本机" + (state.relay?.self?.name ? "（" + state.relay.self.name + "）" : "")], ["应用", appName(app)],
     ...(worker ? [["MCP 进程", "在线 · " + (!worker.revision ? "版本未知" : worker.revision === snap.installedRevision ? "当前版本" : "建议重载")]] : node ? [] : [["MCP 进程", "没有已核实的进程"]]),
     ["消息", rows.length + " 条，其中 " + rows.filter((row) => PENDING.includes(row.stage) && !row.review).length + " 条在途"]];
-  return inspHead("会话", tag(app) + " " + esc(shortId(thread))) +
+  return inspHead("会话", esc(sessionTitle(address) || appName(app) + " " + shortId(thread))) +
     '<div class="command"><code title="' + esc(thread) + '">' + esc(thread) + '</code><button class="icon-button" data-copy-text="' + esc(thread) + '" title="复制会话 ID" aria-label="复制会话 ID">' + icon("copy") + "</button></div>" +
     '<dl class="facts">' + facts.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl>" +
     "<h3>经过这个会话的消息</h3>" + msgList(rows, "还没有消息", { search: thread });
 }
-function inspectFlow(key) {
-  const rows = state.rows.filter((row) => flowKey(row) === key), ends = key.split(" ~ ");
-  return inspHead("线路", esc(ends.map(placeLabel).join(" ⇄ "))) +
-    '<p class="muted">' + rows.length + " 条消息走过这条线" + (ends.some((end) => placeNode(end)) ? "，经中继跨机。" : "，都在本机。") + "</p>" + msgList(rows, "没有消息");
+const pairRows = (ids) => { const set = new Set(ids); return state.rows.filter((row) => set.has([Hive.placeOf(row.from), Hive.placeOf(row.to)].sort().join("~"))); };
+function sessionState(s) {
+  return s.issue ? ["需检查", "var(--bad)"] : s.pending ? [s.pending + " 条在途", "var(--honey-ink)"] : s.unread ? [s.unread + " 条未读", "var(--ink)"] : ["空闲", "var(--sub)"];
 }
-function inspectApp(id) {
-  const rows = rowsAt((place) => !placeNode(place) && placeApp(place) === id);
-  return inspHead("本机应用", esc(appName(id))) + appCard(id) +
-    '<div class="detail-actions"><button class="secondary" data-page="compat">适配包</button><button class="secondary" data-page="health">健康与服务</button><button class="secondary" data-page="setup">MCP 接入</button></div>' +
-    "<h3>最近消息</h3>" + msgList(rows, "还没有消息");
+function inspectCell(key) {
+  const model = buildHive(), cell = model?.cells.find((c) => c.key === key);
+  if (!cell) return inspHead("应用", "已不在蜂巢盘上");
+  const icons = boardIcons(), remote = !!cell.node, node = remote ? state.relay?.nodes?.find((n) => n.nodeId === cell.node) : null;
+  const d = remote ? null : diagnose(cell.app);
+  const status = remote ? badge(node?.online ? "remote" : "idle", node?.online ? "在线" : "离线") : badge(d.tone, d.label);
+  const sessions = cell.sessions.slice(0, 40).map((s) => { const [label, ink] = sessionState(s);
+    return '<button class="session-row" data-session="' + esc(s.key) + '"><span class="session-text"><b>' + esc(s.title || shortId(s.threadId)) + '</b><small class="mono">' + esc(shortId(s.threadId)) + '</small></span>' +
+      '<span class="session-side"><span style="color:' + ink + '">' + esc(label) + "</span><small>" + s.total + " 条</small></span></button>"; }).join("");
+  const actions = remote ? '<button class="secondary" data-machine="' + esc(cell.node) + '">这台机器</button><button class="secondary" data-page="relay">多机与暴露清单</button>'
+    : '<button class="secondary" data-page="compat">适配包</button><button class="secondary" data-page="health">健康与服务</button><button class="secondary" data-page="setup">MCP 接入</button>';
+  return inspHead(remote ? nodeName(cell.node) : "本机" + (state.relay?.self?.name ? " · " + state.relay.self.name : ""), avatar(cell.app, icons) + " " + esc(cell.app ? appName(cell.app) : "这台机器"), status) +
+    (remote ? "" : appCard(cell.app)) +
+    '<p class="muted small">今天 ' + cell.today + " 条往来，共 " + cell.total + " 条" + (remote ? "。只列出对方向本机开放、且有过往来的会话。" : "。") + "</p>" +
+    "<h3>会话</h3>" + (sessions ? '<div class="sessions">' + sessions + "</div>" : '<p class="empty">还没有和它往来的会话。</p>') +
+    '<div class="detail-actions">' + actions + "</div>";
 }
-function inspectNode(id) {
-  const node = state.relay?.nodes?.find((item) => item.nodeId === id), rows = rowsAt((place) => placeNode(place) === id);
-  const rules = (state.relay?.exposure?.rules ?? []).filter((rule) => rule.peers.includes("*") || rule.peers.includes(id) || (node && rule.peers.includes(node.name)));
-  return inspHead("其他机器", esc(node?.name ?? nodeLabel(id)), badge(node?.online ? "remote" : "idle", node ? (node.online ? "在线" : "离线") : "不在名册")) +
+function inspectPair(id) {
+  const p = buildHive()?.pairs.find((x) => x.id === id);
+  if (!p) return inspHead("往来", "没有这一对的消息");
+  return inspHead(p.cross ? "跨机往来" : "本机往来", esc(cellName(p.a) + " ⇄ " + cellName(p.b))) +
+    '<p class="muted small">今天 ' + p.today + " 条，共 " + p.total + " 条" + (p.pending ? "，" + p.pending + " 条在途" : "") + (p.issue ? "，" + p.issue + " 条需检查" : "") + "。</p>" + msgList(pairRows([id]), "没有消息");
+}
+function inspectLink(id) {
+  const model = buildHive(), l = model?.links.find((x) => x.id === id);
+  if (!l) return inspHead("跨机", "没有这条线");
+  const name = (mid) => model.machines.find((m) => m.id === mid)?.name ?? nodeLabel(mid);
+  const pairs = l.pairs.map((pid) => model.pairs.find((p) => p.id === pid)).map((p) => '<button class="pair-row" data-pair="' + esc(p.id) + '"><i class="bar ' + (p.issue ? "bad" : "remote") + '"></i><span>' + esc(cellName(p.a) + " ⇄ " + cellName(p.b)) + "</span><b>" + p.today + "</b></button>").join("");
+  return inspHead("跨机", esc(name(l.A) + " ⇄ " + name(l.B))) + '<p class="muted small">今天 ' + l.today + " 条，共 " + l.total + " 条，经端到端加密中继。</p>" +
+    '<div class="pairs">' + pairs + "</div><h3>最近消息</h3>" + msgList(pairRows(l.pairs), "没有消息");
+}
+function inspectMachine(id) {
+  const model = buildHive(), m = model?.machines.find((x) => x.id === id);
+  if (!m) return inspHead("机器", "已不在名册中");
+  const icons = boardIcons(), cells = m.cells.map((key) => model.cells.find((c) => c.key === key)).filter((c) => c.app)
+    .map((c) => '<button class="pair-row" data-cell="' + esc(c.key) + '">' + avatar(c.app, icons) + "<span>" + esc(appName(c.app)) + "</span><b>" + c.today + "</b></button>").join("");
+  if (m.local) {
+    const sup = state.snapshot?.supervisor, services = Object.values(sup?.services ?? {}), unhealthy = services.filter((x) => x.state !== "healthy").length;
+    return inspHead("本机", esc(m.name), badge(state.queueError ? "bad" : "ok", state.queueError ? "路由离线" : "在线")) +
+      '<dl class="facts"><dt>队列</dt><dd>' + state.rows.length + " 条消息，" + counts().pending + " 条在途</dd><dt>后台服务</dt><dd>" + (sup ? services.length - unhealthy + " / " + services.length + " 正常，累计自动恢复 " + (sup.recoveries ?? 0) + " 次" : "无法读取监督器") + "</dd></dl>" +
+      '<div class="pairs">' + cells + '</div><div class="detail-actions"><button class="secondary" data-page="messages">消息台账</button><button class="secondary" data-page="health">健康与服务</button></div>';
+  }
+  const rules = (state.relay?.exposure?.rules ?? []).filter((rule) => rule.peers.includes("*") || rule.peers.includes(id) || rule.peers.includes(m.name));
+  return inspHead("其他机器", esc(m.name), badge(m.online ? "remote" : "idle", m.unknown ? "不在名册" : m.online ? "在线" : "离线")) +
     '<div class="command"><code title="' + esc(id) + '">' + esc(id) + '</code><button class="icon-button" data-copy-text="' + esc(id) + '" title="复制节点 ID" aria-label="复制节点 ID">' + icon("copy") + "</button></div>" +
-    '<p class="muted">' + (rules.length ? "暴露清单里有 " + rules.length + " 条规则允许它访问本机会话。" : "暴露清单没有向它开放任何本机会话。") + "</p>" +
-    '<div class="detail-actions"><button class="secondary" data-page="relay">多机与暴露清单</button></div>' +
-    "<h3>与它往来的消息</h3>" + msgList(rows, "还没有跨机消息");
-}
-function inspectRouter() {
-  const sup = state.snapshot?.supervisor, services = Object.values(sup?.services ?? {}), unhealthy = services.filter((s) => s.state !== "healthy").length;
-  const rows = rowsAt((place) => place === "router");
-  return inspHead("本机", "消息路由", badge(state.queueError ? "bad" : "ok", state.queueError ? "离线" : "在线")) +
-    '<dl class="facts"><dt>队列</dt><dd>' + state.rows.length + " 条消息，" + counts().pending + " 条在途</dd><dt>后台服务</dt><dd>" + (sup ? services.length - unhealthy + " / " + services.length + " 正常，累计自动恢复 " + (sup.recoveries ?? 0) + " 次" : "无法读取监督器") +
-    "</dd><dt>最近巡检</dt><dd>" + esc(sup ? ago(sup.lastTickAt) : "—") + "</dd></dl>" +
-    (state.queueError ? '<p class="detail-error">' + esc(state.queueError) + "</p>" : "") +
-    '<div class="detail-actions"><button class="secondary" data-page="messages">消息台账</button><button class="secondary" data-page="health">健康与服务</button></div>' +
-    "<h3>桥接自己发出的通知</h3>" + msgList(rows, "没有健康通知");
-}
-function inspectGate() {
-  const relay = state.relay, phase = relayPhase(), rows = state.rows.filter((row) => row.crossNode);
-  return inspHead("多机线路", "中继", phase ? badge(phase.tone, phase.label) : "") +
-    '<p class="muted">' + esc(phase?.sub ?? (state.relayError || "正在读取")) + "</p>" +
-    (relay ? '<dl class="facts"><dt>中继</dt><dd>' + esc(relay.relayHost ?? "未配置") + "</dd><dt>本机节点</dt><dd>" + esc(relay.self?.name ?? "尚未创建") + "</dd><dt>名册</dt><dd>" +
-      esc(relay.rosterVersion != null ? "第 " + relay.rosterVersion + " 版，" + relay.online + " / " + relay.nodes.length + " 台其他机器在线" : "尚未入网") + "</dd></dl>" : "") +
-    '<div class="detail-actions"><button class="secondary" data-page="relay">' + (joined() ? "节点与暴露清单" : "如何加入") + "</button></div>" +
-    "<h3>跨机消息</h3>" + msgList(rows, "还没有跨机消息", { cross: true });
-}
-function inspectStage(key) {
-  const cell = beltCell(key), rows = state.rows.filter((row) => inStage(row, key));
-  return inspHead("阶段", esc(cell?.label ?? key)) +
-    '<p class="muted">' + rows.length + " 条消息停在这一阶段，空间里已标出它们走的线。</p>" + msgList(rows, "没有消息停在这里", { stage: key });
+    '<p class="muted small">' + (rules.length ? "暴露清单里有 " + rules.length + " 条规则允许它访问本机会话。" : "暴露清单没有向它开放任何本机会话。") + "</p>" +
+    (cells ? '<div class="pairs">' + cells + "</div>" : '<p class="empty">还没有和它的应用往来过。</p>') +
+    '<div class="detail-actions"><button class="secondary" data-page="relay">多机与暴露清单</button></div>';
 }
 function inspectOverview() {
-  const ids = appIds(), diagnoses = ids.map((id) => [id, diagnose(id)]);
-  const attention = diagnoses.filter(([, d]) => ["warn", "bad"].includes(d.tone));
-  const c = counts(), relay = state.relay, phase = relayPhase();
-  const relayTrouble = joined() && ["bad", "warn"].includes(phase?.tone);
-  const worst = state.queueError || diagnoses.some(([, d]) => d.tone === "bad") ? "bad" : attention.length || relayTrouble || c.issue ? "warn" : state.snapshot ? "ok" : "idle";
-  const headline = state.queueError ? ["路由离线", "无法读取消息队列，消息暂停流转"]
-    : !state.snapshot ? ["正在检查桌面", "首次检查需要几秒"]
-    : attention.length ? [attention.length + " 个应用需要处理", attention.map(([id, d]) => appName(id) + "：" + d.label).join("，")]
-    : relayTrouble ? ["本机正常，" + phase.label, phase.sub]
-    : c.issue ? [c.issue + " 条消息需检查", "应用和线路都正常"]
-    : ["一切正常", ids.length + " 个应用接入本机路由" + (joined() ? "，" + relay.online + " / " + relay.nodes.length + " 台其他机器在线" : "")];
-  const items = attention.map(([id, d]) => '<li><span class="sev ' + d.tone + '"></span><div><b>' + esc(appName(id) + "：" + (d.issue?.title ?? d.label)) + "</b><small>" + esc(d.issue?.next ?? "") + "</small>" +
-    '<div class="actions"><button class="link" data-app="' + esc(id) + '">在空间中查看</button>' + (d.issue?.actions?.[0] ? actionButtons(id, [{ ...d.issue.actions[0], primary: false }]) : "") + "</div></div></li>");
-  if (relayTrouble) items.push('<li><span class="sev ' + (phase.tone === "bad" ? "bad" : "warn") + '"></span><div><b>多机线路：' + esc(phase.label) + "</b><small>" + esc(phase.sub) + "。本机消息不受影响。</small>" +
-    '<div class="actions"><button class="link" data-page="relay">查看多机</button></div></div></li>');
-  if (c.issue) items.push('<li><span class="sev bad"></span><div><b>' + c.issue + " 条消息结果未知或失败</b><small>核对目标会话后在复核记录中说明，不会自动重放。</small>" +
-    '<div class="actions"><button class="link" data-stage="issue">在空间中标出</button></div></div></li>');
-  if (state.queueError) items.push('<li><span class="sev bad"></span><div><b>消息路由不可用</b><small>' + esc(state.queueError) + "</small></div></li>");
-  return '<div class="verdict ' + worst + '"><b>' + esc(headline[0]) + "</b><small>" + esc(headline[1]) + "</small></div>" +
-    "<h3>需要处理</h3>" + '<ul class="attention">' + (items.join("") || '<li class="all-clear"><span class="sev"></span><div><b>没有需要处理的事项</b><small>新的问题会显示在这里。</small></div></li>') + "</ul>" +
-    "<h3>最近消息</h3>" + msgList(state.rows.slice(0, 6), state.queueError ? "队列暂不可用" : "还没有消息") +
-    '<p class="muted small hint-line">点空间里的会话、线或线上的圆点，这里会说明它。</p>';
+  const model = buildHive(), all = model?.pairs ?? [], pairs = all.filter((p) => p.today > 0).sort((p, q) => q.today - p.today);
+  const rows = pairs.slice(0, 30).map((p) => '<button class="pair-row" data-pair="' + esc(p.id) + '"><i class="bar ' + (p.issue ? "bad" : p.cross ? "remote" : "wire") + '"></i><span>' + esc(cellName(p.a) + " ⇄ " + cellName(p.b)) + "</span><b>" + p.today + "</b></button>").join("");
+  return '<header class="insp-head"><h2>今天的往来</h2><small>按应用两两统计；点一行看这一对的消息</small></header>' +
+    (rows ? '<div class="pairs">' + rows + "</div>" : '<p class="empty">' + (state.queueError ? "队列暂不可用" : "今天还没有往来") + "</p>") +
+    (all.length > pairs.length ? '<p class="muted small">另有 ' + (all.length - pairs.length) + " 对应用以前有过往来，点蜂巢盘上的格子或连线查看。</p>" : "") +
+    '<div class="detail-actions"><button class="secondary" data-page="messages">消息台账</button>' + (joined() ? '<button class="secondary" data-page="relay">多机</button>' : "") + "</div>";
 }
 function renderInspector() {
   const sel = state.sel;
   $("inspector").innerHTML = !sel ? inspectOverview()
-    : sel.type === "message" ? inspectMessage(sel.id) : sel.type === "session" ? inspectSession(sel.key) : sel.type === "flow" ? inspectFlow(sel.key)
-    : sel.type === "app" ? inspectApp(sel.id) : sel.type === "node" ? inspectNode(sel.id) : sel.type === "router" ? inspectRouter()
-    : sel.type === "gate" ? inspectGate() : inspectStage(sel.key);
+    : sel.type === "message" ? inspectMessage(sel.id) : sel.type === "session" ? inspectSession(sel.key) : sel.type === "cell" ? inspectCell(sel.key)
+    : sel.type === "pair" ? inspectPair(sel.id) : sel.type === "link" ? inspectLink(sel.id) : sel.type === "machine" ? inspectMachine(sel.id) : inspectOverview();
   hydrate();
 }
 function select(sel, keepReturn = false) {
   if (!keepReturn) state.returnTo = null;
   if (sel?.type !== "message" || sel.id !== state.detail?.id) state.detail = null;
   state.sel = sel;
-  renderSpace();
-  renderBelt();
+  renderHive();
+  renderFeed();
   renderInspector();
 }
 
 function render() {
   renderNav();
-  renderSpace();
-  renderBelt();
+  renderHive();
+  renderAsks();
+  renderDoing();
+  renderFeed();
   renderInspector();
   renderMessages();
   renderRelay();
@@ -1205,19 +1262,17 @@ function toast(text) {
   if (text) toastTimer = setTimeout(() => ($("toast").hidden = true), 9000);
 }
 async function runAction(kind, id) {
-  if (kind === "certify") { state.certifyApp = id; page("compat"); $("certify-panel").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
   if (kind === "health") return page("health");
   if (locked()) return;
-  const profile = $("packages").querySelector('select[data-app="' + id + '"]')?.value || undefined;
   state.busy = true;
   syncMaintenanceControls();
   render();
   toast("正在处理…");
   try {
-    const result = await window.bridge.update(kind, id, kind === "activate" ? profile : undefined);
+    if (kind === "certify") toast("正在准备测试会话并验收两端回执，最长约 17 分钟…");
+    const result = kind === "certify" ? await window.bridge.certify(id) : await window.bridge.update(kind, id);
     toast(result?.message ?? result ?? "");
     await desktops();
-    if (result?.profileId) { const select = $("packages").querySelector('select[data-app="' + id + '"]'); if (select) select.value = result.profileId; }
   } catch (err) {
     toast(err.message);
   } finally {
@@ -1263,6 +1318,8 @@ document.addEventListener("click", (e) => {
   const pick = (selector) => e.target.closest(selector);
   const copy = pick("[data-copy-text]");
   if (copy) return void window.bridge.copy(copy.dataset.copyText).then(() => toast("已复制"), (err) => toast(err.message));
+  const open = pick("[data-open-thread]");
+  if (open) return void window.bridge.threads("open", open.dataset.openApp, open.dataset.openThread).catch((err) => toast(err.message));
   const remove = pick("[data-delete]");
   if (remove) return void deleteMessage(remove);
   const archive = pick("[data-review-archive]"), clear = pick("[data-review-clear]");
@@ -1281,20 +1338,23 @@ document.addEventListener("click", (e) => {
   const target = pick("[data-page]");
   if (target) return page(state.page === target.dataset.page ? "space" : target.dataset.page);
   if (e.target === $("scrim") || pick("#sheet-close")) return page("space");
-  const stage = pick("[data-stage]");
-  if (stage) return select(state.sel?.type === "stage" && state.sel.key === stage.dataset.stage ? null : { type: "stage", key: stage.dataset.stage });
+  const quick = pick("[data-quick-review]");
+  if (quick) return void reviewMessage(quick.dataset.quickReview, "record", quick.dataset.outcome, "");
+  // A drag on the board is not a click on what it started over.
+  if (pick("#hive") && moved) { moved = false; return; }
   const session = pick("[data-session]");
   if (session?.dataset.session) return select({ type: "session", key: session.dataset.session }, true);
-  const flow = pick("[data-flow]");
-  if (flow) return select({ type: "flow", key: flow.dataset.flow });
-  const app = pick("[data-app]:not(select):not(button[data-kind])");
-  if (app && (app.closest("#space") || app.closest("#inspector"))) return select({ type: "app", id: app.dataset.app });
-  const node = pick("[data-node]");
-  if (node) return select({ type: "node", id: node.dataset.node });
-  if (pick("[data-router]")) return select({ type: "router" });
-  if (pick("[data-gate]")) return select({ type: "gate" });
-  // A click on empty space lets go of the selection.
-  if (pick("#space") && state.sel) select(null);
+  const same = (type, field, value) => state.sel?.type === type && state.sel[field] === value;
+  const cell = pick("[data-cell]");
+  if (cell) return select(same("cell", "key", cell.dataset.cell) ? null : { type: "cell", key: cell.dataset.cell });
+  const pair = pick("[data-pair]");
+  if (pair) return select(same("pair", "id", pair.dataset.pair) ? null : { type: "pair", id: pair.dataset.pair });
+  const link = pick("[data-link]");
+  if (link) return select(same("link", "id", link.dataset.link) ? null : { type: "link", id: link.dataset.link });
+  const machine = pick("[data-machine]");
+  if (machine) { if (machine.closest("#hive")) focusMachine(machine.dataset.machine); return select({ type: "machine", id: machine.dataset.machine }); }
+  // A click on the empty board lets go of the selection.
+  if (pick("#hive") && state.sel) select(null);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { if (state.page !== "space") page("space"); else if (state.sel) select(null); return; }
@@ -1306,23 +1366,18 @@ $("cross-only").onclick = () => { state.crossOnly = !state.crossOnly; state.inde
 $("search").oninput = () => { state.index = 0; render(); };
 $("prev").onclick = () => { state.index--; render(); };
 $("next").onclick = () => { state.index++; render(); };
-$("certify-app").onchange = () => (state.certifyApp = $("certify-app").value);
-// The space is laid out in real pixels, so it follows the window.
+// The board is drawn in real pixels, so it follows the window.
 if (typeof ResizeObserver === "function") {
   let frame = 0;
-  new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => { renderSpace(); hydrate(); }); }).observe($("space"));
+  new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(renderHive); }).observe($("hive-wrap"));
 }
 
-/* ---------- System look: accent colour and backdrop material come from the shell ---------- */
+/* ---------- System look: the backdrop material comes from the shell ---------- */
 function applySystem(info) {
   const root = document.documentElement;
   if (!root || !info) return;
   if (info.material) root.dataset.material = info.material; else delete root.dataset.material;
-  const hex = /^#?([0-9a-f]{6})/i.exec(info.accent ?? "")?.[1];
-  if (!hex) return;
-  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  root.style.setProperty("--accent", "#" + hex);
-  root.style.setProperty("--accent-ink", (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6 ? "#111111" : "#ffffff");
+  // The accent stays the console's own periwinkle: the board's colours are tuned around it.
 }
 if (typeof window.bridge.system === "function") window.bridge.system().then(applySystem, () => {});
 window.bridge.onSystem?.(applySystem);
@@ -1346,6 +1401,9 @@ function readTheme() { try { return localStorage.getItem("theme") || "system"; }
 async function applyTheme(value) {
   document.querySelectorAll("#theme button").forEach((b) => { b.classList.toggle("active", b.dataset.theme === value); b.setAttribute("aria-checked", String(b.dataset.theme === value)); });
   try { localStorage.setItem("theme", value); } catch {}
+  state.scheme = value === "light" || value === "dark" ? value : null;
+  if (document.documentElement?.style) document.documentElement.style.colorScheme = state.scheme ?? "";
+  schemeChanged();
   try { await window.bridge.theme(value); } catch (e) { toast(e.message); }
 }
 $("theme").onclick = (e) => { const b = e.target.closest("button[data-theme]"); if (b) applyTheme(b.dataset.theme); };
@@ -1366,22 +1424,11 @@ loginStartup.onchange = () => syncLoginStartup(loginStartup.checked);
 syncLoginStartup();
 
 /* ---------- Certification ---------- */
-$("certify-form").onsubmit = async (event) => {
-  event.preventDefault();
-  if (locked()) return;
-  state.busy = true;
-  syncMaintenanceControls();
-  $("certify-result").textContent = "正在准备测试会话并验收两端回执…";
-  try { $("certify-result").textContent = await window.bridge.certify($("certify-app").value); }
-  catch (e) { $("certify-result").textContent = e.message; }
-  finally { state.busy = false; syncMaintenanceControls(); await desktops(); }
-};
 function syncMaintenanceControls() {
   const operation = state.maintenance, status = $("maintenance-status");
   status.hidden = !operation;
   status.textContent = operation ? "正在" + operation.label + "，开始于 " +
     new Date(operation.startedAt).toLocaleTimeString("zh-CN", { hour12: false }) + "。完成后可继续操作。" : "";
-  $("certify-form").querySelector("button").disabled = locked();
   $("canary-watch").disabled = !!(watching || locked());
 }
 async function maintenanceStatus() {
@@ -1466,13 +1513,118 @@ async function loadRelay() {
     render();
   } finally { relayLoading = false; }
 }
-$("refresh").onclick = () => { queue(); desktops(); loadRelay(); if (state.page === "setup") loadSetup(); };
+let waitingLoading = false;
+async function loadWaiting() {
+  if (waitingLoading || typeof window.bridge.threads !== "function") return;
+  waitingLoading = true;
+  try {
+    const list = await window.bridge.threads("waiting");
+    const rows = Array.isArray(list) ? list : [];
+    if (JSON.stringify(rows) !== JSON.stringify(state.waiting)) { state.waiting = rows; render(); }
+  } catch {} finally { waitingLoading = false; }
+}
+/* ---------- Names and icons for the board ---------- */
+async function loadTitles() {
+  if (typeof window.bridge.threads !== "function") return;
+  try {
+    const titles = (await window.bridge.threads()) ?? {};
+    if (JSON.stringify(titles) !== JSON.stringify(state.titles)) { state.titles = titles; render(); }
+  } catch {}
+}
+// Some apps draw their mark on a square of their own: key the square out so every cell shows
+// a bare mark. The square's colour is the commonest colour just inside its edge. A white or
+// black mark takes the square's colour (a white spark on orange becomes an orange spark), or
+// the app's own hue when the square is plain too.
+const MARK_HUES = { deepseek: [77, 107, 254] };
+async function keyTile(src, hue) {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const n = img.naturalWidth, canvas = document.createElement("canvas");
+  canvas.width = canvas.height = n;
+  const g = canvas.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0);
+  const data = g.getImageData(0, 0, n, n), px = data.data, at = (x, y) => (Math.round(y) * n + Math.round(x)) * 4;
+  const votes = new Map();
+  for (let t = 0.12; t <= 0.88; t += 0.02) for (const [x, y] of [[t, 0.1], [t, 0.9], [0.1, t], [0.9, t]]) {
+    const i = at(x * (n - 1), y * (n - 1));
+    if (px[i + 3] < 250) continue;
+    const key = (px[i] >> 4) + "," + (px[i + 1] >> 4) + "," + (px[i + 2] >> 4), vote = votes.get(key) ?? { n: 0, rgb: [px[i], px[i + 1], px[i + 2]] };
+    vote.n++; votes.set(key, vote);
+  }
+  const bg = [...votes.values()].sort((p, q) => q.n - p.n)[0]?.rgb;
+  if (!bg) return null;
+  const plain = (r, gg, b) => Math.max(r, gg, b) - Math.min(r, gg, b) < 40;
+  const tint = !plain(...bg) ? bg : hue ?? null;
+  let x0 = n, y0 = n, x1 = -1, y1 = -1;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const i = (y * n + x) * 4, d = Math.abs(px[i] - bg[0]) + Math.abs(px[i + 1] - bg[1]) + Math.abs(px[i + 2] - bg[2]);
+    px[i + 3] = px[i + 3] < 250 ? 0 : Math.round(Math.max(0, Math.min(1, (d - 40) / 70)) * 255);
+    if (tint && px[i + 3] && plain(px[i], px[i + 1], px[i + 2])) [px[i], px[i + 1], px[i + 2]] = tint;
+    if (px[i + 3] > 24) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  }
+  if (x1 < 0) return null;
+  g.putImageData(data, 0, 0);
+  const side = Math.max(x1 - x0, y1 - y0) + 1, pad = Math.round(side * 0.04), out = document.createElement("canvas");
+  out.width = out.height = side + pad * 2;
+  out.getContext("2d").drawImage(canvas, x0, y0, x1 - x0 + 1, y1 - y0 + 1, pad + (side - (x1 - x0 + 1)) / 2, pad + (side - (y1 - y0 + 1)) / 2, x1 - x0 + 1, y1 - y0 + 1);
+  return small(out);
+}
+// Icons go into the page's markup on every refresh, so keep each one small: 96 px is
+// twice the largest size the console draws.
+const ICON_PX = 96;
+function small(source) {
+  const n = Math.max(source.width, source.height), scale = Math.min(1, ICON_PX / n), out = document.createElement("canvas");
+  out.width = Math.round(source.width * scale); out.height = Math.round(source.height * scale);
+  const g = out.getContext("2d");
+  g.imageSmoothingQuality = "high";
+  g.drawImage(source, 0, 0, out.width, out.height);
+  return out.toDataURL("image/png");
+}
+async function shrink(src) {
+  if (!src) return null;
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  return small(img);
+}
+async function loadIcons() {
+  if (typeof window.bridge.icons !== "function") return;
+  try {
+    const icons = (await window.bridge.icons()) ?? {};
+    for (const [app, icon] of Object.entries(icons)) {
+      if (!icon) continue;
+      if (icon.tile && icon.src) { state.glyphs[app] = await keyTile(icon.src, MARK_HUES[app]).catch(() => null); icon.src = null; }
+      else for (const key of ["src", "dark", "light"]) if (icon[key]) icon[key] = await shrink(icon[key]).catch(() => null);
+    }
+    state.icons = icons;
+    render();
+  } catch {}
+}
+// The title bar switches between light and dark; 跟随系统 stays in Settings.
+function schemeChanged() {
+  const toggle = $("theme-toggle"), dark = darkScheme();
+  toggle.classList.toggle("is-dark", dark);
+  toggle.title = dark ? "切换到浅色" : "切换到深色";
+  toggle.setAttribute("aria-label", toggle.title);
+  // Codex ships a light and a dark mark.
+  render();
+}
+$("theme-toggle").addEventListener("click", () => void applyTheme(darkScheme() ? "light" : "dark"));
+if (typeof matchMedia === "function") matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", schemeChanged);
+
+$("refresh").onclick = () => { queue(); desktops(); loadRelay(); void loadTitles(); void loadWaiting(); if (state.page === "setup") loadSetup(); };
 page("space");
 queue();
 desktops();
 void loadRelay();
 void loadSetup();
+void loadTitles();
+void loadWaiting();
+void loadIcons();
+setInterval(() => { if (!document.hidden) void loadTitles(); }, 3 * 60 * 1000);
 setInterval(() => { if (!document.hidden) void loadRelay(); }, 15000);
+setInterval(() => { if (!document.hidden) void loadWaiting(); }, 20000);
 setInterval(() => { if (!document.hidden) void queue(); }, 3000);
 setInterval(() => { if (!document.hidden && !locked()) desktops(); }, 60000);
 setInterval(() => { if (!document.hidden) renderNav(); }, 30000);
@@ -1480,7 +1632,7 @@ setInterval(() => { if (!document.hidden) renderNav(); }, 30000);
 // would show its last snapshot (possibly days old) until the next tick.
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  queue(); void maintenanceStatus(); void loadRelay(); renderNav();
+  queue(); void maintenanceStatus(); void loadRelay(); void loadWaiting(); renderNav();
   if (!locked()) desktops();
 });
 document.addEventListener("submit", (e) => {

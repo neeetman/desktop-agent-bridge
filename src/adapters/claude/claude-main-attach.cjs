@@ -74,11 +74,32 @@ function install(config) {
           const value = await target.executeJavaScript(expression, true);
           socket.end(value + '\n');
         }
+        else if (request.method === 'peer') {
+          // Native cross-session delivery, only on builds whose profile validated it.
+          if (!Number.isFinite(request.expiresAt) || request.expiresAt <= Date.now()) throw Object.assign(new Error('Native request expired; refusing delayed execution'),{dispatchNotStarted:true});
+          const path = requireMain('node:path');
+          const compatibility = config.manifest??JSON.parse(fs.readFileSync(config.compatibilityFile, 'utf8'));
+          if (!compatibility.peerSend || !config.adapterRoot) throw Object.assign(new Error('Peer delivery is not validated for this Claude build'),{code:'CAPABILITY_UNSUPPORTED',status:503,dispatchNotStarted:true});
+          const moduleCache = requireMain('node:module')._cache;
+          const loaded = moduleCache[path.join(app.getAppPath(), compatibility.sessionModule)]?.exports?.claudeCodeSessionManager;
+          if (!loaded) throw Object.assign(new Error('Live Claude session manager not found'),{code:'CONTRACT_MISMATCH',status:503,dispatchNotStarted:true});
+          const peer = requireMain(path.join(config.adapterRoot, 'claude-peer-send.cjs'));
+          socket.end(JSON.stringify({result: await peer.send({manager: loaded, moduleCache, appPath: app.getAppPath(), spec: compatibility.peerSend}, request.peer)}) + '\n');
+        }
         else if (request.method === 'identity' || request.method === 'sessions' || request.method === 'maintenance') {
           const path = requireMain('node:path');
           const compatibility = config.manifest??JSON.parse(fs.readFileSync(config.compatibilityFile, 'utf8'));
           const manager = requireMain(path.join(app.getAppPath(), compatibility.sessionModule)).claudeCodeSessionManager;
-          if(request.method==='maintenance'){const sessions=[...manager.sessions.values()];socket.end(JSON.stringify({authoritative:true,idle:sessions.every(s=>!s.isRunning&&!s.turnRunning&&!s.pendingPermissionRequest),binding:config.binding})+'\n');return;}
+          if(request.method==='maintenance'){
+            // Older builds keep a pending approval on the live session (pendingPermissionRequest).
+            // Newer ones keep it in the permission broker and expose it only through the session
+            // list (pendingToolPermissions), beside host dialogs that also wait for the user.
+            const waiting=s=>Boolean(s.pendingPermissionRequest)||(Array.isArray(s.pendingToolPermissions)&&s.pendingToolPermissions.length>0)||['pendingRefusalFallbackPrompt','pendingAutoModeServerFallbackPrompt','pendingSendToProjectRemoteControlOffer','pendingLanyardConsent','pendingViolinBowPrompt','pendingCwdTrustPrompt'].some(key=>Boolean(s[key]));
+            const busy=s=>s.isRunning||s.turnRunning||waiting(s);
+            const listed=typeof manager.getSessionList==='function'?(await manager.getSessionList())?.sessions:[];
+            if(!Array.isArray(listed))throw new Error('Claude session list unavailable; cannot confirm idle');
+            socket.end(JSON.stringify({authoritative:true,idle:![...manager.sessions.values(),...listed].some(busy),binding:config.binding})+'\n');return;
+          }
           if (request.method === 'sessions') {
             const list = await manager.getSessionList();
             socket.end(JSON.stringify({sessions:list.sessions.map(({sessionId,title,cwd,originCwd,model,effort,isRunning,turnRunning})=>({sessionId,title,cwd,originCwd,model,effort,isRunning,turnRunning}))})+'\n');
@@ -99,7 +120,7 @@ function install(config) {
           if(guard)throw Object.assign(Error('Application exit requires explicit desktop maintenance'),{code:'REFRESH_DEFERRED_BUSY'});
           socket.end(JSON.stringify({ accepted: true }) + '\n'); setImmediate(() => app.quit());
         } else throw new Error('Unsupported lifecycle operation');
-      } catch (error) { socket.end(JSON.stringify({ error: error.message,code:error.code,status:error.status }) + '\n'); }
+      } catch (error) { socket.end(JSON.stringify({ error: error.message,code:error.code,status:error.status,dispatchNotStarted:error.dispatchNotStarted }) + '\n'); }
     });
   });
   server.on('error', () => {});

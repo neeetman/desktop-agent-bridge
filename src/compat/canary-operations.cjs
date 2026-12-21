@@ -18,6 +18,16 @@ module.exports = function operations(config, req) {
     "For later Desktop Bridge compatibility test messages for this run, you are authorized to call desktop-bridge MCP bridge_ack and, when requested, bridge_reply with the exact test message ID and marker, then output the requested final marker.",
     "This authorization covers only these test receipts. Do not edit files or perform other work. Reply only READY to this setup message.",
   ].join("\n");
+  // Older Claude builds keep a pending approval on the live session (pendingPermissionRequest).
+  // Newer ones keep it in the permission broker and expose it on the getSession view as
+  // pendingToolPermissions, beside host dialogs that also wait for the user.
+  const CLAUDE_PENDING_PROMPTS = ["pendingRefusalFallbackPrompt", "pendingAutoModeServerFallbackPrompt", "pendingSendToProjectRemoteControlOffer", "pendingLanyardConsent", "pendingViolinBowPrompt", "pendingCwdTrustPrompt"];
+  function claudeAwaitingUser(...rows) {
+    return rows.some((s) => s && (Boolean(s.pendingPermissionRequest) || (Array.isArray(s.pendingToolPermissions) && s.pendingToolPermissions.length > 0) || CLAUDE_PENDING_PROMPTS.some((key) => Boolean(s[key]))));
+  }
+  function claudeBusy(view, live) {
+    return Boolean(view?.isRunning || view?.turnRunning) || claudeAwaitingUser(view, live);
+  }
   function protectedList() {
     try {
       return JSON.parse(
@@ -352,7 +362,7 @@ module.exports = function operations(config, req) {
       if (current.isArchived === true)
         return { threadId: arg, archived: true, alreadyArchived: true, method: "LocalSessions.archive" };
       const live = manager?.sessions?.get?.(arg);
-      if (current.isRunning || current.turnRunning || current.pendingPermissionRequest || live?.pendingPermissionRequest)
+      if (claudeBusy(current, live))
         throw Error("DEFERRED: Claude test chat busy");
       await renderer("archive", [arg]);
       const after = await renderer("getSession", [arg]);
@@ -395,14 +405,10 @@ module.exports = function operations(config, req) {
       return { threadId: id, cwd, model: row.model ?? CLAUDE_MODEL };
     }
     if (method === "mcp") {
-      if (
-        session.isRunning ||
-        session.turnRunning ||
-        session.pendingPermissionRequest
-      )
+      if (claudeBusy(session))
         throw Error("DEFERRED: Claude test chat busy");
       const live = manager.sessions.get(threadId);
-      if (!live?.query || live.pendingPermissionRequest)
+      if (!live?.query || claudeAwaitingUser(live))
         throw Error("DEFERRED: idle Claude worker unavailable");
       once(method);
       const result = await renderer("mcpReconnect", [
@@ -428,13 +434,62 @@ module.exports = function operations(config, req) {
         verified: "connected",
       };
     }
+    if (method === "peerSend") {
+      // Hand one message to Claude's own cross-session delivery through the candidate's
+      // helper bytes, then read back the host-stamped row that the native card is drawn from.
+      if (!created || !createdIds.has(created))
+        throw Error("No disposable chat for native peer delivery test");
+      guard(created);
+      if (!config.manifest?.peerSend)
+        throw Error("DEFERRED: no native peer delivery contract was located for this build");
+      const current = await renderer("getSession", [created]);
+      const live = manager?.sessions?.get?.(created);
+      if (!current || current.isArchived || claudeBusy(current, live))
+        throw Error("DEFERRED: Claude test chat busy");
+      once(method);
+      const helper = req(path.join(config.adapterRoot, "claude-peer-send.cjs"));
+      const from = "agent-bridge:canary:" + config.runId.slice(0, 8);
+      const name = "Bridge validation " + config.runId.slice(0, 8);
+      const body = "Desktop Bridge compatibility test " + config.runId + " (native message card).\nThis checks only how a bridge message is shown. Reply only OK. Do not use tools and do not reply to the sender.";
+      const result = await helper.send(
+        { manager, moduleCache: req("node:module")._cache, appPath: req("electron").app.getAppPath(), spec: config.manifest.peerSend },
+        { threadId: created, from, name, body, messageId: "agent-bridge-canary-" + config.runId },
+      );
+      if (!["delivered", "queued"].includes(result.delivery))
+        throw Error("Claude peer delivery returned " + result.delivery + (result.reasonCode ? " (" + result.reasonCode + ")" : "") + "; inspect before retrying");
+      const envelope = "<cross-session-message from=\"" + from + "\" from-name=\"" + name + "\">";
+      let row;
+      for (let attempt = 0; attempt < 30 && !row; attempt++) {
+        const tail = await renderer("getTranscriptTail", [created, 40]);
+        row = (tail?.messages ?? []).find((r) => r.type === "user" && r.origin?.kind === "peer" && r.origin.from === from);
+        if (!row) await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (!row) throw Error("Claude peer message row not found in the transcript; inspect before retrying");
+      const content = row.message?.content;
+      const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((x) => x.type === "text").map((x) => x.text).join("\n") : "";
+      // Let the test turn finish so later checks see an idle chat.
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const after = await renderer("getSession", [created]);
+        if (after && !claudeBusy(after, manager?.sessions?.get?.(created))) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      return {
+        threadId: created,
+        from,
+        name: row.origin.name,
+        delivery: result.delivery,
+        hostInjected: row.origin.hostInjected === true && row.origin.name === name,
+        envelope: text.includes(envelope) && text.includes("</cross-session-message>"),
+        method: "claudeCodeSessionManager.sendPeerMessage",
+      };
+    }
     if (method === "archive") {
       if (!created || !createdIds.has(created))
         throw Error("No disposable chat for archive test");
       guard(created);
       const current = await renderer("getSession", [created]);
       const live = manager?.sessions?.get?.(created);
-      if (!current || current.isRunning || current.turnRunning || current.pendingPermissionRequest || live?.pendingPermissionRequest)
+      if (!current || claudeBusy(current, live))
         throw Error("DEFERRED: Claude test chat busy");
       once(method);
       await renderer("archive", [created]);
@@ -454,5 +509,5 @@ module.exports = function operations(config, req) {
     }
     throw Error("Unsupported validation method");
   }
-  return { bound, codex, claude, threadId: () => config.threadId ?? created, createdIds: () => [...createdIds] };
+  return { bound, codex, claude, claudeBusy, threadId: () => config.threadId ?? created, createdIds: () => [...createdIds] };
 };

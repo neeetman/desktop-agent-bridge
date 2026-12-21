@@ -1,6 +1,6 @@
 // Automatic follow-up after desktop updates. The console owns the timer and the
 // notification surface; everything here is injected so it can run against fakes.
-import { unknownPair } from "./canary-watch.mjs";
+import { readOnly, unknownPair } from "./canary-watch.mjs";
 
 export const WATCH_POLICY = Object.freeze({
   retryAfterMs: 30 * 60000,
@@ -126,6 +126,71 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
   deps.notify(`${pair.unknown.join("、")} 新构建已自动适配`,
     Object.entries(attempt.activation).map(([n, a]) => `${n}: ${a.phase}`).join("；") + "。空闲时生效。" + cleanupNotice);
   return { action: "activated", attempt };
+}
+
+export const FETCH_POLICY = Object.freeze({ retryAfterMs: 30 * 60000, pruneEveryMs: 24 * 3600000 });
+
+export function pruneDue(prefs, now, policy = FETCH_POLICY) {
+  return !prefs.prunedAt || now - Date.parse(prefs.prunedAt) >= policy.pruneEveryMs;
+}
+
+/**
+ * Before any certification, look on GitHub for a package of each unknown
+ * build, and of each build attached only for reading. One look per build every
+ * 30 minutes; the person is told once per build. When GitHub has nothing for a
+ * build that is not attached at all, the closest validated adapter is tried once
+ * for reading only (deps.fallback), so its chats can at least be read.
+ * deps: doctor() -> {apps}, fetchShared(app) -> {status, profileId}, activate(app, id),
+ *       fallback(app) -> {profileId} (optional), notify(title, body), save(prefs), now(),
+ *       certifying (automatic certification on)
+ */
+export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
+  const now = deps.now(), apps = (await deps.doctor()).apps, results = [];
+  prefs.fetches ??= {};
+  for (const [app, row] of Object.entries(apps)) {
+    const hashes = row?.runningBuild?.hashes;
+    const unsupported = row?.code === "BUILD_UNSUPPORTED";
+    if (!(unsupported || readOnly(row)) || !hashes?.asarSha256) continue;
+    const key = app + ":" + hashes.asarSha256.slice(0, 16), previous = prefs.fetches[key];
+    if (previous?.done || (previous && now < (previous.nextAt ?? 0))) continue;
+    const name = app === "codex" ? "Codex" : app === "claude" ? "Claude" : app;
+    const record = { at: new Date(now).toISOString(), nextAt: now + policy.retryAfterMs };
+    let result;
+    try { result = await deps.fetchShared(app); }
+    catch (e) { prefs.fetches[key] = { ...record, status: "error", error: e.message }; deps.save(prefs); results.push({ app, status: "error" }); continue; }
+    if (result.status === "found") {
+      try {
+        await deps.activate(app, result.profileId);
+        prefs.fetches[key] = { ...record, status: "found", profileId: result.profileId, done: true };
+        deps.notify(`${name} 新版本已从 GitHub 获取适配包`, `${result.profileId}，空闲时生效。`);
+      } catch (e) {
+        prefs.fetches[key] = { ...record, status: "activation-failed", profileId: result.profileId, error: e.message, done: true };
+        deps.notify(`${name} 适配包已获取，但激活失败`, e.message.slice(0, 200));
+      }
+    } else {
+      prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false, fallback: previous?.fallback };
+      const entry = prefs.fetches[key];
+      // One read-only attempt per build; a failure is not retried on its own.
+      if (unsupported && deps.fallback && !entry.fallback) {
+        try {
+          const made = await deps.fallback(app);
+          await deps.activate(app, made.profileId);
+          entry.fallback = { status: "attached", profileId: made.profileId, at: record.at };
+        } catch (e) {
+          entry.fallback = { status: "failed", error: e.message.slice(0, 300), at: record.at };
+        }
+      }
+      if (!entry.notified) {
+        entry.notified = true;
+        const reading = entry.fallback?.status === "attached";
+        if (result.status === "needs-update") deps.notify(`${name} 新版本需要先更新本机代码`, "GitHub 上已有这个版本的适配包，但它对应的适配代码比本机新。git pull 后自动生效。" + (reading ? "在那之前只开读取。" : ""));
+        else if (result.status === "missing") deps.notify(`${name} 新版本还没有适配包`, (reading ? "已用最接近版本的适配包只开读取，发送等功能暂停。" : "") + (deps.certifying ? "将自动验收。" : "到「适配」页开始验收。"));
+      }
+    }
+    deps.save(prefs);
+    results.push({ app, status: result.status });
+  }
+  return results;
 }
 
 export const MCP_GAP_POLICY = Object.freeze({

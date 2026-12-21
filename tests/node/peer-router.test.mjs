@@ -15,7 +15,7 @@ function fixture() {
     return { thread: { status: { type: busy ? 'active' : 'idle' } },turns:nativeTurn?[{id:nativeTurn,status:'inProgress'}]:[] };
   };
   let healthNow=Date.parse('2026-11-01T00:00:00Z');
-  const router = new PeerRouter({ directory, backendRequest, pollMs: 1e9, healthOptions:{now:()=>healthNow}, skillState:()=>({state:'missing'}) });
+  const router = new PeerRouter({ directory, backendRequest, pollMs: 1e9, coalesce: null, healthOptions:{now:()=>healthNow}, skillState:()=>({state:'missing'}) });
   const tick = router.tick.bind(router); router.tick = async () => {};
   return { router, tick, sends, backendRequest, directory, advanceHealth(){healthNow+=30000;}, setBusy(value) { busy = value; }, setUnknown(value) { unknown = value; },setTask(value){taskStatus=value;},setTurn(value){nativeTurn=value;}, close() { router.close(); fs.rmSync(directory, { recursive: true, force: true }); } };
 }
@@ -473,7 +473,7 @@ test('Codex remote-control/ssh/wsl threads accept bridge_send, track remote turn
     }
     return {thread: {id: route.split('/').at(-1), kind: app, hostId: 'local', status: {type: 'idle'}}, turns: []};
   };
-  const router = new PeerRouter({directory, backendRequest, pollMs: 1e9, skillState: () => ({state: 'missing'})});
+  const router = new PeerRouter({directory, backendRequest, pollMs: 1e9, coalesce: null, skillState: () => ({state: 'missing'})});
   const tick = router.tick.bind(router);
   router.tick = async () => {};
   try {
@@ -607,4 +607,100 @@ test('a message and its reply are deleted together or not at all', async t => {
   const applied = f.router.deleteMessages({ messageIds: [answer.id], apply: true });
   assert.equal(applied.deleted, 2);
   assert.equal(f.router.state.messages[question.id], undefined); assert.equal(f.router.state.messages[answer.id], undefined);
+});
+
+test('a burst of notifications from one chat reaches the recipient as one input; each keeps its ID and ack', async () => {
+  const f = fixture();
+  try {
+    f.router.coalesce = { quietMs: 60000, maxHoldMs: 120000, maxMessages: 20 };
+    const first = await f.router.send({ from, to, text: 'step 1 done', expectReply: false });
+    await f.tick();
+    assert.equal(f.sends.length, 1, 'the first message of a burst goes out at once');
+    const rest = [];
+    for (const text of ['step 2 done', 'step 3 done', 'step 3 done']) rest.push(await f.router.send({ from, to, text, expectReply: false }));
+    await f.tick();
+    assert.equal(f.sends.length, 1, 'the follow-ups wait for the sender to go quiet');
+    for (const m of rest) assert.equal(f.router.state.jobs[m.id].status, 'queued');
+    // Quiet long enough: one input carries all three, in order, under a batch header.
+    for (const m of rest) m.createdAt = new Date(Date.now() - 61000).toISOString();
+    f.router.lastPairDispatch.clear();
+    await f.tick();
+    assert.equal(f.sends.length, 2);
+    const prompt = f.sends[1].body.prompt;
+    const header = JSON.parse(prompt.slice('[bridge '.length, prompt.indexOf(']\n')));
+    assert.equal(header.kind, 'batch');
+    assert.deepEqual(header.messageIds, rest.map(m => m.id));
+    assert.ok(prompt.indexOf('step 2 done') < prompt.indexOf('step 3 done'));
+    assert.match(f.sends[1].key, new RegExp(rest[0].id));
+    // Followers mirror the native task of the message that carried them (here it completes at once).
+    const lead = f.router.state.jobs[rest[0].id];
+    for (const m of rest) {
+      assert.equal(f.router.state.jobs[m.id].status, lead.status);
+      assert.equal(f.router.state.jobs[m.id].taskId, lead.taskId);
+      assert.ok(f.router.state.messages[m.id].deliveredAt);
+    }
+    assert.equal(f.router.state.messages[rest[1].id].batchedWith, rest[0].id);
+    // One ack call covers the whole batch.
+    const acked = await f.router.acknowledge({ from: to, messageIds: rest.map(m => m.id) });
+    assert.equal(acked.acknowledged, 3);
+    for (const m of rest) assert.equal(f.router.state.messages[m.id].consumption.status, 'acknowledged');
+    for (const m of rest) assert.equal(f.router.state.jobs[m.id].status, 'completed');
+    assert.equal(f.router.state.jobs[first.id].status, 'completed');
+    // A request queued behind held notifications flushes them first, so order is kept.
+    const notes = [await f.router.send({ from, to, text: 'note 1', expectReply: false }), await f.router.send({ from, to, text: 'note 2', expectReply: false })];
+    const ask = await f.router.send({ from, to, text: 'please review', expectReply: true });
+    await f.tick();
+    assert.equal(f.sends.length, 3); assert.match(f.sends[2].body.prompt, /note 1[\s\S]*note 2/);
+    await f.tick();
+    assert.equal(f.sends.length, 4); assert.match(f.sends[3].body.prompt, /please review/);
+    assert.notEqual(f.router.state.jobs[ask.id].status, 'queued');
+    for (const m of notes) assert.equal(f.router.state.jobs[m.id].status, 'completed');
+  } finally { f.close(); }
+});
+
+test('one bridge_reply text can answer several requests from the same chat', async () => {
+  const f = fixture();
+  try {
+    const asks = [];
+    for (const text of ['check A', 'check B']) asks.push(await f.router.send({ from, to, text, expectReply: true }));
+    await f.tick();
+    const result = await f.router.reply({ from: to, messageIds: [...asks.map(m => m.id), 'missing-id'], text: 'both fine' });
+    assert.equal(result.replied, 2);
+    assert.equal(result.results.at(-1).status, 404);
+    for (const m of asks) {
+      const original = f.router.state.messages[m.id];
+      assert.equal(original.status, 'replied');
+      assert.equal(f.router.state.messages[original.replyMessageId].replyTo, m.id);
+    }
+    await assert.rejects(f.router.reply({ from: to, messageIds: [], text: 'x' }), /1 to 50/);
+  } finally { f.close(); }
+});
+
+test('batch followers catch up with their lead after a restart, and never outlive a missing lead', async () => {
+  const f = fixture();
+  try {
+    f.router.coalesce = { quietMs: 60000, maxHoldMs: 120000, maxMessages: 20 };
+    f.router.lastPairDispatch.set(`|${from.app}:${from.threadId}>${to.app}:${to.threadId}`, Date.now());
+    const notes = [];
+    for (const text of ['a', 'b', 'c']) notes.push(await f.router.send({ from, to, text, expectReply: false }));
+    for (const m of notes) m.createdAt = new Date(Date.now() - 61000).toISOString();
+    f.router.lastPairDispatch.clear();
+    await f.tick();
+    const [lead, ...followers] = notes.map(m => f.router.state.jobs[m.id]);
+    assert.deepEqual(lead.batch, notes.map(m => m.id));
+    // Simulate a stop after the lead's state was stored but before the copy to its followers.
+    for (const job of followers) { job.status = 'dispatching'; delete job.taskId; }
+    await f.router.save(); f.router.close();
+    const restored = new PeerRouter({ directory: f.directory, backendRequest: f.backendRequest, pollMs: 1e9, coalesce: null });
+    try {
+      await restored.tick();
+      for (const job of followers) assert.equal(restored.state.jobs[job.id].status, restored.state.jobs[lead.id].status);
+      assert.equal(restored.state.jobs[followers[0].id].taskId, restored.state.jobs[lead.id].taskId);
+      // A follower whose lead record is gone is not left dispatching forever.
+      restored.state.jobs[followers[1].id].status = 'dispatching';
+      delete restored.state.jobs[lead.id];
+      await restored.tick();
+      assert.equal(restored.state.jobs[followers[1].id].status, 'unknown');
+    } finally { restored.close(); }
+  } finally { try { f.close(); } catch {} }
 });

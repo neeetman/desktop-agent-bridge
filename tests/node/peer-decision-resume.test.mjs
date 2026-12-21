@@ -66,3 +66,45 @@ test('a peer answer resumes the exact paused callback task ahead of old notifica
   router.close();router=makeRouter();await tick();await tick();assert.equal(sentThreads.filter(id=>id==='other-worker').length,attempts);
  }finally{router.close();await bridge.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
+
+test('a peer answer the desktop refuses before sending records the reason and leaves the callback open',async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'peer-decision-refused-'));
+ let sends=0;
+ const tools={callerThread:'controller',keepsThreadModel:true,close(){},async call(name,args){
+  if(name==='create_thread')return {threadId:'worker',hostId:'local'};
+  if(name==='read_thread')return {thread:{status:{type:'idle'}},turns:[]};
+  if(name==='send_message_to_thread'){sends++;throw Object.assign(Error('Desktop refused the input'),{status:400,dispatchNotStarted:true});}
+  throw Error(name);
+ }};
+ const bridge=await startBridge({tools,stateDir:path.join(directory,'backend'),port:0,enableIpc:false,pollMs:1e9});
+ const request=async(route,method='GET',body)=>{
+  const response=await fetch(bridge.baseUrl+route,{method,headers:{Authorization:'Bearer '+bridge.token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+  const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error),{status:response.status,code:result.code});return result;
+ };
+ const backendRequest=async(app,route,method,body)=>app==='claude'?{settings:{},thread:{status:{type:'active'}}}:request(route,method,body);
+ const router=new PeerRouter({directory:path.join(directory,'router'),backendRequest,pollMs:1e9});router.tick=async()=>{};
+ const worker={app:'codex',threadId:'worker'},supervisor={app:'claude',threadId:'supervisor'};
+ try{
+  const task=await request('/v1/tasks','POST',{prompt:'work',model:'neon'});
+  const callback=await request('/v1/inbox','POST',{taskId:task.id,messageId:'callback',kind:'decision',question:'q',options:['A','B']});
+  const peer=await router.requestDecision({from:worker,to:supervisor,question:`Escalating callback ${callback.decisionId}`,options:['A','B']});
+  const answerId=(await router.answerDecision({from:supervisor,decisionId:peer.id,answer:'B',context:'chosen direction'})).answerMessageId;
+  await PeerRouter.prototype.tick.call(router);
+  assert.equal(sends,1);
+  const answer=router.state.jobs[answerId];
+  assert.equal(answer.status,'failed');assert.equal(answer.error,'Desktop refused the input');
+  assert.equal(bridge.state.decisions[callback.decisionId].status,'pending');
+  assert.equal(bridge.state.tasks[task.id].status,'awaiting_decision');
+  // The router reopens its own decision too: the same answer goes out again under a
+  // new message ID, and nothing was resent on its own.
+  assert.equal(router.state.decisions[peer.id].status,'pending');
+  assert.equal(router.state.decisions[peer.id].lastUndelivered.error,'Desktop refused the input');
+  await PeerRouter.prototype.tick.call(router);assert.equal(sends,1);
+  const again=await router.answerDecision({from:supervisor,decisionId:peer.id,answer:'B',context:'chosen direction'});
+  const againId=again.answerMessageId;
+  assert.notEqual(againId,answerId);assert.equal(again.status,'answered');
+  await PeerRouter.prototype.tick.call(router);
+  assert.equal(sends,2);assert.equal(router.state.jobs[againId].status,'failed');
+  assert.equal(router.state.decisions[peer.id].reopenCount,2);
+ }finally{router.close();await bridge.close();fs.rmSync(directory,{recursive:true,force:true});}
+});

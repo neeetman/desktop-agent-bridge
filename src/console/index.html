@@ -25,6 +25,10 @@
       <div class="top-actions">
         <span class="checked" id="checked-at"></span>
         <button class="icon-button" id="refresh" title="刷新" aria-label="刷新"><i data-icon="refresh"></i></button>
+        <button class="icon-button theme-toggle" id="theme-toggle" title="切换主题" aria-label="切换主题">
+          <svg viewBox="0 0 24 24" class="sun" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+          <svg viewBox="0 0 24 24" class="moon" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+        </button>
         <button class="icon-button" data-page="settings" title="设置" aria-label="设置"><i data-icon="gear"></i></button>
       </div>
       <div class="caption-controls" role="group" aria-label="窗口控制">
@@ -47,20 +51,33 @@
     </div>
 
     <main class="stage">
-      <section class="space-wrap" aria-label="协作空间：机器、会话和它们之间的消息">
-        <div id="space" class="space"></div>
-        <div class="legend" aria-hidden="true">
-          <span><i class="key wire"></i>本机在途</span>
-          <span><i class="key remote"></i>跨机在途</span>
-          <span><i class="key bad"></i>需检查</span>
-          <span><i class="key dot"></i>圆点停在线上的位置就是消息所处的阶段</span>
-          <span>只画在途和需检查的消息；点一个会话可看它最近的往来</span>
+      <section class="card a-map" aria-label="蜂巢盘：机器、应用和它们之间的往来">
+        <header class="map-head"><b id="headline"></b><span id="level-hint" class="muted small"></span></header>
+        <div class="hive-wrap" id="hive-wrap">
+          <svg id="hive" class="hive" role="group" aria-label="蜂巢盘"></svg>
+          <button class="fit-button" id="hive-fit" title="全部显示" aria-label="全部显示">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/></svg>
+          </button>
         </div>
       </section>
-      <aside id="inspector" class="inspector" aria-label="检查器" aria-live="polite"></aside>
+      <section class="card a-doing" aria-labelledby="doing-title">
+        <header class="card-head"><h2 id="doing-title">正在进行</h2><span class="count" id="doing-count"></span></header>
+        <div class="card-body" id="doing"></div>
+      </section>
+      <section class="card a-feed" aria-labelledby="feed-title">
+        <header class="card-head"><h2 id="feed-title">动态</h2><span class="muted small" id="feed-scope"></span></header>
+        <div class="card-body" id="feed"></div>
+      </section>
+      <aside class="a-aside">
+        <section class="card asks-card" aria-labelledby="asks-title">
+          <header class="card-head"><h2 id="asks-title">等你决定</h2><span class="count accent" id="ask-count"></span></header>
+          <div class="card-body" id="asks"></div>
+        </section>
+        <section class="card detail-card">
+          <div id="inspector" class="card-body inspector" aria-label="详情" aria-live="polite"></div>
+        </section>
+      </aside>
     </main>
-
-    <footer class="belt" id="belt" aria-label="消息所处的阶段"></footer>
 
     <div id="scrim" class="scrim" hidden></div>
     <aside id="sheet" class="sheet" hidden aria-labelledby="page-title">
@@ -135,31 +152,11 @@
         <section data-view="compat" hidden>
           <div id="packages" class="stack"></div>
           <section class="panel" id="certify-panel">
-            <div class="panel-head">
-              <div><h2>未知版本：生成与验收</h2>
-                <p class="muted">在隔离目录自动创建一次性 Codex 和 Claude 测试会话，验证消息回执、权限、MCP 重载与会话归档，结束后自动归档测试会话。适配包只启用通过的能力，会话 ID 记录在报告里。</p></div>
-            </div>
-            <form id="certify-form" class="inline-form">
-              <label>目标应用<select id="certify-app"></select></label>
-              <button class="primary">开始验收</button>
-              <span id="certify-result" class="muted" role="status"></span>
-            </form>
-            <ul class="checklist">
-              <li>MCP 重载是全局操作：所有已加载会话都需空闲，且不能有受保护会话，否则 MCP 检查会被推迟。</li>
-              <li>验收期间不要更新桌面，否则结果作废。</li>
-            </ul>
             <label class="row-setting" for="canary-watch">
-              <span><strong>检测到未知构建时自动验收</strong><small>控制台运行期间每分钟检查一次，每组构建指纹只尝试一次</small></span>
+              <span><strong>GitHub 上没有时自动验收</strong><small>遇到新版本时先从 GitHub 获取这个版本的适配包；没有时自动创建一次性测试会话验收，通过后空闲时切换</small></span>
               <input class="switch" id="canary-watch" type="checkbox" role="switch" />
             </label>
             <p id="canary-watch-status" class="muted small" role="status"></p>
-          </section>
-          <section class="panel flush">
-            <div class="panel-head padded"><h2>已安装适配包</h2><span class="muted" id="profile-count"></span></div>
-            <table class="table compact">
-              <thead><tr><th>适配包</th><th>应用</th><th>版本</th><th>能力</th></tr></thead>
-              <tbody id="profiles"></tbody>
-            </table>
           </section>
         </section>
 
@@ -228,6 +225,14 @@
             </div>
           </section>
           <section class="panel">
+            <div class="panel-head"><h2>本机</h2></div>
+            <form class="row-setting" id="node-name-form" autocomplete="off">
+              <span><strong>本机名称</strong><small id="node-name-note">其他机器和中继里显示的名字</small></span>
+              <input type="text" id="node-name" maxlength="64" spellcheck="false" aria-label="本机名称" disabled />
+              <button class="secondary" id="node-name-save" type="submit" disabled>改名</button>
+            </form>
+          </section>
+          <section class="panel">
             <div class="panel-head"><h2>启动与后台</h2></div>
             <label class="row-setting" for="login-startup">
               <span><strong>登录 Windows 时打开控制台</strong><small id="startup-note">进入 Windows 后显示本机工作区</small></span>
@@ -245,7 +250,8 @@
       </div>
     </aside>
     <script src="bridge-tauri.js"></script>
-    <script src="space-model.js"></script>
+    <script src="hive-model.js"></script>
+    <script src="hive-view.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

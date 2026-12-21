@@ -14,6 +14,9 @@ const target = path.join(root, "runtime", "console-shell", "target");
 const output = path.resolve(process.argv[2] ?? path.join(root, "runtime", "windows", "console-shell"));
 const home = path.join(os.homedir(), ".cargo", "bin", "cargo.exe");
 const cargo = process.env.CARGO || (spawnSync("cargo", ["--version"], { windowsHide: true }).status === 0 ? "cargo" : home);
+// The window and tray icon are compiled into the crate, and cargo does not notice when only
+// icons/icon.ico changed; rebuilding just this crate (not its dependencies) picks it up.
+spawnSync(cargo, ["clean", "--release", "--package", "bridge-console", "--target-dir", target], { cwd: crate, stdio: "inherit", windowsHide: true });
 const built = spawnSync(cargo, ["build", "--release", "--locked", "--target-dir", target], { cwd: crate, stdio: "inherit", windowsHide: true });
 if (built.error) throw Error("Rust (cargo) is required to build the console host: " + built.error.message);
 if (built.status !== 0) process.exit(built.status ?? 1);

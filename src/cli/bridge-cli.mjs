@@ -85,6 +85,7 @@ export async function relayCommand(args,{directory=sourcePath(ROOT,'runtime/rela
   if(args[2]==='status')return controller.status();
   if(args[2]==='mesh')return controller.createMesh({token:env.RELAY_MESH_TOKEN,links:options(args,'--link')});
   if(args[2]==='add')return controller.addNodes({links:options(args,'--link')});
+  if(args[2]==='rename')return controller.renameNode({node:required(args,'--node'),name:required(args,'--name')});
   if(args[2]==='revoke'){if(!args.includes('--yes'))throw compatError('CONFIRMATION_REQUIRED','revoking removes the machine from the mesh for good; rerun with --yes',{status:400});return controller.revoke({names:options(args,'--node')});}
   throw compatError('INVALID_ARGUMENT','Unknown relay controller command',{status:400});
  }
@@ -134,6 +135,16 @@ export async function main(args){
    }
   }else if(args[0]==='compat'){
    if(args[1]==='list')result={profiles:coordinator.profiles().map(({profile})=>({id:profile.id,app:profile.app,version:profile.packageVersion,revoked:profile.revoked,adapterDigest:profile.adapterDigest,capabilities:profile.capabilities}))};
+   else if(args[1]==='prune'){const {prune}=await import('../compat/shared-packages.mjs');result=await prune(coordinator);}
+   else if(args[1]==='fetch'){
+    if(!app)throw compatError('INVALID_ARGUMENT','--app is required');
+    const {findShared,importShared}=await import('../compat/shared-packages.mjs');
+    const row=(await coordinator.doctor(app)).apps[app];
+    const {readOnly}=await import('../compat/canary-watch.mjs');
+    // A build attached only for reading still looks for its real package.
+    if(row.profileId&&!readOnly(row))result={status:'supported',profileId:row.profileId};
+    else{const found=await findShared(app,row.runningBuild?.hashes);result=found.status==='found'?{...found,profile:undefined,profileId:found.profile.id,...await importShared(coordinator,found.profile)}:found;}
+   }
    else if(args[1]==='import'){if(!args[2])throw compatError('INVALID_ARGUMENT','A local package directory is required');result=await coordinator.importPackage(args[2]);}
    else {
     if(!app)throw compatError('INVALID_ARGUMENT','--app is required');
@@ -142,6 +153,13 @@ export async function main(args){
       const {discover}=await import('../compat/discover.mjs');
       const {folder,contract,profile}=await discover(app);
       result={stage:'candidate',folder,contract,profileId:profile.id};
+    }else if(args[1]==='fallback'){
+      // Read-only use of the closest validated adapter, for a build with no package anywhere.
+      const row=(await coordinator.doctor(app)).apps[app];
+      if(row.code!=='BUILD_UNSUPPORTED')throw compatError('INVALID_ARGUMENT','fallback is only for a build without a validated package');
+      const {readFallback}=await import('../compat/certify.mjs');
+      const made=await readFallback(app);
+      result={...made,...await coordinator.importPackage(made.package)};
     }else if(args[1]==='certify'){
       const {certify}=await import('../compat/certify.mjs');
       result=await certify(app,{codex:option(args,'--codex-thread'),claude:option(args,'--claude-thread')});
@@ -162,7 +180,7 @@ export async function main(args){
   }else if(args[0]==='install'){
    if(process.platform!=='win32')throw compatError('UNSUPPORTED_PLATFORM','Desktop installation requires Windows');
    const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',sourcePath(ROOT,'install.ps1'),...args.slice(1)],{stdio:'inherit',windowsHide:true});process.exitCode=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('exit',resolve);});return;
-  }else result={name:'@neeetman/desktop-agent-bridge',commands:['console','doctor [--app codex|claude|antigravity] [--probe]','compat list','compat discover --app <app>','compat certify --app <app> --codex-thread <uuid> --claude-thread <local_uuid>','compat import <local-directory>','compat plan --app <app> [--profile <id>]','compat activate --app <app> --profile <id> --when-idle','compat rollback --app <app>','compat recover --app <app>','install <PowerShell installer arguments>','script-caller setup --name <name> --project <abs-path> [--project ...] --max-per-hour <n> --authorization <owner statement> [--rotate]','script-caller list','script-caller remove --name <name>','script create-task --caller <name> --title <title> --prompt-file <file> --idempotency-key <key> [--project <abs-path>] [--model <id>] [--effort <level>]','messages delete <message-id...> [--include-unacknowledged] [--reason <text>] [--apply]','messages prune --older-than-days <n> [--thread <app>:<threadId>] [--include-unacknowledged] [--reason <text>] [--apply]','relay init --name <machine-name> --relay <wss-url> --origin <https-origin>','relay enroll','relay status','relay reset --yes','relay controller create --name <name>','relay controller mesh --link <enroll-link> [--link ...]  (RELAY_MESH_TOKEN in the environment)','relay controller add --link <enroll-link> [--link ...]','relay controller revoke --node <name> --yes','relay controller status','relay access list','relay access set --controller <name|id> --level owner|peer|none']};
+  }else result={name:'@neeetman/desktop-agent-bridge',commands:['console','doctor [--app codex|claude|antigravity] [--probe]','compat list','compat fetch --app <app>','compat fallback --app <app>','compat prune','compat discover --app <app>','compat certify --app <app> --codex-thread <uuid> --claude-thread <local_uuid>','compat import <local-directory>','compat plan --app <app> [--profile <id>]','compat activate --app <app> --profile <id> --when-idle','compat rollback --app <app>','compat recover --app <app>','install <PowerShell installer arguments>','script-caller setup --name <name> --project <abs-path> [--project ...] --max-per-hour <n> --authorization <owner statement> [--rotate]','script-caller list','script-caller remove --name <name>','script create-task --caller <name> --title <title> --prompt-file <file> --idempotency-key <key> [--project <abs-path>] [--model <id>] [--effort <level>]','messages delete <message-id...> [--include-unacknowledged] [--reason <text>] [--apply]','messages prune --older-than-days <n> [--thread <app>:<threadId>] [--include-unacknowledged] [--reason <text>] [--apply]','relay init --name <machine-name> --relay <wss-url> --origin <https-origin>','relay enroll','relay status','relay reset --yes','relay controller create --name <name>','relay controller mesh --link <enroll-link> [--link ...]  (RELAY_MESH_TOKEN in the environment)','relay controller add --link <enroll-link> [--link ...]','relay controller revoke --node <name> --yes','relay controller status','relay access list','relay access set --controller <name|id> --level owner|peer|none']};
   console.log(JSON.stringify(result,null,2));
  }catch(error){console.error(JSON.stringify({error:error.message,code:error.code??'BRIDGE_ERROR',dispatchNotStarted:error.dispatchNotStarted??false,...(error.status?{httpStatus:error.status}:{}),...(error.retryAfterSeconds?{retryAfterSeconds:error.retryAfterSeconds}:{})}));process.exitCode=1;}
 }

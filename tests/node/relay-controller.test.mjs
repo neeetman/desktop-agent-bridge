@@ -54,8 +54,18 @@ test('a software controller creates the mesh, adds machines later, survives a re
     // A revoked identity cannot be added back.
     await assert.rejects(reloaded.addNodes({ links: [laptop.link] }), /revoked/);
 
+    // Renaming keeps the machine's id and keys; the new name is a new signed roster version.
+    const deskId = roster.nodes[0].nodeId;
+    await assert.rejects(reloaded.renameNode({ node: 'desk', name: 'bad name' }), /letters, digits/);
+    await assert.rejects(reloaded.renameNode({ node: 'desk', name: 'desk-soft' }), /already uses the name/);
+    await assert.rejects(reloaded.renameNode({ node: 'nobody', name: 'x' }), /not a machine/);
+    const renamed = await relayCommand(['relay', 'controller', 'rename', '--node', deskId, '--name', 'studio-pc'], { directory: root, protector: plainProtector });
+    assert.equal(renamed.version, 4);
+    const after = (await verifyChain(reloaded.chain())).roster;
+    assert.deepEqual(after.nodes.map(n => [n.nodeId, n.name]), [[deskId, 'studio-pc']]);
+
     const status = await relayCommand(['relay', 'controller', 'status'], { directory: root, protector: plainProtector });
-    assert.equal(status.version, 3); assert.equal(status.controller.kind, 'soft');
+    assert.equal(status.version, 4); assert.equal(status.controller.kind, 'soft');
     assert.ok(!JSON.stringify(status).includes('pkcs8') && !JSON.stringify(status).includes('secret'));
     await assert.rejects(relayCommand(['relay', 'controller', 'revoke', '--node', 'desk'], { directory: root, protector: plainProtector }), e => e.code === 'CONFIRMATION_REQUIRED');
   } finally {

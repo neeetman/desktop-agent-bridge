@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -201,8 +201,9 @@ fn only(window: &WebviewWindow, label: &str) -> Result<(), String> {
 
 /// Data methods the main page may call. The sidecar checks the name again.
 const METHODS: &[&str] = &[
-    "queue", "delete-message", "maintenance", "desktops", "relay", "relay-exposure",
+    "queue", "delete-message", "maintenance", "desktops", "relay", "relay-exposure", "relay-rename",
     "message-detail", "update", "certify", "setup", "canary-watch", "review-message",
+    "threads", "previews", "icons",
 ];
 
 #[tauri::command]
@@ -434,11 +435,28 @@ fn show_tray_panel(app: &AppHandle, cursor: PhysicalPosition<f64>) {
     }
     let _ = panel.show();
     let _ = panel.set_focus();
+    // Right after a tray click Windows hands focus back to the taskbar, and the web view
+    // takes focus from its own window: both look like a click elsewhere. Focus lost in the
+    // first moments is taken back; later the panel closes only if focus stays away.
+    let shown = Instant::now();
     let closing = panel.clone();
     panel.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Focused(false)) {
-            let _ = closing.close();
+        if !matches!(event, WindowEvent::Focused(false)) {
+            return;
         }
+        let panel = closing.clone();
+        let early = shown.elapsed() < Duration::from_millis(800);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(if early { 60 } else { 150 })).await;
+            if panel.is_focused().unwrap_or(false) {
+                return;
+            }
+            if early {
+                let _ = panel.set_focus();
+            } else {
+                let _ = panel.close();
+            }
+        });
     });
     let request = app.state::<Shell>().tray_request.fetch_add(1, Ordering::Relaxed) + 1;
     let app = app.clone();

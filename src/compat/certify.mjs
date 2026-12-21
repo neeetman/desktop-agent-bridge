@@ -714,3 +714,52 @@ export async function certify(app, threads = {}) {
     });
   }
 }
+
+// When nobody has validated a build, the closest validated adapter may still read it.
+// The candidate must pass discovery (every entry point found, V8 exports present) and
+// one live probe that only reads: Claude's session list and session methods, or the
+// Codex connection and conversation manager. The package it yields carries "read"
+// alone, so sending, creating chats and permission changes stay blocked until a real
+// validation passes or a package for this exact build appears on GitHub.
+const READ_PROBE_MS = 2 * 60 * 1000;
+export async function readFallback(app, { service = coordinator, discoverBuild = discover, open = openChannel, check = assertBuild,
+  lock = path.join(router, "canary", "runner.json") } = {}) {
+  if (!["codex", "claude"].includes(app)) throw Error("Unsupported desktop");
+  const runId = randomUUID();
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  await service.locked(() => {
+    const owner = readJson(lock, null);
+    if (owner && owner.expiresAt > Date.now() && service.alive(owner.pid))
+      throw Error("Another validation is in progress");
+    atomicJson(lock, { runId, expiresAt: Date.now() + READ_PROBE_MS, pid: process.pid });
+  });
+  let channel;
+  try {
+    const candidate = await discoverBuild(app);
+    channel = await open(candidate, undefined, runId, READ_PROBE_MS);
+    const probe = await channel.call("probe");
+    if (!probe?.connected) throw Error(app + " read probe failed");
+    await check(candidate);
+    const p = candidate.profile;
+    if (adapterDigest(candidate.adapterRoot, p.adapterFiles) !== p.adapterDigest)
+      throw Error("Candidate adapter changed during the read probe");
+    if (app === "claude" && probe.version) p.manifests.claude.desktopVersion = probe.version;
+    p.id = p.id.replace(/-candidate$/, "-read-" + runId.slice(0, 8));
+    p.coreApiVersion = 1;
+    p.capabilities = ["read"];
+    p.evidence = {
+      baseline: "Structural match and one live read-only probe; not validated for sending",
+      stage: "read-verified",
+      runId,
+      seed: p.evidence.seed,
+      probe: { connected: true, at: new Date().toISOString(), ...(probe.version ? { version: probe.version } : {}), ...(probe.transport ? { transport: probe.transport } : {}) },
+    };
+    atomicJson(path.join(candidate.folder, "profile.json"), p);
+    return { package: candidate.folder, profileId: p.id, seed: p.evidence.seed };
+  } finally {
+    channel?.close();
+    await service.locked(() => {
+      if (readJson(lock, null)?.runId === runId) fs.rmSync(lock, { force: true });
+    });
+  }
+}

@@ -27,6 +27,7 @@
     messageDetail: (id) => call("message-detail", id),
     relay: () => call("relay"),
     relayExposure: (action, draft, revision) => call("relay-exposure", action, draft, revision),
+    relayRename: (name) => call("relay-rename", name),
     desktops: () => call("desktops"),
     maintenance: () => call("maintenance"),
     certify: (app) => call("certify", app),
@@ -39,6 +40,9 @@
     copy: (value) => invoke("copy_text", { value }),
     reviewMessage: (id, action, outcome, note) => call("review-message", id, action, outcome, note),
     deleteMessage: (id) => call("delete-message", id),
+    threads: (...args) => call("threads", ...args),
+    previews: (ids) => call("previews", ids),
+    icons: () => call("icons"),
   };
   // The frameless window has no native caption: the title bar drags and double-click zooms.
   window.addEventListener("DOMContentLoaded", () => {

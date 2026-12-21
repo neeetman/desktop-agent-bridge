@@ -10,6 +10,9 @@ import {
   coordinator,
   ROOT,
 } from "./compatibility.mjs";
+import { generated } from "./capability-checks.mjs";
+
+const PEER_HELPER = "claude-peer-send.cjs";
 
 function* chunks(file) {
   const header = Buffer.alloc(16);
@@ -154,12 +157,62 @@ export function verifyV8Exports(peFile, required = REQUIRED_V8_EXPORTS) {
     fs.closeSync(fd);
   }
 }
+// Claude's own send_message tool builds a peer message as
+//   body = M.v(N.c(text)); envelope = N.o(from, name, body);
+//   manager.sendPeerMessage(target, envelope, {origin: {kind: "peer", ..., body}})
+// Follow that call site to the modules and exports the bridge must reuse. Anything
+// other than exactly one such site leaves peerSend out of the candidate.
+export function locatePeer(files) {
+  const hits = [];
+  for (const [file, source] of files) {
+    if (!source.includes("sendPeerMessage(") || !source.includes('kind:"peer"')) continue;
+    const tree = parse(source, { ecmaVersion: "latest", sourceType: "commonjs" });
+    const aliases = new Map();
+    simple(tree, {
+      VariableDeclarator(n) {
+        const init = n.init;
+        if (n.id.type === "Identifier" && init?.type === "CallExpression" && init.callee.name === "require" &&
+            typeof init.arguments[0]?.value === "string" && init.arguments[0].value.startsWith("./"))
+          aliases.set(n.id.name, path.posix.join(path.posix.dirname(file), init.arguments[0].value));
+      },
+    });
+    const member = (node) => node?.type === "CallExpression" && node.callee.type === "MemberExpression" &&
+      node.callee.object.type === "Identifier" && node.callee.property.type === "Identifier" && !node.callee.computed
+      ? { object: node.callee.object.name, property: node.callee.property.name } : null;
+    ancestor(tree, {
+      CallExpression(n, parents) {
+        if (member(n)?.property !== "sendPeerMessage" || n.arguments.length !== 3 || n.arguments[1].type !== "Identifier") return;
+        const origin = n.arguments[2].type === "ObjectExpression" &&
+          n.arguments[2].properties.find((x) => x.key?.name === "origin")?.value;
+        if (origin?.type !== "ObjectExpression" ||
+            !origin.properties.some((x) => x.key?.name === "kind" && x.value.value === "peer")) return;
+        const originBody = origin.properties.find((x) => x.key?.name === "body")?.value;
+        const scope = parents.findLast((x) => /Function/.test(x.type) && x !== n);
+        if (!scope) return;
+        const declared = new Map();
+        simple(scope.body, { VariableDeclarator(d) { if (d.id.type === "Identifier") declared.set(d.id.name, d.init); } });
+        const envelope = declared.get(n.arguments[1].name), build = member(envelope);
+        if (!build || envelope.arguments.length !== 3 || envelope.arguments[2].type !== "Identifier") return;
+        const bodyName = envelope.arguments[2].name;
+        if (originBody?.type !== "Identifier" || originBody.name !== bodyName) return;
+        const bodyInit = declared.get(bodyName), mention = member(bodyInit), escape = member(bodyInit?.arguments?.[0]);
+        if (!mention || !escape || escape.object !== build.object) return;
+        const envelopeModule = aliases.get(build.object), mentionModule = aliases.get(mention.object);
+        if (!envelopeModule || !mentionModule) return;
+        hits.push({ envelopeModule, buildExport: build.property, escapeExport: escape.property, mentionModule, mentionExport: mention.property });
+      },
+    });
+  }
+  return hits.length === 1 ? hits[0] : null;
+}
 const memberName = (m) =>
   m.key?.type === "PrivateIdentifier" ? null : (m.key?.name ?? m.key?.value);
 
 export function locate(app, files) {
   const hits = { connection: [], manager: [], session: [], proxy: [], registry: [] };
+  const sources = new Map();
   for (const [file, source] of files) {
+    if (app === "claude" && source.includes("sendPeerMessage(")) sources.set(file, source);
     if (
       app === "claude"
         ? !source.includes("claudeCodeSessionManager")
@@ -254,8 +307,10 @@ export function locate(app, files) {
       );
     return hits[key][0];
   }
-  if (app === "claude")
-    return { sessionModule: one("session"), workerPidField: "cliPid" };
+  if (app === "claude") {
+    const peerSend = locatePeer(sources);
+    return { sessionModule: one("session"), workerPidField: "cliPid", ...(peerSend ? { peerSend } : {}) };
+  }
   const connection = one("connection");
   if (!APP_SERVER_HOST_FILE.test(connection.file)) {
     const manager = one("manager");
@@ -302,7 +357,7 @@ export async function discover(
     .filter(
       ({ profile: p }) =>
         !p.revoked &&
-        !["messaging-verified","capability-verified"].includes(p.evidence.stage) &&
+        !generated(p) &&
         (app === "codex"
           ? p.manifests.execution?.connectionModuleId
           : p.manifests.claude?.transport === "main-renderer-rpc"),
@@ -332,10 +387,12 @@ export async function discover(
     "-candidate";
   for (const [kind, m] of Object.entries(p.manifests)) {
     Object.assign(m, build.hashes);
-    if (app === "claude")
+    if (app === "claude") {
+      delete m.peerSend;
       Object.assign(m, contract, {
         desktopVersion: version.replace(/\.0$/, ""),
       });
+    }
     else {
       Object.assign(m, {
         version,
@@ -368,6 +425,14 @@ export async function discover(
     );
   if (adapterDigest(adapterRoot, p.adapterFiles) !== p.adapterDigest)
     throw Error("Baseline adapter digest changed");
+  // Native peer delivery runs from its own helper file, which only a candidate whose
+  // build has the peer call site carries; its bytes come from this checkout.
+  p.adapterFiles = p.adapterFiles.filter((name) => name !== PEER_HELPER);
+  if (app === "claude" && contract.peerSend) {
+    p.adapterFiles.push(PEER_HELPER);
+    fs.copyFileSync(sourcePath(root, PEER_HELPER), path.join(adapterRoot, PEER_HELPER));
+  }
+  p.adapterDigest = adapterDigest(adapterRoot, p.adapterFiles);
   atomicJson(path.join(folder, "candidate.json"), p);
   return { folder, profile: p, adapterRoot, build, contract };
 }

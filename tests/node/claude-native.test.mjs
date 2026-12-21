@@ -65,3 +65,14 @@ test('tracked turn lookup pages native history by exact UUID and never substitut
  const turn=await tools.readTrackedTurn('chat','old');assert.equal(turn.id,'old');assert.equal(turn.status,'completed');assert.equal(turn.items.at(-1).text,'old answer');assert.equal(calls[1][1][1],'new');
  assert.equal(await tools.readTrackedTurn('chat','missing'),null);
 });
+test('a Claude chat created with a cwd starts in that folder', async () => {
+  const { default: fs } = await import('node:fs'), { default: os } = await import('node:os'), { default: path } = await import('node:path');
+  const tools = new ClaudeTools();
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-cwd-'));
+  try {
+    const execution = await tools.prepareExecution({ cwd: folder, target: { type: 'projectless' } });
+    assert.equal(execution.cwd, path.resolve(folder));
+    await assert.rejects(tools.prepareExecution({ cwd: path.join(folder, 'missing'), target: { type: 'projectless' } }), e => e.code === 'CWD_NOT_FOUND');
+    await assert.rejects(tools.prepareExecution({ cwd: folder, target: { type: 'project', projectId: 'p' } }), /not both/);
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});
