@@ -107,7 +107,11 @@ i svg { width: 18px; height: 18px; }
 /* The board itself */
 .hive text { font-family: var(--font); fill: var(--ink); }
 .hive [role="button"] { cursor: pointer; }
-.hive [role="button"]:focus-visible { outline: none; }
+/* A click focuses the shape it lands on; WebView2 then draws its focus ring around the
+   shape's bounding box, which flashes as a dark rectangle until the board redraws.
+   Keyboard focus keeps its own highlight on the shape's outline below. */
+.hive, .hive [role="button"] { outline: none; -webkit-tap-highlight-color: transparent; }
+.hive [role="button"]:focus, .hive [role="button"]:focus-visible { outline: none; }
 .hive [role="button"]:focus-visible .body, .hive [role="button"]:focus-visible rect { stroke: var(--accent); stroke-width: 2.5; }
 .hive .lat { fill: none; stroke: var(--hive-far); stroke-width: 1.2; }
 .hive .nest-in { stop-color: var(--honey); stop-opacity: .14; }

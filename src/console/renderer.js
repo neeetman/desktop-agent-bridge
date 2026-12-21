@@ -459,6 +459,9 @@ function moveCamera(cam, full) {
   clearTimeout(redraw);
   redraw = setTimeout(renderHive, 140);
 }
+// A mouse press must not focus the shape under it: the focus ring would flash around it,
+// and the board redraws right after anyway. Tab still moves focus between shapes.
+$("hive").addEventListener("mousedown", (e) => { if (e.button === 0) e.preventDefault(); });
 $("hive").addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || !state.camView) return;
   moved = false;
