@@ -502,7 +502,12 @@ function asks() {
   const out = [];
   for (const row of state.rows) if (Hive?.ISSUE.includes(row.stage) && !row.review) out.push({ type: "check", row });
   for (const id of appIds()) { const d = diagnose(id); if (["warn", "bad"].includes(d.tone)) out.push({ type: "app", id, d }); }
-  for (const w of state.waiting) out.push(w.item === "decision" ? { type: "remote-decision", r: w } : w.item === "check" ? { type: "remote-check", r: w } : { type: "waiting", w });
+  // Row kinds this page does not know (a newer console host) are skipped, never fatal.
+  for (const w of state.waiting) {
+    if (w?.item === "decision") out.push({ type: "remote-decision", r: w });
+    else if (w?.item === "check") out.push({ type: "remote-check", r: w });
+    else if (!w?.item && w?.awaiting && typeof w.awaiting === "object") out.push({ type: "waiting", w });
+  }
   if (state.queueError) out.push({ type: "router" });
   return out;
 }
