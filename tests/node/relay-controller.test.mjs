@@ -64,8 +64,25 @@ test('a software controller creates the mesh, adds machines later, survives a re
     const after = (await verifyChain(reloaded.chain())).roster;
     assert.deepEqual(after.nodes.map(n => [n.nodeId, n.name]), [[deskId, 'studio-pc']]);
 
+    // Every machine may hold a controller: desk creates its own from its node config and prints a
+    // public join code; the first controller adds it; desk syncs and can then sign rosters too.
+    const deskDir = path.join(root, 'desk');
+    const joined = await relayCommand(['relay', 'controller', 'join', '--name', 'studio-soft'], { directory: deskDir, protector: plainProtector });
+    assert.equal(joined.meshId, created.meshId);
+    assert.ok(!JSON.stringify(joined).includes('pkcs8') && !JSON.stringify(joined).includes('secret'));
+    await assert.rejects(relayCommand(['relay', 'controller', 'sync'], { directory: deskDir, protector: plainProtector }), 'not in the roster yet');
+    await assert.rejects(reloaded.addController({ code: 'bm90LWEtY29kZQ' }), /not a controller join code/);
+    assert.equal((await reloaded.addController({ code: joined.joinCode })).version, 5);
+    await assert.rejects(reloaded.addController({ code: joined.joinCode }), /already a controller/);
+    const synced = await relayCommand(['relay', 'controller', 'sync'], { directory: deskDir, protector: plainProtector });
+    assert.deepEqual([synced.version, synced.fetched, synced.controllers.map(c => c.name)], [5, 5, ['desk-soft', 'studio-soft']]);
+    // Either controller signs the next version on top of the other's, fetching what it missed first.
+    assert.equal((await relayCommand(['relay', 'controller', 'rename', '--node', deskId, '--name', 'studio'], { directory: deskDir, protector: plainProtector })).version, 6);
+    assert.equal((await reloaded.renameNode({ node: deskId, name: 'studio-pc' })).version, 7);
+    assert.equal((await relayCommand(['relay', 'controller', 'sync'], { directory: deskDir, protector: plainProtector })).nodes[0].name, 'studio-pc');
+
     const status = await relayCommand(['relay', 'controller', 'status'], { directory: root, protector: plainProtector });
-    assert.equal(status.version, 4); assert.equal(status.controller.kind, 'soft');
+    assert.equal(status.version, 7); assert.equal(status.controller.kind, 'soft');
     assert.ok(!JSON.stringify(status).includes('pkcs8') && !JSON.stringify(status).includes('secret'));
     await assert.rejects(relayCommand(['relay', 'controller', 'revoke', '--node', 'desk'], { directory: root, protector: plainProtector }), e => e.code === 'CONFIRMATION_REQUIRED');
   } finally {

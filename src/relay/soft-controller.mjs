@@ -8,8 +8,8 @@ import path from 'node:path';
 import { readJson, writeJson } from '../lib/json-storage.mjs';
 import { b64u, fromB64u, ProtocolError } from './encoding.mjs';
 import { parseEnrollLink } from './enroll-link.mjs';
-import { generateControllerDevice, validateNode, sign, authPayload } from './keys.mjs';
-import { DEFAULT_POLICY, rosterHash, rosterChallenge, verifyChain, meshIdOf, enrollmentMac } from './roster.mjs';
+import { generateControllerDevice, validateNode, validateController, sign, authPayload } from './keys.mjs';
+import { DEFAULT_POLICY, rosterHash, rosterChallenge, verifyChain, meshIdOf, enrollmentMac, member } from './roster.mjs';
 import { createAuthenticatorState, passkeyEntry, assertWith } from './soft-authenticator.mjs';
 import { openSocket } from './relay-link.mjs';
 import { dpapiProtector, plainProtector } from './node-store.mjs';
@@ -25,7 +25,8 @@ export class SoftController {
   }
   exists() { return fs.existsSync(this.file); }
 
-  async create({ name, relayUrl, relayOrigin }) {
+  // meshId: set when this controller joins a mesh that another controller created (joinCode).
+  async create({ name, relayUrl, relayOrigin, meshId = null }) {
     if (this.exists()) throw new Error('a controller already exists here');
     const origin = new URL(relayOrigin).origin, rpId = new URL(relayOrigin).hostname;
     const device = await generateControllerDevice(name, { extractable: true });
@@ -34,7 +35,7 @@ export class SoftController {
     const { privateKeyPkcs8, ...authPublic } = auth;
     fs.mkdirSync(this.directory, { recursive: true });
     writeJson(this.file, {
-      version: 1, kind: 'soft-controller', relayUrl, relayOrigin: origin,
+      version: 1, kind: 'soft-controller', relayUrl, relayOrigin: origin, ...(meshId ? { meshId } : {}),
       public: { ...device.public, passkey: passkeyEntry(auth) }, auth: authPublic,
       secret: { protection: this.protector.scheme, device: this.protector.protect(await exportKey(device.signKey)),
         box: this.protector.protect(await exportKey(device.boxKey)), passkey: this.protector.protect(privateKeyPkcs8) },
@@ -55,6 +56,9 @@ export class SoftController {
   }
   // Each signature advances the counter; it is saved before anything leaves this machine.
   async signRoster(roster) {
+    // Another process (the console, the CLI) may have signed since this one loaded: continue from
+    // the counter on disk, or the relay refuses the signature as a possible cloned credential.
+    this.stored.auth = readJson(this.file).auth;
     const webauthn = await assertWith(this.stored.auth, this.passkeyKey, await rosterChallenge(roster));
     writeJson(this.file, this.stored);
     return { roster, sig: { controllerId: this.entry.controllerId, webauthn } };
@@ -113,15 +117,38 @@ export class SoftController {
     } finally { connection.socket.close(); }
   }
 
-  async update(change) {
+  // Every machine may hold a controller, so another one may have signed since this copy was saved:
+  // bring the chain up to the relay's first (in the session given, or a new one).
+  async sync(connection = null) {
     const chain = this.chain();
-    if (!chain.length) throw new Error('no mesh yet; run controller mesh first');
-    const { meshId, roster: current } = await verifyChain(chain);
-    const next = { ...structuredClone(current), meshId, version: current.version + 1, prev: await rosterHash(current), issuedAt: new Date().toISOString() };
-    const payloads = await change(next);
-    const signed = await this.signRoster(next);
+    const meshId = chain.length ? (await verifyChain(chain)).meshId : this.stored.meshId;
+    if (!meshId) throw new Error('no mesh yet; run controller mesh first, or join one with controller join');
+    const own = connection ?? await this.session(meshId);
+    try {
+      const have = chain.at(-1)?.roster.version ?? 0;
+      own.send({ t: 'roster.get', fromVersion: have });
+      const newer = (await this.expect(own, 'roster')).chain.filter(signed => signed.roster?.version > have);
+      const merged = [...chain, ...newer];
+      const verified = await verifyChain(merged);
+      if (verified.meshId !== meshId) throw new Error('the relay returned another mesh\'s roster');
+      if (!member(verified.roster, this.entry.controllerId)) throw new Error('this controller is not in the roster yet; add it from a controller already in the mesh (controller add-controller)');
+      if (newer.length) this.saveChain(newer);
+      return { meshId, roster: verified.roster, chain: merged, fetched: newer.length };
+    } finally { if (!connection) own.socket.close(); }
+  }
+
+  // The public part another controller needs to add this one: no secret key is in it.
+  joinCode() { return b64u(new TextEncoder().encode(JSON.stringify({ v: 1, entry: this.entry }))); }
+
+  async update(change) {
+    const meshId = this.chain().length ? (await verifyChain(this.chain())).meshId : this.stored.meshId;
+    if (!meshId) throw new Error('no mesh yet; run controller mesh first');
     const connection = await this.session(meshId);
     try {
+      const { roster: current, chain } = await this.sync(connection);
+      const next = { ...structuredClone(current), meshId, version: current.version + 1, prev: await rosterHash(current), issuedAt: new Date().toISOString() };
+      const payloads = await change(next);
+      const signed = await this.signRoster(next);
       connection.send({ t: 'roster', chain: [signed] });
       await this.expect(connection, 'roster.ok');
       this.saveChain([signed]);
@@ -152,6 +179,19 @@ export class SoftController {
       if (target.name === name) throw new Error(`${node} is already called ${name}`);
       if ([...next.nodes, ...next.controllers].some(entry => entry !== target && entry.name === name)) throw new Error(`another member already uses the name ${name}`);
       target.name = name;
+      return [];
+    });
+  }
+  // Adds another machine's software controller (its joinCode); it may then sign rosters too.
+  addController({ code }) {
+    return this.update(async next => {
+      let entry;
+      try { ({ entry } = JSON.parse(new TextDecoder().decode(fromB64u(String(code))))); } catch { throw new Error('not a controller join code'); }
+      await validateController(entry);
+      if (next.controllers.some(c => c.controllerId === entry.controllerId)) throw new Error(`${entry.name} is already a controller in this mesh`);
+      if (next.revoked.some(r => r.id === entry.controllerId)) throw new Error(`${entry.name} was revoked; create a new controller on that machine`);
+      if ([...next.nodes, ...next.controllers].some(m => m.name === entry.name)) throw new Error(`another member already uses the name ${entry.name}`);
+      next.controllers.push(entry);
       return [];
     });
   }

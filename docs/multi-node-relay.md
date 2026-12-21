@@ -142,12 +142,20 @@
 desktop-agent-bridge relay controller create --name <名称>
 RELAY_MESH_TOKEN=... desktop-agent-bridge relay controller mesh --link <入网链接> [--link ...]
 desktop-agent-bridge relay controller add --link <入网链接>
+desktop-agent-bridge relay controller join --name <名称>          # 在已入网的机器上建本机主控，打印加入码
+desktop-agent-bridge relay controller add-controller --code <加入码>  # 在已有主控的机器上把它签进名册
+desktop-agent-bridge relay controller sync                          # 从中继取最新名册链
+desktop-agent-bridge relay controller code                          # 再次打印本机主控的加入码
 desktop-agent-bridge relay controller rename --node <名称或 nodeId> --name <新名称>
 desktop-agent-bridge relay controller revoke --node <名称> --yes
 desktop-agent-bridge relay controller status
 ```
 
-机器名称写在名册里，改名就是签发新版名册：nodeId 和密钥不变，所以那台机器上什么都不用改，收到新名册后自己显示新名字（`relay-link` 以名册里的名字为准，`identity.json` 保留创建时的名字）。名称规则同 §4.1（字母、数字、`.`、`_`、`-`，最多 64 个字符），不能与名册里其他成员重名。控制台设置页的“本机名称”只在本机持有控制端时可改，否则只显示。
+**每台机器各有一个主控。** 机器之间是对等的：每台入网的机器都可以有自己的软件控制端，名册里的任何一个控制端都能签发新版名册（加机器、加控制端、改名、吊销）。新机器的主控用 `controller join` 创建，它读本机节点配置里的中继地址和 meshId，打印只含公钥的加入码；已有主控用 `add-controller --code` 把它签进名册，之后新机器运行 `controller sync` 取回名册链。因为不止一个主控在签，主控每次签名前都在同一个中继会话里先取最新的名册链，再在它之上签下一版，不会出现两个主控各签各的版本。
+
+主控只决定名册。读会话、发命令仍由每台机器在本地按访问级别授权（§11.5）：一台机器的主控进入名册，不等于它能读其他机器的会话。代价是：任何一台机器被入侵，都能改名册（吊销别的机器、加入新机器），所以吊销和新增在每台机器的审计日志里都有记录，手机控制端完成后可以由它吊销出问题的主控。
+
+机器名称写在名册里，改名就是签发新版名册：nodeId 和密钥不变，所以那台机器上什么都不用改，收到新名册后自己显示新名字（`relay-link` 以名册里的名字为准，`identity.json` 保留创建时的名字）。名称规则同 §4.1（字母、数字、`.`、`_`、`-`，最多 64 个字符），不能与名册里其他成员重名。控制台设置页的“本机名称”在本机有主控时可改；本机还没有主控时提示先运行 `controller join`。
 
 状态保存在 `runtime/relay/controller/`（`controller.json` 与名册链），签名计数每次签名后立即保存。
 
@@ -636,7 +644,7 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 | 中继给新设备提供旧的状态槽 | 新设备看到过时的状态 | 槽信封由节点签名且带 `seq`；已见过更大 `seq` 的设备会丢弃旧的；界面显示状态的生成时间 |
 | 中继看到 `notify` 与 `slot` | 知道某节点何时有待处理事项 | 这是推送所必需的最少元数据；内容、类别和数量（推送里的 n 经加密）都不可见 |
 | 通过推送订阅让中继访问内网地址 | 中继被用于 SSRF | 只接受主流推送服务的 https 端点 |
-| 软件控制端或控制端设备被别的程序调用 | 能以控制端身份签名请求和命令 | 主人级别只能在每台机器本地授予，默认 `peer` 与普通节点一样受暴露清单限制、不能执行命令；软件控制端不应被授予 `owner` |
+| 软件控制端或控制端设备被别的程序调用（每台机器都可有主控，任何一台被入侵都算） | 能以控制端身份签名请求和命令，并签发新版名册（吊销机器、加入机器、改名） | 主人级别只能在每台机器本地授予，默认 `peer` 与普通节点一样受暴露清单限制、不能执行命令；软件控制端不应被授予 `owner` |
 | 拿到 `credentialId` 的人尝试恢复 | 查询所在 mesh | `recover.begin` 需要该 passkey 对中继 nonce 的有效断言；失败不区分原因并限速 |
 
 ## 15. 实施阶段

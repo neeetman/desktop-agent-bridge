@@ -126,6 +126,20 @@ async function readRaw(file) {
     throw error;
   });
 }
+// This machine's controller (each machine may hold one): none, created but not yet in the roster
+// (another controller adds it with add-controller), or in the roster it holds. Public fields only.
+function controllerState() {
+  try {
+    const dir = path.join(root, relayDir, "controller");
+    const id = JSON.parse(require("node:fs").readFileSync(path.join(dir, "controller.json"), "utf8")).public?.controllerId;
+    if (!id) return { state: "none" };
+    const files = require("node:fs").readdirSync(path.join(dir, "roster")).filter((f) => /^\d+\.json$/.test(f)).sort((a, b) => parseInt(a) - parseInt(b));
+    const latest = files.length ? JSON.parse(require("node:fs").readFileSync(path.join(dir, "roster", files.at(-1)), "utf8")).roster : null;
+    return { state: latest?.controllers?.some((c) => c.controllerId === id) ? "ready" : "pending", controllerId: id };
+  } catch (error) {
+    return { state: error.code === "ENOENT" && !existsSync(path.join(root, relayDir, "controller", "controller.json")) ? "none" : "pending" };
+  }
+}
 async function relayStatus() {
   const { validateExposure } = await import(pathToFileURL(path.join(root, "src/relay/exposure.mjs")).href);
   const [config, identity, heartbeat, exposureRaw, protectedThreads, supervisor] = await Promise.all([
@@ -150,7 +164,8 @@ async function relayStatus() {
     service: supervisor?.services?.["relay-link"] ?? null,
   });
   // A machine's name is signed into the roster, so only a machine holding a controller can rename it.
-  lastRelay.canRename = !!(identity && lastRelay.self && existsSync(relayFile("controller")));
+  lastRelay.controller = controllerState().state;
+  lastRelay.canRename = !!(identity && lastRelay.self && lastRelay.controller !== "none");
   return lastRelay;
 }
 // Renames this machine: a new roster version signed by this machine's software controller.
@@ -159,7 +174,8 @@ async function relayRename(name) {
     return { ok: false, error: "名称只能用字母、数字、点、下划线和连字符，以字母或数字开头，最多 64 个字符" };
   const identity = await optionalJson(path.join(relayDir, "identity.json"));
   if (!identity?.public?.nodeId) return { ok: false, error: "本机还没有加入多机线路" };
-  if (!existsSync(relayFile("controller"))) return { ok: false, error: "本机没有主控，不能签发新名册；请在有主控的设备上改名" };
+  const own = controllerState().state;
+  if (own === "none") return { ok: false, error: "本机还没有主控：运行 relay controller join --name <名字> 建一个，再在已有主控的机器上把它加入名册" };
   // The CLI signs in as the same controller the board's watcher uses; the relay keeps only the newest.
   watch?.pause();
   try {
@@ -484,7 +500,7 @@ async function loadWaiting() {
 let watch = null, watchStarting = null;
 function remoteWatch() {
   if (watch) return Promise.resolve(watch);
-  if (!existsSync(path.join(root, relayDir, "controller", "controller.json"))) return Promise.resolve(null);
+  if (controllerState().state !== "ready") return Promise.resolve(null);
   watchStarting ??= import(pathToFileURL(path.join(root, "src/relay/controller-watch.mjs")).href)
     .then(({ ControllerWatch }) => new ControllerWatch({ directory: path.join(root, relayDir), log: (entry) => logLine("watch", JSON.stringify(entry)) }).start())
     .then((started) => (watch = started))

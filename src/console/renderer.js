@@ -1049,7 +1049,7 @@ function renderNodeName() {
   $("node-name-save").textContent = nodeNameBusy ? "正在签发…" : "改名";
   const note = $("node-name-note");
   note.classList.toggle("bad", !!nodeNameError || (changed && !NODE_NAME.test(draft)));
-  note.textContent = nodeNameError || (!self ? "本机还没有加入多机线路" : !can ? "名称写在主控签名的名册里；本机没有主控，请在有主控的设备上改名" :
+  note.textContent = nodeNameError || (!self ? "本机还没有加入多机线路" : !can ? "名称写在主控签名的名册里。本机还没有主控：运行 relay controller join --name <名字> 建一个，再在已有主控的机器上用 add-controller 把它加入名册" :
     changed && !NODE_NAME.test(draft) ? "只能用字母、数字、点、下划线和连字符，以字母或数字开头" :
     changed ? "改名会签发新版名册并通知所有机器；本机 ID 和密钥不变" : "其他机器和中继里显示的名字");
 }
