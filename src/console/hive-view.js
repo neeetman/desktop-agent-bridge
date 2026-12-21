@@ -55,11 +55,15 @@
         '<path class="hit" d="' + l.d + '"/><path class="line" d="' + l.d + '" stroke-width="' + r1((1.6 + Math.log2(l.total + 1) * 0.3) * Math.max(1, ls * 0.8)) + '"/></g>');
       if (l.live && motion) out.push('<circle class="flow ' + tone + '" r="' + r1(5 * ls) + '"><animateMotion dur="' + r1(2.2 + l.through.length * 0.35) + 's" repeatCount="indefinite" path="' + l.d + '"/></circle>');
     }
+    // Pairs on one machine: a short tick in the gap between touching cells, a thin curve otherwise.
+    // Bright only while a message is in flight; faint for today's traffic; older pairs keep only
+    // their hit area (they are still listed and clickable from the cards).
+    const quiet = (p) => (p.pending ? " live" : p.issue ? "" : p.today ? " today" : " old");
     // Same-machine pairs whose cells do not touch.
     for (const a of model.arcs) {
       const p = model.pairs.find((x) => x.id === a.pair);
-      out.push('<g class="arc ' + (p.issue ? "bad" : "wire") + (p.pending ? " live" : "") + (pairLit(p) ? "" : " dim") + (sel?.type === "pair" && sel.id === p.id ? " sel" : "") + '" data-pair="' + esc(p.id) + '" role="button" tabindex="0" aria-label="' + esc(title(p)) + '">' +
-        '<path class="hit" d="' + a.d + '"/><path class="line" d="' + a.d + '" stroke-width="' + r1(1.4 + Math.log2(p.total + 1) * 0.45) + '"/></g>');
+      out.push('<g class="arc ' + (p.issue ? "bad" : "wire") + quiet(p) + (pairLit(p) ? "" : " dim") + (sel?.type === "pair" && sel.id === p.id ? " sel" : "") + '" data-pair="' + esc(p.id) + '" role="button" tabindex="0" aria-label="' + esc(title(p)) + '">' +
+        '<path class="hit" d="' + a.d + '"/><path class="line" d="' + a.d + '"/></g>');
     }
 
     if (level === "far") {
@@ -97,9 +101,9 @@
     }
     for (const s of model.seams) {
       const p = model.pairs.find((x) => x.id === s.pair);
-      out.push('<g class="seam ' + (p.issue ? "bad" : "wire") + (p.pending ? " live" : "") + (pairLit(p) ? "" : " dim") + (sel?.type === "pair" && sel.id === p.id ? " sel" : "") + '" data-pair="' + esc(p.id) + '" role="button" tabindex="0" aria-label="' + esc(title(p)) + '">' +
+      out.push('<g class="seam ' + (p.issue ? "bad" : "wire") + quiet(p) + (pairLit(p) ? "" : " dim") + (sel?.type === "pair" && sel.id === p.id ? " sel" : "") + '" data-pair="' + esc(p.id) + '" role="button" tabindex="0" aria-label="' + esc(title(p)) + '">' +
         '<line class="hit" x1="' + s.x1 + '" y1="' + s.y1 + '" x2="' + s.x2 + '" y2="' + s.y2 + '"/>' +
-        '<line class="line" x1="' + s.x1 + '" y1="' + s.y1 + '" x2="' + s.x2 + '" y2="' + s.y2 + '" stroke-width="' + r1(2 + Math.log2(p.total + 1) * 0.75) + '"/></g>');
+        '<line class="line" x1="' + s.x1 + '" y1="' + s.y1 + '" x2="' + s.x2 + '" y2="' + s.y2 + '"/></g>');
     }
     // Counts: on every cross-machine link, and on the lines of whatever is selected.
     const pill = (x, y, label, tone) => {

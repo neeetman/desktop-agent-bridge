@@ -136,13 +136,15 @@ i svg { width: 18px; height: 18px; }
 .hive .mini.issue { fill: var(--accent); }
 .hive .mini.idle { fill: var(--hive-edge); }
 .hive .hit { fill: none; stroke: transparent; stroke-width: 18; }
-.hive .seam .line { stroke: var(--honey); stroke-linecap: round; opacity: .85; }
-.hive .arc .line { fill: none; stroke: var(--honey); stroke-linecap: round; opacity: .7; }
-.hive .seam.bad .line, .hive .arc.bad .line { stroke: var(--bad); opacity: 1; }
+.hive .seam .line { stroke: var(--honey); stroke-width: 3; stroke-linecap: round; }
+.hive .arc .line { fill: none; stroke: var(--honey); stroke-width: 1.6; stroke-linecap: round; stroke-dasharray: 4 3; }
+.hive .seam.today .line, .hive .arc.today .line { opacity: .4; }
+.hive .seam.old .line, .hive .arc.old .line { opacity: 0; }
+.hive .seam.sel .line, .hive .arc.sel .line { opacity: 1; }
+.hive .seam.bad .line, .hive .arc.bad .line { stroke: var(--bad); }
 .hive .link .line { fill: none; stroke: var(--teal); stroke-linecap: round; stroke-dasharray: 7 7; opacity: .9; }
 .hive .link.bad .line { stroke: var(--bad); }
 .hive .link.live .line, .hive .arc.live .line { animation: flow-run 1.1s linear infinite; }
-.hive .arc.live .line { stroke-dasharray: 7 6; }
 @keyframes flow-run { to { stroke-dashoffset: -14; } }
 .hive .seam.sel .line, .hive .arc.sel .line, .hive .link.sel .line, .hive [role="button"]:hover > .line { filter: drop-shadow(0 0 3px currentColor); opacity: 1; }
 .hive .flow { fill: var(--teal); }

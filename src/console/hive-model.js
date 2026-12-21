@@ -153,7 +153,7 @@
       if (!A || !B || A.x === undefined || B.x === undefined) continue;
       if (!pair.cross) {
         if (hexDist([A.q, A.r], [B.q, B.r]) === 1) {
-          const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, len = Math.hypot(B.x - A.x, B.y - A.y), h = R * 0.46;
+          const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, len = Math.hypot(B.x - A.x, B.y - A.y), h = R * 0.22;
           const nx = -(B.y - A.y) / len, ny = (B.x - A.x) / len;
           seams.push({ pair: pair.id, x1: round(mx + nx * h), y1: round(my + ny * h), x2: round(mx - nx * h), y2: round(my - ny * h) });
         } else {
