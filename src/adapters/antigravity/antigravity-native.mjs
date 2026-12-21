@@ -391,6 +391,16 @@ export class AntigravityTools {
   constructor(options = {}) {
     this.native = options.native ?? new AntigravityNative(options);
     this.spillDirectory = options.spillDirectory ?? null;
+    this.log = options.log ?? (entry => console.warn(JSON.stringify({at: new Date().toISOString(), ...entry})));
+    this.awaitingFailures = new Map();
+  }
+  // A failed waiting check is otherwise silent ("nobody waits" and "could not ask" look alike):
+  // one line per reason, at most every ten minutes, so the service log tells them apart.
+  noteAwaitingFailure(reason, detail) {
+    const now = Date.now(), last = this.awaitingFailures.get(reason) ?? 0;
+    if (now - last < 600000) return;
+    this.awaitingFailures.set(reason, now);
+    this.log({event: 'antigravity.awaiting_unavailable', reason, ...(detail ? {detail: String(detail).slice(0, 200)} : {})});
   }
   async summaries({limit = 50, threadId, includeNested = false} = {}) {
     return this.native.withSummaries(db => {
@@ -461,10 +471,11 @@ export class AntigravityTools {
     const candidates = threads.filter(thread => thread.status === 'active' || recent.has(thread)).slice(0, 12);
     if (!candidates.length || typeof this.native.awaiting !== 'function') return;
     let hub;
-    try { ({hub} = await this.native.hub()); } catch { return; }
-    if (!hub) return;
+    try { ({hub} = await this.native.hub()); } catch (error) { return this.noteAwaitingFailure('HUB_DISCOVERY_FAILED', error.message); }
+    if (!hub) return this.noteAwaitingFailure('APP_NOT_RUNNING');
     await Promise.all(candidates.map(async thread => {
-      try { const awaiting = await this.native.awaiting(thread.id, thread.stepCount, {hub}); if (awaiting) thread.awaiting = awaiting; } catch {}
+      try { const awaiting = await this.native.awaiting(thread.id, thread.stepCount, {hub}); if (awaiting) thread.awaiting = awaiting; }
+      catch (error) { this.noteAwaitingFailure(error.code ?? 'ANTIGRAVITY_RPC_FAILED', error.message); }
     }));
   }
   async call(tool, args = {}) {

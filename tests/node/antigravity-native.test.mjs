@@ -346,9 +346,12 @@ test('Antigravity list_threads asks the hub only about running and recent chats,
     const listed = await tools.call('list_threads', {limit: 10});
     assert.deepEqual(listed.threads[0].awaiting, {kind: 'input', question: 'Which build?'});
     assert.deepEqual(asked, [{cascadeId: ID, stepOffset: Math.max(0, listed.threads[0].stepCount - 8)}]);
-    const broken = new AntigravityTools({native: new AntigravityNative({paths, fetchImpl: async url => /healthz/.test(url) ? {status: 200} : {status: 500, text: async () => ''}, alive: () => true}), spillDirectory: path.join(home, 'spill')});
+    const logged = [];
+    const broken = new AntigravityTools({native: new AntigravityNative({paths, fetchImpl: async url => /healthz/.test(url) ? {status: 200} : {status: 500, text: async () => ''}, alive: () => true}), spillDirectory: path.join(home, 'spill'), log: entry => logged.push(entry)});
     const plain = await broken.call('list_threads', {limit: 10});
     assert.deepEqual(plain.threads.map(row => row.id), [ID]);
     assert.equal(plain.threads[0].awaiting, undefined);
+    await broken.call('list_threads', {limit: 10});
+    assert.deepEqual(logged.map(entry => [entry.event, entry.reason]), [['antigravity.awaiting_unavailable', 'ANTIGRAVITY_RPC_FAILED']], 'a failure is logged, once per reason');
   } finally { fs.rmSync(home, {recursive: true, force: true}); }
 });
