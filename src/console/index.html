@@ -152,31 +152,11 @@
         <section data-view="compat" hidden>
           <div id="packages" class="stack"></div>
           <section class="panel" id="certify-panel">
-            <div class="panel-head">
-              <div><h2>未知版本：生成与验收</h2>
-                <p class="muted">在隔离目录自动创建一次性 Codex 和 Claude 测试会话，验证消息回执、权限、MCP 重载与会话归档，结束后自动归档测试会话。适配包只启用通过的能力，会话 ID 记录在报告里。</p></div>
-            </div>
-            <form id="certify-form" class="inline-form">
-              <label>目标应用<select id="certify-app"></select></label>
-              <button class="primary">开始验收</button>
-              <span id="certify-result" class="muted" role="status"></span>
-            </form>
-            <ul class="checklist">
-              <li>MCP 重载是全局操作：所有已加载会话都需空闲，且不能有受保护会话，否则 MCP 检查会被推迟。</li>
-              <li>验收期间不要更新桌面，否则结果作废。</li>
-            </ul>
             <label class="row-setting" for="canary-watch">
-              <span><strong>检测到未知构建时自动验收</strong><small>控制台运行期间每分钟检查一次，每组构建指纹只尝试一次</small></span>
+              <span><strong>GitHub 上没有时自动验收</strong><small>遇到新版本时先从 GitHub 获取这个版本的适配包；没有时自动创建一次性测试会话验收，通过后空闲时切换</small></span>
               <input class="switch" id="canary-watch" type="checkbox" role="switch" />
             </label>
             <p id="canary-watch-status" class="muted small" role="status"></p>
-          </section>
-          <section class="panel flush">
-            <div class="panel-head padded"><h2>已安装适配包</h2><span class="muted" id="profile-count"></span></div>
-            <table class="table compact">
-              <thead><tr><th>适配包</th><th>应用</th><th>版本</th><th>能力</th></tr></thead>
-              <tbody id="profiles"></tbody>
-            </table>
           </section>
         </section>
 

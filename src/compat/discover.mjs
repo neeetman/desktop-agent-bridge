@@ -10,6 +10,7 @@ import {
   coordinator,
   ROOT,
 } from "./compatibility.mjs";
+import { generated } from "./capability-checks.mjs";
 
 function* chunks(file) {
   const header = Buffer.alloc(16);
@@ -302,7 +303,7 @@ export async function discover(
     .filter(
       ({ profile: p }) =>
         !p.revoked &&
-        !["messaging-verified","capability-verified"].includes(p.evidence.stage) &&
+        !generated(p) &&
         (app === "codex"
           ? p.manifests.execution?.connectionModuleId
           : p.manifests.claude?.transport === "main-renderer-rpc"),

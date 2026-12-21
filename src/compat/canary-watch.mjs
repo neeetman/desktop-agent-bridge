@@ -1,3 +1,8 @@
+// A desktop attached through a read fallback still lacks a validated package.
+export function readOnly(row) {
+  return !row?.code && Array.isArray(row?.capabilities) && row.capabilities.length === 1 && row.capabilities[0] === "read";
+}
+
 // Only unsupported bytes trigger background work. Busy, revoked, absent or
 // ambiguous processes are never interpreted as a new desktop version.
 export function unknownPair(apps) {
@@ -11,7 +16,7 @@ export function unknownPair(apps) {
   )
     return null;
   const unknown = names.filter(
-    (name) => apps[name].code === "BUILD_UNSUPPORTED",
+    (name) => apps[name].code === "BUILD_UNSUPPORTED" || readOnly(apps[name]),
   );
   if (!unknown.length) return null;
   const key = names

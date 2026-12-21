@@ -107,7 +107,11 @@ i svg { width: 18px; height: 18px; }
 /* The board itself */
 .hive text { font-family: var(--font); fill: var(--ink); }
 .hive [role="button"] { cursor: pointer; }
-.hive [role="button"]:focus-visible { outline: none; }
+/* A click focuses the shape it lands on; WebView2 then draws its focus ring around the
+   shape's bounding box, which flashes as a dark rectangle until the board redraws.
+   Keyboard focus keeps its own highlight on the shape's outline below. */
+.hive, .hive [role="button"] { outline: none; -webkit-tap-highlight-color: transparent; }
+.hive [role="button"]:focus, .hive [role="button"]:focus-visible { outline: none; }
 .hive [role="button"]:focus-visible .body, .hive [role="button"]:focus-visible rect { stroke: var(--accent); stroke-width: 2.5; }
 .hive .lat { fill: none; stroke: var(--hive-far); stroke-width: 1.2; }
 .hive .nest-in { stop-color: var(--honey); stop-opacity: .14; }
@@ -425,16 +429,15 @@ time { color: var(--sub); font-variant-numeric: tabular-nums; font-size: var(--t
 .toggle-chip[aria-pressed="true"] { border-color: var(--remote); background: var(--remote-soft); color: var(--remote); font-weight: 600; }
 
 /* ---------- Compatibility ---------- */
-.compat-card .package-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 20px; padding: 2px 16px 14px; }
+.compat-card .package-line { display: flex; align-items: center; gap: 8px; min-width: 0; margin: 0; padding: 2px 16px 12px; font-size: var(--t-s); }
+.compat-card .package-line > span { color: var(--sub); flex: none; }
+.compat-card .package-line code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: var(--t-s); }
 .facts dt { color: var(--sub); }
 .facts dd { margin: 0; word-break: break-all; }
 .field span { display: block; color: var(--sub); font-size: var(--t-s); }
 .field b, .field code { font-weight: 500; word-break: break-all; }
-.compat-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel-2); }
-.compat-actions .spacer { flex: 1; }
-.compat-actions label { color: var(--sub); font-size: var(--t-s); display: inline-flex; gap: 8px; align-items: center; }
-.compat-actions select { max-width: 320px; }
+.compat-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--panel-2); }
 .workers { padding: 0 16px 12px; font-size: var(--t-s); color: var(--sub); }
 .workers summary { cursor: pointer; }
 .workers ul { margin: 6px 0; padding-left: 18px; font-family: var(--mono); font-size: var(--t-xs); }

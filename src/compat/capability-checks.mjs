@@ -39,7 +39,7 @@ export function certifiedCapabilities(app, checks) {
   return result;
 }
 export function generated(profile) {
-  return ["messaging-verified", "capability-verified"].includes(
+  return ["messaging-verified", "capability-verified", "read-verified"].includes(
     profile?.evidence?.stage,
   );
 }

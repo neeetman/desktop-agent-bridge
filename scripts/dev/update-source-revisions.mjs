@@ -22,7 +22,9 @@ const definitions=catalog.profiles.map(file=>{
 const profileFiles=[];
 for(const item of definitions){
  const suffix=item.id?.endsWith('-rpc')?'-rpc':'';
- item.id=item.app+'-'+item.packageVersion+'-'+crypto.createHash('sha256').update(JSON.stringify({adapter:adapterDigest(ROOT,item.adapterFiles),manifests:item.manifests})).digest('hex').slice(0,16)+suffix;
+ // A profile from a live validation run is named after its build and run (-caps-<run>,
+ // -read-<run>); the console reads the run from that name, so it keeps its id.
+ if(!/-(caps|read)-[0-9a-f]{8}$/.test(item.id??''))item.id=item.app+'-'+item.packageVersion+'-'+crypto.createHash('sha256').update(JSON.stringify({adapter:adapterDigest(ROOT,item.adapterFiles),manifests:item.manifests})).digest('hex').slice(0,16)+suffix;
  const previousDigest=item.adapterDigest;
  const manifest=Object.values(item.manifests)[0];const profile={schemaVersion:1,coreApiVersion:1,platform:'win32',arch:'x64',...item,hashes:Object.fromEntries(Object.entries(manifest).filter(([key])=>key.endsWith('Sha256'))),adapterDigest:adapterDigest(ROOT,item.adapterFiles),revoked:item.revoked??false,evidence:{...item.evidence,...(previousDigest!==adapterDigest(ROOT,item.adapterFiles)?{liveUpdateValidation:false}: {})}};
  const directory=sourcePath(ROOT,'compat',item.app);fs.mkdirSync(directory,{recursive:true});fs.writeFileSync(path.join(directory,item.id+'.json'),JSON.stringify(profile,null,2)+'\n');

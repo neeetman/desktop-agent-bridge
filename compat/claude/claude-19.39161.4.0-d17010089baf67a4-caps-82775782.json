@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "coreApiVersion": 2,
+  "platform": "win32",
+  "arch": "x64",
+  "app": "claude",
+  "id": "claude-19.39161.4.0-d17010089baf67a4-caps-82775782",
+  "packageVersion": "19.39161.4.0",
+  "capabilities": [
+    "read",
+    "send",
+    "create",
+    "archive"
+  ],
+  "adapterFiles": [
+    "claude-main-attach.cjs",
+    "claude-renderer.mjs",
+    "helper-binding.cjs"
+  ],
+  "manifests": {
+    "claude": {
+      "desktopVersion": "19.39161.4",
+      "executableSha256": "e8483010ca1afa3dbba5ed0dd6cc5b513a0841d8cc32ce1dc4850e4672c17139",
+      "asarSha256": "d17010089baf67a4d707b3bc9f412cf6c7d2e7a753ac73fbb290ce641df9874c",
+      "sessionModule": ".vite/build/index.chunk-f4900zld.js",
+      "transport": "main-renderer-rpc",
+      "workerPidField": "cliPid"
+    }
+  },
+  "hashes": {
+    "executableSha256": "e8483010ca1afa3dbba5ed0dd6cc5b513a0841d8cc32ce1dc4850e4672c17139",
+    "asarSha256": "d17010089baf67a4d707b3bc9f412cf6c7d2e7a753ac73fbb290ce641df9874c"
+  },
+  "adapterDigest": "cbac66436caf053b3ede6ea263be691abb9bae36f5d6d5ea0c4a80e4893c54f5",
+  "revoked": false,
+  "evidence": {
+    "baseline": "Native probes and three addressed MCP receipts on dedicated desktop chats",
+    "stage": "capability-verified",
+    "checks": {
+      "create": {
+        "status": "passed",
+        "evidence": {
+          "threadId": "local_1e94c468-c1b5-45c5-a52a-6aef99be8ec9",
+          "cwd": "D:\\Projects\\desktop-agent-bridge\\runtime\\canary-workspaces\\claude",
+          "model": "claude-haiku-5-5"
+        }
+      },
+      "permissions": {
+        "status": "unsupported",
+        "reason": "Bridge permission changes require a managed Codex chat"
+      },
+      "fullAccess": {
+        "status": "unsupported",
+        "reason": "Bridge permission changes require a managed Codex chat"
+      },
+      "mcp": {
+        "status": "deferred",
+        "reason": "DEFERRED: Claude requires Connect for this server"
+      },
+      "archive": {
+        "status": "passed",
+        "evidence": {
+          "threadId": "local_1e94c468-c1b5-45c5-a52a-6aef99be8ec9",
+          "archived": true,
+          "restored": true,
+          "method": "LocalSessions.archive"
+        }
+      }
+    },
+    "runId": "82775782-3e32-4a15-bcb8-57f0b7cb7f75",
+    "validated": [
+      "read",
+      "send",
+      "create",
+      "archive"
+    ],
+    "seed": "claude-4.16336.0.0-3208a43d112962cb",
+    "liveUpdateValidation": false
+  }
+}

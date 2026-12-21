@@ -64,7 +64,7 @@ const CODES = {
   IDENTITY_MISMATCH: "运行中的桌面与适配包身份不一致，桌面可能刚刚更新",
   CONTRACT_MISMATCH: "原生接口与适配包契约不符",
   REFRESH_DEFERRED_BUSY: "桌面正忙，附着推迟到空闲时",
-  ADAPTER_STALE: "附着中的适配包已过期，需要空闲时激活或重启桌面",
+  ADAPTER_STALE: "附着中的适配包已过期，需要重新获取适配包或重启桌面",
   ATTACHMENT_ERROR: "附着过程出错",
   ENOENT: "原生管道不存在，桌面可能未运行或尚未附着",
   ECONNREFUSED: "后端服务拒绝连接",
@@ -105,7 +105,7 @@ const FILTERS = [["", "全部"], ["pending", "待处理"], ["delivered", "已投
 const PAGES = {
   messages: ["消息台账", "全部投递记录：筛选、复核记录与删除"],
   relay: ["多机", "经公网中继连接的其他机器与暴露清单"],
-  compat: ["适配", "桌面构建与适配包、未知版本的验收与导入"],
+  compat: ["适配", "桌面构建与适配包：从 GitHub 获取或验收"],
   health: ["健康", "应用诊断、健康探测与后台服务"],
   setup: ["接入", "各应用的 MCP 配置与 desktop-bridge skill"],
   settings: ["设置", "外观与启动偏好"],
@@ -210,8 +210,8 @@ function diagnose(id) {
     return { tone: "bad", label: "未知构建", steps, issue: {
       tone: "bad", title: "未知构建：版本 " + version(row) + " 没有可用的适配包", raw: true,
       lines: [esc(CODES[code] ?? row?.error ?? code), "<code>" + esc(code) + "</code>" + (row?.error ? " " + esc(row.error) : "")],
-      next: "在「适配」页检查 GitHub 上的适配包，或运行验收生成新适配包。",
-      actions: [goCertify, { label: "检查 GitHub", kind: "upstream" }] } };
+      next: "控制台每 30 分钟会从 GitHub 查找这个版本的适配包；GitHub 上没有时，运行验收。",
+      actions: [{ label: "从 GitHub 获取", kind: "fetch" }, { ...goCertify, label: "开始验收" }] } };
   }
   if (row?.transition) {
     return { tone: "info", label: "切换适配包中", steps, issue: { tone: "info", title: "正在切换到 " + (row.transition.to ?? "新适配包"),
@@ -231,14 +231,14 @@ function diagnose(id) {
       return { tone: "warn", label: "已匹配 · 未附着", steps, issue: { tone: "warn", raw: true,
         title: "MCP 未附着：当前适配包未验证 " + capLabel(capName) + " 能力", lines,
         next: check?.reason && /protected/i.test(check.reason)
-          ? "让所有 " + m.name + " 会话空闲、解除受保护会话后重新运行验收，通过后导入新适配包。"
-          : "满足验收条件后重新运行验收，通过后导入新适配包。",
+          ? "让所有 " + m.name + " 会话空闲、解除受保护会话后重新运行验收，通过后会在空闲时自动切换。"
+          : "满足验收条件后重新运行验收，通过后会在空闲时自动切换。",
         actions: [goCertify, probe] } };
     }
     return { tone: mon.state === "attachment_error" ? "bad" : "warn", label: mon.state === "attachment_error" ? "附着失败" : "已匹配 · 未附着", steps, issue: {
       tone: mon.state === "attachment_error" ? "bad" : "warn", title: "附着被阻止：" + (CODES[code] ?? code),
       lines: ["<code>" + esc(code) + "</code> " + esc(mon.error ?? "")], raw: true,
-      next: code === "IDENTITY_MISMATCH" ? "桌面可能刚更新。检查 GitHub 适配包或重新验收。" : "空闲时检查连接；仍失败时到「健康」页查看服务状态。",
+      next: code === "IDENTITY_MISMATCH" ? "桌面可能刚更新。从 GitHub 获取适配包或重新验收。" : "空闲时检查连接；仍失败时到「健康」页查看服务状态。",
       actions: code === "IDENTITY_MISMATCH" ? [goCertify, probe] : [probe, { label: "查看健康", kind: "health" }] } };
   }
   if (monitorWaiting) {
@@ -258,6 +258,12 @@ function diagnose(id) {
       lines: ["适配包 <code>" + esc(row.profileId) + "</code>"], raw: true, next: "检查连接以确认原生接口是否就绪。", actions: [probe] } };
   }
   if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
+  // Attached through the closest validated adapter: only reads were checked.
+  if ((row.capabilities ?? []).length === 1 && row.capabilities[0] === "read") {
+    return { tone: "warn", label: "只读附着", steps, issue: { tone: "warn", title: "这个版本还没有适配包，只开了读取",
+      lines: ["用最接近版本的适配包附着，只验证了读取。发送、创建会话和权限切换暂停。"],
+      next: "控制台每 30 分钟从 GitHub 查找这个版本的适配包；也可以现在验收。", actions: [{ label: "从 GitHub 获取", kind: "fetch" }, goCertify] } };
+  }
   return { tone: "ok", label: "已附着", steps, issue: null };
 }
 function healthIssue(id, health, steps) {
@@ -459,6 +465,9 @@ function moveCamera(cam, full) {
   clearTimeout(redraw);
   redraw = setTimeout(renderHive, 140);
 }
+// A mouse press must not focus the shape under it: the focus ring would flash around it,
+// and the board redraws right after anyway. Tab still moves focus between shapes.
+$("hive").addEventListener("mousedown", (e) => { if (e.button === 0) e.preventDefault(); });
 $("hive").addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || !state.camView) return;
   moved = false;
@@ -591,11 +600,13 @@ function renderMessages() {
   $("prev").disabled = start === 0;
   $("next").disabled = start + size >= filtered.length;
 }
-function workerSummary(id) {
+// quiet: say nothing unless some MCP process runs older code and needs a reload.
+function workerSummary(id, quiet = false) {
   const snap = state.snapshot ?? {}, workers = (snap.workers ?? []).filter((w) => w.app === id);
-  if (snap.unverifiedWorkerApps?.includes(id)) return '<div class="workers">暂时无法核验 MCP 进程，请刷新后再查看。</div>';
-  if (!workers.length) return '<div class="workers">暂无已核实的 MCP 进程</div>';
+  if (snap.unverifiedWorkerApps?.includes(id)) return quiet ? "" : '<div class="workers">暂时无法核验 MCP 进程，请刷新后再查看。</div>';
+  if (!workers.length) return quiet ? "" : '<div class="workers">暂无已核实的 MCP 进程</div>';
   const stale = workers.filter((w) => w.revision && w.revision !== snap.installedRevision).length;
+  if (quiet && !stale) return "";
   const rows = workers.map((w) => "<li>" + esc(w.threadId || "进程 " + w.pid) + " · " + (!w.revision ? "版本未知" : w.revision === snap.installedRevision ? "当前版本" : "建议重载") + "</li>");
   const hint = id === "claude" ? "空闲时可重连指定会话。" : "在空闲且无受保护会话时全局重载。";
   return '<details class="workers"><summary>MCP 进程 ' + workers.length + " 个，" + stale + " 个建议重载</summary><ul>" + rows.join("") + "</ul>" + hint + "</details>";
@@ -603,31 +614,20 @@ function workerSummary(id) {
 function renderCompat() {
   const snap = state.snapshot ?? {}, ids = Object.keys(snap.apps ?? {}).filter((id) => !probeGated(id));
   const gated = Object.keys(snap.apps ?? {}).filter(probeGated);
-  const previous = Object.fromEntries([...$("packages").querySelectorAll("select[data-app]")].map((e) => [e.dataset.app, e.options.length > 1 ? e.value : undefined]));
   const openWorkers = new Set([...$("packages").querySelectorAll("details.workers[open]")].map((e) => e.closest("[data-card]").dataset.card));
   $("packages").innerHTML = ids.map((id) => {
     const row = snap.apps[id] ?? {}, d = diagnose(id), cert = snap.certifications?.[id];
-    const profiles = (snap.profiles ?? []).filter((p) => p.app === id), selected = previous[id] ?? "";
-    const button = (action, title, primary = false) => '<button data-kind="' + action + '" data-app="' + id + '" class="' + (primary ? "primary" : "secondary") + '"' + (locked() ? " disabled" : "") + ">" + title + "</button>";
+    const button = (action, title) => '<button data-kind="' + action + '" data-app="' + esc(id) + '" class="secondary"' + (locked() ? " disabled" : "") + ">" + title + "</button>";
+    // One line for the package in use; the rest only when something needs doing.
+    const line = row.profileId ? '<p class="package-line"><span>适配包</span><code title="' + esc(row.profileId) + '">' + esc(row.profileId) + "</code>" +
+      "</p>" : "";
     return '<article class="app-card compat-card ' + d.tone + '" data-card="' + esc(id) + '"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + esc(version(row)) + "</small></div>" + badge(d.tone, d.label) + "</div>" +
-      '<div class="package-grid"><div class="field"><span>当前适配包</span><code>' + esc(row.profileId || row.code || "尚未匹配") + "</code></div>" +
-      '<div class="field"><span>最近验收</span><b>' + (cert ? esc(cert.runId.slice(0, 8)) + " · " + esc(cert.stage === "passed" ? "通过" : cert.stage) : "—") + "</b></div>" +
-      '<div class="field"><span>附着阶段</span><b>' + esc({ attached: "已附着", ready: "已就绪", selected: "已匹配", notAttached: "未附着", blocked: "已阻止" }[row.phase] ?? row.phase ?? "—") + "</b></div></div>" +
-      issueHtml(id, d.issue) + workerSummary(id) + capsHtml(id) +
-      (cert?.cleanup?.manualCleanupRequired ? '<p class="workers">最近验收的测试会话未自动归档（' + esc(cert.cleanup.hint || "当前构建未验证归档能力或归档跳过") + "），请手动归档清理：<code>" + esc((cert.cleanup.threadIds ?? []).join(", ")) + "</code></p>" :
-        row.profileId && !(row.capabilities ?? []).includes("archive") ? '<p class="workers">当前适配包尚未验证「归档」能力；若运行验收中断将跳过自动归档，需手动清理测试会话。</p>' : "") +
-      '<div class="compat-actions">' + button("probe", "检查连接") + button("upstream", "检查 GitHub") + button("local", "导入本机包") + button("discover", "生成候选") +
-      '<span class="spacer"></span><label>激活<select data-app="' + esc(id) + '"><option value="">自动匹配</option>' +
-      profiles.map((p) => '<option value="' + esc(p.id) + '"' + (p.id === selected ? " selected" : "") + ">" + esc(p.id) + "</option>").join("") + "</select></label>" + button("activate", "空闲时激活", true) + "</div></article>";
+      line + issueHtml(id, d.issue) + workerSummary(id, true) + capsHtml(id) +
+      (cert?.cleanup?.manualCleanupRequired ? '<p class="workers">最近验收的测试会话未自动归档（' + esc(cert.cleanup.hint || "当前构建未验证归档能力或归档跳过") + "），请手动归档清理：<code>" + esc((cert.cleanup.threadIds ?? []).join(", ")) + "</code></p>" : "") +
+      "</article>";
   }).join("") + gated.map((id) => appCard(id).replace("</article>", '<p class="workers">' + esc(appName(id)) + " 不使用适配包：每次连接前实时探测原生接口契约，上方列出各项检查。</p></article>")).join("") ||
     '<p class="empty">没有检测到桌面应用</p>';
   for (const id of openWorkers) $("packages").querySelector('[data-card="' + id + '"] details.workers')?.setAttribute("open", "");
-  const select = $("certify-app"), current = state.certifyApp ?? select.value;
-  select.innerHTML = ids.map((id) => '<option value="' + esc(id) + '"' + (id === current ? " selected" : "") + ">" + esc(appName(id)) + "</option>").join("");
-  const profiles = snap.profiles ?? [];
-  $("profile-count").textContent = profiles.length + " 个";
-  $("profiles").innerHTML = profiles.map((p) => "<tr" + (snap.apps?.[p.app]?.profileId === p.id ? ' class="current"' : "") + '><td><code>' + esc(p.id) + "</code>" + (snap.apps?.[p.app]?.profileId === p.id ? " " + badge("ok", "使用中") : "") + "</td><td>" + tag(p.app) + "</td><td>" + esc(p.version ?? "—") + '</td><td class="err">' + esc((p.capabilities ?? []).map(capLabel).join(" · ") || "—") + "</td></tr>").join("") ||
-    '<tr><td colspan="4" class="empty">没有已安装的适配包</td></tr>';
 }
 function renderHealth() {
   const snap = state.snapshot ?? {}, sup = snap.supervisor;
@@ -1216,19 +1216,17 @@ function toast(text) {
   if (text) toastTimer = setTimeout(() => ($("toast").hidden = true), 9000);
 }
 async function runAction(kind, id) {
-  if (kind === "certify") { state.certifyApp = id; page("compat"); $("certify-panel").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
   if (kind === "health") return page("health");
   if (locked()) return;
-  const profile = $("packages").querySelector('select[data-app="' + id + '"]')?.value || undefined;
   state.busy = true;
   syncMaintenanceControls();
   render();
   toast("正在处理…");
   try {
-    const result = await window.bridge.update(kind, id, kind === "activate" ? profile : undefined);
+    if (kind === "certify") toast("正在准备测试会话并验收两端回执，最长约 17 分钟…");
+    const result = kind === "certify" ? await window.bridge.certify(id) : await window.bridge.update(kind, id);
     toast(result?.message ?? result ?? "");
     await desktops();
-    if (result?.profileId) { const select = $("packages").querySelector('select[data-app="' + id + '"]'); if (select) select.value = result.profileId; }
   } catch (err) {
     toast(err.message);
   } finally {
@@ -1320,7 +1318,6 @@ $("cross-only").onclick = () => { state.crossOnly = !state.crossOnly; state.inde
 $("search").oninput = () => { state.index = 0; render(); };
 $("prev").onclick = () => { state.index--; render(); };
 $("next").onclick = () => { state.index++; render(); };
-$("certify-app").onchange = () => (state.certifyApp = $("certify-app").value);
 // The board is drawn in real pixels, so it follows the window.
 if (typeof ResizeObserver === "function") {
   let frame = 0;
@@ -1379,22 +1376,11 @@ loginStartup.onchange = () => syncLoginStartup(loginStartup.checked);
 syncLoginStartup();
 
 /* ---------- Certification ---------- */
-$("certify-form").onsubmit = async (event) => {
-  event.preventDefault();
-  if (locked()) return;
-  state.busy = true;
-  syncMaintenanceControls();
-  $("certify-result").textContent = "正在准备测试会话并验收两端回执…";
-  try { $("certify-result").textContent = await window.bridge.certify($("certify-app").value); }
-  catch (e) { $("certify-result").textContent = e.message; }
-  finally { state.busy = false; syncMaintenanceControls(); await desktops(); }
-};
 function syncMaintenanceControls() {
   const operation = state.maintenance, status = $("maintenance-status");
   status.hidden = !operation;
   status.textContent = operation ? "正在" + operation.label + "，开始于 " +
     new Date(operation.startedAt).toLocaleTimeString("zh-CN", { hour12: false }) + "。完成后可继续操作。" : "";
-  $("certify-form").querySelector("button").disabled = locked();
   $("canary-watch").disabled = !!(watching || locked());
 }
 async function maintenanceStatus() {

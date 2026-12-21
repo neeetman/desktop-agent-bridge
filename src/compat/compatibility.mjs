@@ -21,6 +21,9 @@ const runtimeAdapterDigest=(root,files)=>adapterDigest(root,files.filter(file=>f
 function safeFile(root,name){if(typeof name!=='string'||path.isAbsolute(name)||name.includes('\\')||name.split('/').some(x=>['..','.',''].includes(x)))throw compatError('INVALID_PROFILE','Unsafe package path');const file=sourcePath(root,name);if(!file.startsWith(path.resolve(root)+path.sep))throw compatError('INVALID_PROFILE','Path escapes package');if(fs.existsSync(file)&&!fs.realpathSync(file).startsWith(fs.realpathSync(root)+path.sep))throw compatError('INVALID_PROFILE','Package symlink escapes its root');return file;}
 export function validateProfile(profile){
   if(profile.evidence?.stage==='candidate')throw compatError('INVALID_PROFILE','Structural candidates require live validation before import');
+  // A read fallback borrows the closest validated adapter for a build nobody has
+  // validated: a structural match plus one live read-only probe, and nothing but reads.
+  if(profile.evidence?.stage==='read-verified' && (canonical(profile.capabilities)!==canonical(['read'])||!/^[a-f0-9-]{36}$/i.test(profile.evidence.runId??'')||typeof profile.evidence.seed!=='string'||profile.evidence.probe?.connected!==true))throw compatError('INVALID_PROFILE','A read fallback covers reads only, after a live read probe');
   if(profile.evidence?.stage==='messaging-verified' && (!Array.isArray(profile.capabilities)||profile.capabilities.length!==2||!['read','send'].every(cap=>profile.capabilities.includes(cap))))throw compatError('INVALID_PROFILE','Messaging evidence only covers read and send');
   const expanded=profile.evidence?.stage==='capability-verified';
   const checkStatuses=['passed','deferred','failed','skipped','unsupported'];
