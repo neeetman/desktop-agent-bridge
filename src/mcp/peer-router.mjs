@@ -95,7 +95,7 @@ export class PeerRouter {
       if (key.startsWith(prefix)) message.callerId = key.slice(prefix.length);
     }
     this.backendRequest = backendRequest ?? this.nativeRequest.bind(this);
-    this.busy = new Set(); this.replyLocks=new Map();this.state.health??={};this.state.healthSubscribers??={};
+    this.busy = new Set(); this.replyLocks=new Map();this.openReplyGroups=new Set();this.state.health??={};this.state.healthSubscribers??={};
     this.coalesce = coalesce; this.lastPairDispatch = new Map(); this.pendingBatches = new Map();
     this.healthLogAt=new Map();
     this.callbackForwarder=new CallbackForwarder(this);
@@ -328,10 +328,15 @@ export class PeerRouter {
       ...(job.faultSince?{faultSince:job.faultSince,faultCount:job.faultCount,faultCode:job.lastErrorCode??null}:{})};
   }
   async reply(input) {
-    // One text answering several requests: one reply per request, delivered together by coalescing.
+    // One text answering several requests: one reply per request. The replies share a group that is
+    // held until all of them exist and then goes out as one input per recipient chat, so the text is
+    // never delivered twice because the first reply left while the next was still being made.
     if(Array.isArray(input.messageIds)){
       if(!input.messageIds.length||input.messageIds.length>50)throw bad(400,'messageIds must list 1 to 50 messages');
-      const results=[];for(const messageId of input.messageIds){try{const reply=await this.reply({...input,messageIds:undefined,messageId});results.push({messageId,replyId:reply.id,status:reply.status});}catch(error){results.push({messageId,error:error.message,code:error.code??null,status:error.status??null});}}
+      const replyGroup=crypto.randomUUID();this.openReplyGroups.add(replyGroup);
+      const results=[];
+      try{for(const messageId of input.messageIds){try{const reply=await this.reply({...input,messageIds:undefined,messageId,replyGroup});results.push({messageId,replyId:reply.id,status:reply.status});}catch(error){results.push({messageId,error:error.message,code:error.code??null,status:error.status??null});}}}
+      finally{this.openReplyGroups.delete(replyGroup);void this.tick();}
       return {replied:results.filter(r=>!r.error).length,results};
     }
     const key=text(input.messageId,'messageId'),previous=this.replyLocks.get(key)??Promise.resolve();
@@ -360,6 +365,7 @@ export class PeerRouter {
     }
     const receipt=this.receipt(sender,original.consumption?.turnId,original.id);receipt.requestMessageId=original.id;receipt.requestConsumedTurnId=original.consumption?.turnId??null;
     const reply = this.prepareMessage({ from: input.automatic ? sender : input.from, to: original.from, text: input.text, replyTo: original.id, messageId: `reply:${original.id}`, expectReply: false,...original.taskVersion?{taskVersion:original.taskVersion}:{},...original.from.node?{}:{receipt} }, 'reply');
+    if (input.replyGroup && !original.from.node && reply.replyTo === original.id && this.state.jobs[reply.id]?.status === 'queued') { const live = this.mutable(reply.id); if (live) live.replyGroup = input.replyGroup; }
     original.responseMode??='automatic';
     original.replyMessageId = reply.id; original.status = 'replied'; this.commitQueue(); return reply;
   }
@@ -453,13 +459,18 @@ export class PeerRouter {
       const job = this.state.jobs[id], before = job.status;
       job.status = lead.status; job.taskId = lead.taskId; job.observedTurnId = lead.observedTurnId;
       if (lead.error) job.error = lead.error; else delete job.error;
-      if (before === job.status && job.status !== 'delivered') continue;
+      const waiting = ['queued', 'dispatching'].includes(this.state.messages[id]?.status);
+      if (before === job.status && job.status !== 'delivered' && !waiting) continue;
       const message = this.mutable(id); if (!message) continue;
       message.batchedWith = lead.id;
       if (leadMessage?.deliveredAt) message.deliveredAt ??= leadMessage.deliveredAt;
       if (leadMessage?.nativeAcceptance) { message.nativeAcceptance = leadMessage.nativeAcceptance; message.responseMode ??= leadMessage.responseMode; }
       if (message.replyMessageId) continue;
-      if (job.status === 'completed') { if (['delivered', 'consumed'].includes(message.status)) message.status = 'completed'; }
+      if (job.status === 'completed') {
+        // The lead may complete straight from dispatch (native input accepted): its followers were delivered too.
+        if (['queued', 'dispatching'].includes(message.status) && (leadMessage?.deliveredAt || message.deliveredAt)) message.status = message.consumption?.acknowledgedAt ? 'consumed' : 'delivered';
+        if (['delivered', 'consumed'].includes(message.status)) message.status = 'completed';
+      }
       else if (job.status === 'delivered') message.status = message.consumption?.acknowledgedAt ? 'consumed' : 'delivered';
       else if (!['queued', 'dispatching'].includes(job.status)) message.status = job.status;
     }
@@ -627,6 +638,9 @@ export class PeerRouter {
       // A batch follower only moves with its lead. If the router stopped between the lead's
       // dispatch and the copy to its followers, copy now; a follower whose lead is gone is unknown.
       for (const job of jobs) {
+        // Also repair a follower whose job finished but whose message was left queued (fixed in syncBatch).
+        const stranded = job.batchLead && job.status === 'completed' && ['queued', 'dispatching'].includes(this.state.messages[job.id]?.status);
+        if (stranded) { const lead = this.state.jobs[job.batchLead]; if (lead && lead.status === 'completed') this.syncBatch(lead); continue; }
         if (!job.batchLead || !['queued', 'dispatching'].includes(job.status)) continue;
         const lead = this.state.jobs[job.batchLead];
         if (!lead) { job.status = 'unknown'; job.error = 'Batch lead record is missing'; const m = this.mutable(job.id); if (m && !m.replyMessageId) m.status = 'unknown'; this.save(); continue; }
@@ -641,6 +655,14 @@ export class PeerRouter {
         const lane=job.status==='delivered'?`:receipt:${job.id}`:'';
         const key = `${message.to.app}:${message.to.threadId}${lane}`;
         if (candidates.has(key) || held.has(key)) continue;
+        // Replies made from one bridge_reply text wait until all exist, then go out together at once.
+        if (message.replyGroup && coalescable(message, job) && !job.batch) {
+          if (this.openReplyGroups.has(message.replyGroup)) { held.add(key); continue; }
+          const members = jobs.filter(other => { const m = this.state.messages[other.id];
+            return m?.replyGroup === message.replyGroup && coalescable(m, other) && `${m.to.app}:${m.to.threadId}` === key; })
+            .map(other => this.state.messages[other.id]).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+          if (members.length > 1) { const lead = this.state.jobs[members[0].id]; this.pendingBatches.set(lead.id, members.map(m => m.id)); candidates.set(key, lead); continue; }
+        }
         if (this.coalesce && coalescable(message, job) && !job.batch) {
           const pair = pairKey(message);
           const group = jobs.filter(other => coalescable(this.state.messages[other.id], other) && pairKey(this.state.messages[other.id]) === pair)

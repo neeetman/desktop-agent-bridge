@@ -679,6 +679,54 @@ test('one bridge_reply text can answer several requests from the same chat', asy
   } finally { f.close(); }
 });
 
+test('one reply text for several requests reaches the asking chat once, even with coalescing off', async () => {
+  const f = fixture();
+  try {
+    const asks = [];
+    for (const text of ['check A', 'check B', 'check C']) asks.push(await f.router.send({ from, to, text, expectReply: true }));
+    await f.tick();
+    // Only inputs to the asking chat count; the asks themselves keep going out to the other side.
+    const toAsker = () => f.sends.filter(x => x.app === from.app);
+    // A tick while the replies are still being made sends none of them.
+    // (the tick runs while the second reply is being made, after the first one exists).
+    let ticked = false, calls = 0;
+    const validate = f.router.validateRecipient.bind(f.router);
+    f.router.validateRecipient = async (...args) => { if (++calls === 2) { ticked = true; await f.tick(); } return validate(...args); };
+    const result = await f.router.reply({ from: to, messageIds: asks.map(m => m.id), text: 'all three fine' });
+    assert.equal(result.replied, 3);
+    assert.equal(ticked, true); assert.equal(toAsker().length, 0, 'nothing left while the group was open');
+    const replies = asks.map(m => f.router.state.messages[f.router.state.messages[m.id].replyMessageId]);
+    assert.equal(new Set(replies.map(r => r.replyGroup)).size, 1);
+    await f.tick();
+    assert.equal(toAsker().length, 1, 'one input carries all three replies');
+    const prompt = toAsker()[0].body.prompt;
+    assert.equal(prompt.split('all three fine').length, 2, 'the text appears once');
+    assert.match(prompt, /3 条内容相同/);
+    for (const r of replies) assert.ok(f.router.state.messages[r.id].deliveredAt);
+    await f.tick(); await f.tick();
+    assert.equal(toAsker().length, 1);
+  } finally { f.close(); }
+});
+
+test('followers of a lead that completes straight from dispatch are not left queued', async () => {
+  const f = fixture();
+  try {
+    f.router.coalesce = { quietMs: 60000, maxHoldMs: 120000, maxMessages: 20 };
+    const base = f.backendRequest;
+    f.router.backendRequest = async (app, route, method, ...rest) => route.startsWith('/v1/tasks/') ? { status: 'completed', completionEvidence: 'native-input-accepted' } : base(app, route, method, ...rest);
+    const notes = [];
+    for (const text of ['a', 'b']) notes.push(await f.router.send({ from, to, text, expectReply: false }));
+    for (const m of notes) m.createdAt = new Date(Date.now() - 61000).toISOString();
+    await f.tick(); await f.tick();
+    for (const m of notes) assert.equal(f.router.state.jobs[m.id].status, 'completed');
+    for (const m of notes) assert.notEqual(f.router.state.messages[m.id].status, 'queued');
+    // A follower stranded by the earlier code is repaired on the next tick.
+    const stranded = f.router.mutable(notes[1].id); stranded.status = 'queued';
+    await f.tick();
+    assert.notEqual(f.router.state.messages[notes[1].id].status, 'queued');
+  } finally { f.close(); }
+});
+
 test('batch followers catch up with their lead after a restart, and never outlive a missing lead', async () => {
   const f = fixture();
   try {
