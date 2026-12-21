@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { ALL_APPS } from './peer-catalog.mjs';
 
+// messageId and/or messageIds, deduplicated; at least one is required.
+function idList(args) {
+  const ids = [...new Set([args.messageId, ...(Array.isArray(args.messageIds) ? args.messageIds : [])].filter(id => typeof id === 'string' && id))];
+  if (!ids.length) throw Object.assign(new Error('messageId or messageIds is required'), { status: 400, code: 'BAD_REQUEST' });
+  return ids;
+}
 export function sameAppHint(app) {
   if (app === 'antigravity') return 'use native send_message for same-project/subagents, ConversationService + "$ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <id> -- <msg>" for cross-project local chats, or agy-lan-bridge for remote LAN peers';
   if (app === 'claude') return 'use Claude native SendMessage / ListAgents / start_session';
@@ -38,7 +44,10 @@ export async function callPeerTool(name, args, { request, self, identity, caller
     case 'bridge_set_permissions':return request('/v1/set-permissions',{from:await self(args),app:args.toApp,threadId:args.toThreadId,input:Object.fromEntries(['sandboxMode','approvalPolicy','writableRoots'].filter(key=>args[key]!==undefined).map(key=>[key,args[key]]))});
     case 'bridge_projects':case 'bridge_models':case 'bridge_capabilities':return request('/v1/native',{app:args.app??'codex',route:`/v1/${name.slice('bridge_'.length)}`});
     case 'bridge_health':return request('/v1/health',{app:args.app??'all',subscribe:args.subscribe,...args.subscribe!==undefined?{from:await self(args)}:{}});
-    case 'bridge_ack':return request('/v1/ack',{from:await self(args),messageId:args.messageId});
+    case 'bridge_ack':{
+      const ids=idList(args);
+      return request('/v1/ack',{from:await self(args),...(ids.length>1?{messageIds:ids}:{messageId:ids[0]})});
+    }
     case 'bridge_create_task':{
       if (knownCaller && args.toApp === knownCaller) throw sameAppError(knownCaller, 'bridge_create_task');
       const input=Object.fromEntries(['prompt','title','projectId','cwd','model','effort','taskVersion','writableRoots','sandboxMode','approvalPolicy'].filter(key=>args[key]!==undefined).map(key=>[key,args[key]]));
@@ -60,8 +69,9 @@ export async function callPeerTool(name, args, { request, self, identity, caller
     }
     case 'bridge_outbox': return request('/v1/outbox', {from:await self(args), after:args.after, limit:args.limit, stage:args.stage});
     case 'bridge_reply': {
-      const { message } = await request('/v1/message', { id: args.messageId });
-      return request('/v1/reply', { from: await self(args, message), messageId: args.messageId, text: args.text });
+      const ids = idList(args);
+      const { message } = await request('/v1/message', { id: ids[0] });
+      return request('/v1/reply', { from: await self(args, message), ...(ids.length > 1 ? { messageIds: ids } : { messageId: ids[0] }), text: args.text });
     }
     case 'bridge_receive': return request('/v1/receive', { who: await self(args), after: args.after,includeArchived:args.includeArchived,summaryOnly:args.summaryOnly });
     case 'bridge_archive_messages':return request('/v1/archive-messages',{from:await self(args),messageIds:args.messageIds,reason:args.reason});

@@ -20,10 +20,11 @@ description: Desktop Agent Bridge protocol between Codex, Claude, DeepSeek Harne
 ## 收到消息后
 
 1. 先用 `bridge_ack(messageId)` 确认消费。`delivered` 只表示原生接口接受；未 ack 时发送方不能假定已处理。
-2. `expectReply=true`：完成后用一次 `bridge_reply(messageId, text)` 回报，自动继承任务版本并附消费 ID 与队列数。已经显式 reply 后，不要再 `bridge_send` 同一回报。
+2. `expectReply=true`：完成后用一次 `bridge_reply(messageId, text)` 回报，自动继承任务版本并附消费 ID 与队列数。回报一定用 `bridge_reply`，不要另起 `bridge_send`：否则对方的请求一直挂着，收尾时还会被逐条补回。已经显式 reply 后，不要再 `bridge_send` 同一回报。同一会话的几条请求可以用同一段文字一起回：`bridge_reply(messageIds: [...], text)`。
 3. `expectReply=false`：不要回复，也不会自动转发最终回复；需要确认送达仅用 `bridge_ack`。
-4. 决策请求用 `bridge_answer_decision(decisionId, answer)` 回答，普通最终文字不算答案。
-5. 回报第一行写原 `messageId` 和 `taskVersion`（规格文件路径+修订/sha）；不要拿旧规格的回报当作最新验收。
+4. 头里 `kind` 为 `batch` 时，是同一会话几秒内发来的多条通知或回复合并成的一次投递，`messageIds` 列出每一条。逐条看完后用一次 `bridge_ack(messageIds: [...])` 确认；内容相同的几条只需处理一次。
+5. 决策请求用 `bridge_answer_decision(decisionId, answer)` 回答，普通最终文字不算答案。
+6. 回报第一行写原 `messageId` 和 `taskVersion`（规格文件路径+修订/sha）；不要拿旧规格的回报当作最新验收。
 
 ## 发起协作
 
