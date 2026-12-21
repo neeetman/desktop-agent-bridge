@@ -76,3 +76,14 @@ test('a Claude chat created with a cwd starts in that folder', async () => {
     await assert.rejects(tools.prepareExecution({ cwd: folder, target: { type: 'project', projectId: 'p' } }), /not both/);
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 });
+
+test('Claude thread lists carry the server id of a chat that has one, for links into Claude', async () => {
+  const tools = new ClaudeTools();
+  tools.native.request = async () => ({ sessions: [
+    { sessionId: 'local_a', cwd: 'D:/w', title: 'with', lastActivityAt: 2, bridgeSessionId: 'session_01A3wQJM8KznnUFvLyZeuakV' },
+    { sessionId: 'local_b', cwd: 'D:/w', title: 'without', lastActivityAt: 1 },
+    { sessionId: 'local_c', cwd: 'D:/w', title: 'odd', lastActivityAt: 0, bridgeSessionId: 'https://claude.ai/code/x' },
+  ] });
+  const { threads } = await tools.call('list_threads', { limit: 10 });
+  assert.deepEqual(threads.map(t => [t.id, t.linkId]), [['local_a', 'session_01A3wQJM8KznnUFvLyZeuakV'], ['local_b', undefined], ['local_c', undefined]]);
+});

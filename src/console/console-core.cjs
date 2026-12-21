@@ -477,6 +477,7 @@ const waitingRow = (app, thread) => {
   const text = (value, max) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined);
   const options = Array.isArray(a.options) ? a.options.map((item) => text(item, 80)).filter(Boolean).slice(0, 8) : [];
   return { app, threadId: thread.id, title: text(thread.title, 120) ?? null, updatedAt: thread.updatedAt ?? null,
+    ...(typeof thread.linkId === "string" && SERVER_SESSION.test(thread.linkId) ? { linkId: thread.linkId } : {}),
     awaiting: { kind: a.kind, question: text(a.question, 300), options: options.length ? options : undefined, tool: text(a.tool, 80), detail: text(a.title, 300), prompt: text(a.prompt, 80) } };
 };
 async function loadWaiting() {
@@ -553,9 +554,14 @@ function remoteRows(states, self, now = Date.now()) {
 // in Claude's own needs-input list and opens the first one there when it is missing (a turn ending on
 // a question with buttons is not in that list). With source=url_external the plain session link
 // resolves the session's own route and shows it in the main window.
+// But Claude reads the id in that link as a server session id and looks up the local chat for it;
+// a local id is not found there and lands on an empty viewer. A chat with a server id (linkId, from
+// Claude's own session list) is opened by that id; one without keeps its local id.
+const SERVER_SESSION = /^session_\w{6,120}$/;
 const SESSION_LINKS = {
   codex: (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && "codex://threads/" + id,
-  claude: (id) => /^local_[A-Za-z0-9-]{1,64}$/.test(id) && "claude://code/" + id + "?source=url_external",
+  claude: (id, linkId) => /^local_[A-Za-z0-9-]{1,64}$/.test(id) &&
+    "claude://code/" + (typeof linkId === "string" && SERVER_SESSION.test(linkId) ? linkId : id) + "?source=url_external",
 };
 // explorer.exe does not hand an app protocol to its app: it opened a Documents window instead.
 // url.dll's FileProtocolHandler is ShellExecute, which does.
@@ -563,7 +569,9 @@ function linkCommand(url, platform = process.platform) {
   return platform === "win32" ? ["rundll32.exe", ["url.dll,FileProtocolHandler", url]] : platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
 }
 function openSession(app, threadId) {
-  const url = typeof threadId === "string" && Object.hasOwn(SESSION_LINKS, app) && SESSION_LINKS[app](threadId);
+  // The server id comes from this host's own list of waiting chats, never from the page.
+  const linkId = waiting.value?.find((row) => row.app === app && row.threadId === threadId)?.linkId;
+  const url = typeof threadId === "string" && Object.hasOwn(SESSION_LINKS, app) && SESSION_LINKS[app](threadId, linkId);
   if (!url) throw Error("Unsupported chat link");
   const [command, args] = linkCommand(url);
   execFile(command, args, { windowsHide: true }, () => {});

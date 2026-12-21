@@ -37,6 +37,8 @@ export function claudeAwaiting(session) {
   return null;
 }
 
+const SERVER_SESSION = /^session_\w{6,120}$/;
+
 export class ClaudeNative {
   constructor(connectionFile = fileURLToPath(projectURL("runtime/claude-relay/connection.json"))) {
     this.connectionFile = connectionFile;
@@ -192,7 +194,9 @@ export class ClaudeTools {
       }
       case 'list_threads': {
         const result = await this.native.request('getSessionList');
-        return { defaultKind: 'claude', pinnedThreads: [], threads: result.sessions.filter(x => !x.isArchived).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, args.limit ?? 50).map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt, ...(claudeAwaiting(x) ? { awaiting: claudeAwaiting(x) } : {}) })) };
+        return { defaultKind: 'claude', pinnedThreads: [], threads: result.sessions.filter(x => !x.isArchived).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, args.limit ?? 50).map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt, ...(claudeAwaiting(x) ? { awaiting: claudeAwaiting(x) } : {}),
+          // The server id of a chat that has one: Claude's own links find the local chat from it.
+          ...(typeof x.bridgeSessionId === 'string' && SERVER_SESSION.test(x.bridgeSessionId) ? { linkId: x.bridgeSessionId } : {}) })) };
       }
       case 'read_thread': {
         const session = await this.native.request('getSession', [args.threadId]);

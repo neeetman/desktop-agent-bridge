@@ -235,6 +235,10 @@ test('opening a chat uses a link its app brings to the front, launched by the sh
   assert.equal(core.SESSION_LINKS.claude('local_7269834f-1e54-41f7-bac6-1e6600173c66'), 'claude://code/local_7269834f-1e54-41f7-bac6-1e6600173c66?source=url_external');
   assert.equal(core.SESSION_LINKS.codex('01a29810-168a-7ec3-b679-266b0d335bb4'), 'codex://threads/01a29810-168a-7ec3-b679-266b0d335bb4');
   for (const bad of ['local_a/../b', 'local_a?x=1', 'local_a&b', '']) assert.equal(core.SESSION_LINKS.claude(bad), false);
+  // Claude looks a link's id up as a server session id: a chat that has one is opened by it.
+  assert.equal(core.SESSION_LINKS.claude('local_7b15db30-28ad-4a57-ba48-a39d0bcfab9b', 'session_01A3wQJM8KznnUFvLyZeuakV'), 'claude://code/session_01A3wQJM8KznnUFvLyZeuakV?source=url_external');
+  for (const bad of ['session_x', 'session_01A3/../b', 'https://claude.ai/code/session_01A3wQJM8KznnUFvLyZeuakV'])
+    assert.equal(core.SESSION_LINKS.claude('local_7b15db30', bad), 'claude://code/local_7b15db30?source=url_external');
   assert.equal(core.SESSION_LINKS.codex('not-an-id'), false);
   // explorer.exe opened a Documents folder for these links instead of the app.
   assert.deepEqual(core.linkCommand('codex://threads/x', 'win32'), ['rundll32.exe', ['url.dll,FileProtocolHandler', 'codex://threads/x']]);
