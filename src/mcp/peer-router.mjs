@@ -135,6 +135,18 @@ export class PeerRouter {
     }
     const result = await response.json(); if (!response.ok) throw Object.assign(bad(response.status,typeof result.error==='string'?result.error:JSON.stringify(result)),{code:result.code,dispatchNotStarted:result.dispatchNotStarted,dispatchStage:result.dispatchStage}); return result;
   }
+  // The folder the creating chat works in, so a chat it creates loads the same project's
+  // skills, memory and permissions. The bridge's own scratch folders under runtime/ are not workspaces.
+  async creatorWorkspace(who) {
+    let settings;
+    try { settings = await this.backendRequest(who.app, `/v1/threads/${encodeURIComponent(who.threadId)}/settings`); } catch { return null; }
+    const cwd = settings?.settings?.cwd ?? settings?.cwd;
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
+    const scratch = path.resolve(this.directory, '..');
+    const inside = path.relative(scratch, path.resolve(cwd));
+    if (!inside || (!inside.startsWith('..') && !path.isAbsolute(inside))) return null;
+    return path.resolve(cwd);
+  }
   async validate(who) { address(who);try{await this.backendRequest(who.app, `/v1/threads/${encodeURIComponent(who.threadId)}/settings`);}catch{await this.backendRequest(who.app,`/v1/threads/${encodeURIComponent(who.threadId)}`);} }
   async validateRecipient(who, { kind = 'message' } = {}) {
     address(who);
@@ -858,7 +870,24 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
           const grant = ownerDelegation(router.delegationPath, data.from, verifiedPeer(data.from));
           const notice = grant ? delegationNotice(data.from, grant) : '';
           const input={...data.input,prompt:`${header}\n${notice}这是创建操作的 requestId，不是可 ack/reply 的收件箱 messageId；任务状态由 bridge_task 跟踪。\n\n${data.input.prompt}`};
-          return reply(202,await router.backendRequest(data.app,'/v1/tasks','POST',input,`mcp-create:${data.from.app}:${data.from.threadId}:${data.idempotencyKey}`));
+          // Without a project, workspace or cwd the new chat works where its creator works.
+          // projectless:true opts out. Antigravity cannot choose a workspace yet.
+          let workspace = { source: 'explicit' };
+          const projectless = input.projectless === true; delete input.projectless;
+          if (projectless) { input.target = { type: 'projectless' }; workspace = { source: 'none' }; }
+          else if (!['projectId', 'workspaceId', 'cwd', 'target'].some(key => input[key] !== undefined)) {
+            const cwd = data.app === 'antigravity' ? null : await router.creatorWorkspace(data.from);
+            if (cwd) { input.cwd = cwd; workspace = { source: 'creator', cwd }; }
+            else workspace = { source: 'none', reason: data.app === 'antigravity' ? 'Antigravity cannot choose a workspace yet' : 'the creating chat has no workspace folder' };
+          }
+          try {
+            const created = await router.backendRequest(data.app,'/v1/tasks','POST',input,`mcp-create:${data.from.app}:${data.from.threadId}:${data.idempotencyKey}`);
+            return reply(202,{...created,workspace});
+          } catch (error) {
+            if (workspace.source === 'creator' && error.code === 'CWD_NOT_REGISTERED')
+              throw Object.assign(bad(400, `The new chat would use the creating chat's folder ${workspace.cwd}, but it is not a registered ${data.app} project. Add that folder as a project in ${data.app}, pass projectId, or pass projectless:true. No chat was created.`), { code: 'WORKSPACE_NOT_REGISTERED', dispatchNotStarted: true, dispatchStage: 'notStarted' });
+            throw error;
+          }
         }
         case '/v1/set-permissions':{
           address(data.from);await router.validate(data.from);if(data.app!=='codex')throw bad(400,'Permission updates are Codex-only');text(data.threadId,'threadId');

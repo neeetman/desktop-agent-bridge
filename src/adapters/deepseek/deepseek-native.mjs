@@ -46,6 +46,13 @@ export function deepseekSelection(catalog, model, effort, provider) {
   if (nativeEffort && !info.reasoning?.efforts?.some(item => item.id === nativeEffort)) throw new Error(`DeepSeek model supports reasoning efforts: ${(info.reasoning?.efforts ?? []).map(item => item.id).join(', ')}`);
   return { provider: group.id, model, ...(nativeEffort ? { reasoningEffort: nativeEffort } : {}) };
 }
+// A workspace given by path must be an existing absolute directory; nothing is created on a bad path.
+export function existingDirectory(cwd) {
+  let ok = false; try { ok = path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory(); } catch {}
+  if (!ok) throw Object.assign(new Error(`cwd must be an existing absolute directory: ${cwd}; no session was created`), { status: 400, code: 'CWD_NOT_FOUND', dispatchNotStarted: true });
+  return path.resolve(cwd);
+}
+
 export class DeepSeekTools {
   provider = 'deepseek'; transport = 'deepseek-desktop-host-plugin'; callerThread = 'deepseek-desktop-native-controller';
   effortValues = ['none', 'low', 'high', 'max'];
@@ -68,6 +75,17 @@ export class DeepSeekTools {
     const catalog = await this.native.request('models');
     const selected = await this.native.request('selectModel', { sessionId: threadId, ...deepseekSelection(catalog, model ?? current.model, effort, current.provider) });
     return selected;
+  }
+  // A cwd becomes a DeepSeek workspace: the existing one for that folder, or a new one.
+  async prepareExecution(execution, { threadId } = {}) {
+    if (threadId || !execution.cwd) return execution;
+    if (execution.target.type === 'project') throw Object.assign(new Error('Give a DeepSeek chat either cwd or workspaceId, not both'), { status: 400 });
+    const cwd = existingDirectory(execution.cwd);
+    const { created, workspace } = await this.native.request('createWorkspace', { path: cwd });
+    execution.target = { type: 'project', projectId: workspace.id, environment: { type: 'local' } };
+    execution.workspace = { workspaceId: workspace.id, path: workspace.path, created };
+    delete execution.cwd;
+    return execution;
   }
   async call(tool, args) {
     switch (tool) {

@@ -78,3 +78,32 @@ test('HTTP MCP creation is narrow, uses a scoped idempotency key, and never retu
     const before=calls.filter(x=>x.method==='POST').length;assert.equal((await request('/v1/set-permissions',{from:{app:'claude',threadId:'source'},app:'claude',threadId:'managed',input:{sandboxMode:'danger-full-access'}})).status,400);assert.equal(calls.filter(x=>x.method==='POST').length,before);
   }finally{await running.close();assert.ok(path.basename(directory).startsWith('bridge-collab-')&&path.dirname(directory)===path.resolve(os.tmpdir()));fs.rmSync(directory,{recursive:true,force:true});}
 });
+test('a created chat uses the workspace of the chat that creates it unless told otherwise',async()=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-collab-')),calls=[];
+  const creator=path.resolve('.'),scratch=path.join(path.dirname(directory),'execution-workspaces','t');
+  let creatorCwd=creator,refuse=false;
+  const running=await startRouter({directory,port:0,backendRequest:async(app,route,method,body,key)=>{
+    calls.push({app,route,method,body});
+    if(method!=='POST')return {settings:{cwd:creatorCwd}};
+    if(refuse)throw Object.assign(new Error('cwd is neither a registered project'),{status:400,code:'CWD_NOT_REGISTERED'});
+    return {id:'task'};
+  }});
+  const request=async body=>{const r=await fetch(`http://127.0.0.1:${running.server.address().port}/v1/create-task`,{method:'POST',headers:{Authorization:`Bearer ${running.router.state.token}`},body:JSON.stringify({from:{app:'claude',threadId:'source'},idempotencyKey:'k'+calls.length,...body})});return {status:r.status,value:await r.json()};};
+  const posted=()=>calls.filter(x=>x.method==='POST').at(-1).body;
+  try{
+    let result=await request({app:'deepseek',input:{prompt:'p'}});
+    assert.equal(result.status,202);assert.deepEqual(result.value.workspace,{source:'creator',cwd:creator});assert.equal(posted().cwd,creator);
+    result=await request({app:'deepseek',input:{prompt:'p',projectless:true}});
+    assert.equal(result.value.workspace.source,'none');assert.deepEqual(posted().target,{type:'projectless'});assert.equal(posted().cwd,undefined);assert.equal(posted().projectless,undefined);
+    result=await request({app:'deepseek',input:{prompt:'p',projectId:'ws-1'}});
+    assert.equal(result.value.workspace.source,'explicit');assert.equal(posted().cwd,undefined);
+    result=await request({app:'antigravity',input:{prompt:'p'}});
+    assert.equal(result.value.workspace.source,'none');assert.equal(posted().cwd,undefined);
+    creatorCwd=scratch;// the bridge's own scratch folder next to runtime/router is not a workspace
+    result=await request({app:'deepseek',input:{prompt:'p'}});
+    assert.equal(result.value.workspace.source,'none');assert.equal(posted().cwd,undefined);
+    creatorCwd=creator;refuse=true;
+    result=await request({app:'codex',input:{prompt:'p'}});
+    assert.equal(result.status,400);assert.equal(result.value.code,'WORKSPACE_NOT_REGISTERED');assert.match(result.value.error,/registered codex project/);
+  }finally{await running.close();fs.rmSync(directory,{recursive:true,force:true});}
+});

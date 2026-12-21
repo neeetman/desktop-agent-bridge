@@ -453,3 +453,35 @@ test('startup refreshes callback credentials only for unfinished tasks', async (
   assert.deepEqual(files,['task-callback-live.json']);
  } finally { await bridge.close();removeTestDirectory(stateDir); }
 });
+test('archiveWhenDone archives the created chat only after its task completes', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bridge-archive-'));
+  const archived = []; let turns = [], next = 0;
+  const tools = {
+    callerThread: 'controller-test', close() {},
+    async call(name) {
+      if (name === 'create_thread') return { threadId: 'chat-' + (++next), hostId: 'local' };
+      if (name === 'read_thread') return { thread: { status: { type: 'idle' } }, turns };
+      throw new Error(`Unexpected tool: ${name}`);
+    },
+    async archiveThread(threadId, value, hostId) { archived.push([threadId, value, hostId]); },
+  };
+  const bridge = await startBridge({ tools, stateDir, port: 0, pollMs: 25, enableIpc: false });
+  const request = async (route, data, key) => {
+    const response = await fetch(`${bridge.baseUrl}${route}`, { method: 'POST', headers: { Authorization: `Bearer ${bridge.token}`, 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) }, body: JSON.stringify(data) });
+    return { code: response.status, data: await response.json() };
+  };
+  const settle = async id => { for (let i = 0; i < 100 && !['archived', 'failed', 'unsupported'].includes(bridge.state.tasks[id].archive?.status) && bridge.state.tasks[id].status !== 'failed'; i++) await new Promise(r => setTimeout(r, 20)); };
+  try {
+    assert.equal((await request('/v1/tasks', { prompt: 'x', archiveWhenDone: 'yes' }, 'bad')).code, 400);
+    assert.equal((await request('/v1/tasks', { prompt: 'x', threadId: 'existing', archiveWhenDone: true }, 'bad2')).code, 400);
+    const kept = await request('/v1/tasks', { prompt: 'keep' }, 'keep');
+    const gone = await request('/v1/tasks', { prompt: 'archive', archiveWhenDone: true }, 'gone');
+    assert.equal(gone.code, 202);
+    turns = [{ id: 'turn-one', status: 'completed', items: [{ type: 'agentMessage', id: 'm', text: 'done', phase: 'final_answer' }] }];
+    await settle(gone.data.id);
+    for (let i = 0; i < 50 && bridge.state.tasks[kept.data.id].status !== 'completed'; i++) await new Promise(r => setTimeout(r, 20));
+    assert.equal(bridge.state.tasks[gone.data.id].archive.status, 'archived');
+    assert.deepEqual(archived, [[bridge.state.tasks[gone.data.id].threadId, true, 'local']]);
+    assert.equal(bridge.state.tasks[kept.data.id].archive, undefined);
+  } finally { await bridge.close(); removeTestDirectory(stateDir); }
+});

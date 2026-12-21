@@ -115,6 +115,13 @@ export function peerOutcome(result) {
   }
   throw Object.assign(new Error(`Claude did not confirm the peer message: ${result?.reason ?? 'no outcome'}. It may still run; it is not sent again.`), {code: 'PEER_UNCONFIRMED', nativeDelivery: result ?? null});
 }
+// A workspace given by path must be an existing absolute directory; nothing is created on a bad path.
+export function existingDirectory(cwd) {
+  let ok = false; try { ok = path.isAbsolute(cwd) && fs.statSync(cwd).isDirectory(); } catch {}
+  if (!ok) throw Object.assign(new Error(`cwd must be an existing absolute directory: ${cwd}; no session was created`), { status: 400, code: 'CWD_NOT_FOUND', dispatchNotStarted: true });
+  return path.resolve(cwd);
+}
+
 export class ClaudeTools {
   provider = 'claude';
   transport = 'claude-desktop-native-main-renderer-rpc';
@@ -154,6 +161,14 @@ export class ClaudeTools {
     if (!session) throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
     return { settings: { model: session.model, reasoningEffort: session.effort ?? null, cwd: session.cwd, environmentId: session.startedFromEnvironmentId ?? null, permissionMode: session.permissionMode, cliVersion: session.processCliVersion ?? null } };
   }
+  // A Claude Code session starts in any directory: a cwd is used as the session's folder,
+  // which is what loads that project's CLAUDE.md, skills, memory and permissions.
+  async prepareExecution(execution, { threadId } = {}) {
+    if (threadId || !execution.cwd) return execution;
+    if (execution.target.type === 'project') throw Object.assign(new Error('Give a Claude chat either cwd or projectId, not both'), { status: 400 });
+    execution.cwd = existingDirectory(execution.cwd);
+    return execution;
+  }
   async call(tool, args) {
     switch (tool) {
       case 'list_projects': {
@@ -179,7 +194,8 @@ export class ClaudeTools {
       }
       case 'create_thread': {
         let cwd;
-        if (args.target.type === 'project') {
+        if (args.cwd) cwd = existingDirectory(args.cwd);
+        else if (args.target.type === 'project') {
           const { projects } = await this.call('list_projects', {});
           cwd = projects.find(project => project.projectId === args.target.projectId)?.path;
           if (!cwd) throw new Error('Unknown Claude projectId; query /v1/projects');

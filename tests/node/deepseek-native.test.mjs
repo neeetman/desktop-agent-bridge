@@ -52,3 +52,19 @@ test('DeepSeek maps none to native off and rejects unsupported models/efforts be
   await assert.rejects(tools.call('create_thread',{target:{type:'project',projectId:'p'},model:'retired'}),/Unknown DeepSeek model/);
   assert.deepEqual(calls,['models','models']);
 });
+test('a cwd becomes the DeepSeek workspace for that folder before the chat is created', async () => {
+  const tools = new DeepSeekTools(path.join(os.tmpdir(), 'no-connection.json')), requests = [];
+  tools.native = { request: async (method, args) => { requests.push([method, args]); return { created: false, workspace: { id: 'ws-7', path: args.path } }; } };
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'deepseek-cwd-'));
+  try {
+    const execution = await tools.prepareExecution({ cwd: folder, target: { type: 'projectless' } });
+    assert.deepEqual(requests, [['createWorkspace', { path: path.resolve(folder) }]]);
+    assert.deepEqual(execution.target, { type: 'project', projectId: 'ws-7', environment: { type: 'local' } });
+    assert.equal(execution.cwd, undefined);
+    await assert.rejects(tools.prepareExecution({ cwd: path.join(folder, 'missing'), target: { type: 'projectless' } }), e => e.code === 'CWD_NOT_FOUND');
+    await assert.rejects(tools.prepareExecution({ cwd: folder, target: { type: 'project', projectId: 'x' } }), /not both/);
+    assert.equal(requests.length, 1);
+    const kept = { target: { type: 'projectless' } };
+    assert.equal(await tools.prepareExecution(kept, { threadId: 'existing' }), kept);
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+});

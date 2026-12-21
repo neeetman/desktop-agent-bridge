@@ -179,6 +179,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
               emit(task.pendingDecisionId ? 'task.awaiting_decision' : 'task.completed', { taskId: task.id, threadId: task.threadId, status: task.status, result: task.result, error: task.error });
               task.turnFinishedEmitted = true;
               if (!task.pendingDecisionId) {
+                archiveIfDone(task);
                 let parent = state.tasks[task.resumesTaskId];
                 while (parent) {
                   parent.status = task.status; parent.result = task.result; parent.completedAt = task.completedAt;
@@ -201,10 +202,27 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
     } finally { refreshing.delete(key); }
   }
 
+  // archiveWhenDone: the chat a task created is archived once that task (or the
+  // continuation that finished it) completes. Failed, interrupted and attention
+  // outcomes stay visible. Apps without a native archive record it as unsupported.
+  function archiveIfDone(task) {
+    let root = task; while (root.resumesTaskId && state.tasks[root.resumesTaskId]) root = state.tasks[root.resumesTaskId];
+    if (!root.archiveWhenDone || root.archive || task.status !== 'completed' || !root.threadId) return;
+    if (typeof tools.archiveThread !== 'function') { root.archive = { status: 'unsupported', at: new Date().toISOString() }; emit('task.archive_unsupported', { taskId: root.id, threadId: root.threadId }); return; }
+    root.archive = { status: 'archiving', at: new Date().toISOString() };
+    Promise.resolve().then(() => tools.archiveThread(root.threadId, true, root.hostId ?? 'local')).then(() => {
+      root.archive = { status: 'archived', at: new Date().toISOString() }; emit('task.archived', { taskId: root.id, threadId: root.threadId }); save();
+    }, error => {
+      root.archive = { status: 'failed', at: new Date().toISOString(), error: String(error?.message ?? error).slice(0, 500) }; emit('task.archive_failed', { taskId: root.id, threadId: root.threadId, error: root.archive.error }); save();
+    });
+  }
+
   const dispatching = new Map();
   async function dispatch(input, idempotencyKey, internal = {}) {
     let execution = normalizeExecution(input, { allowWorkspace: tools.provider === 'deepseek',allowExecutionPolicy:!tools.provider||tools.provider==='codex' });
     nonempty(input.prompt, 'prompt');
+    if (input.archiveWhenDone !== undefined && typeof input.archiveWhenDone !== 'boolean') throw fail(400, 'archiveWhenDone must be true or false');
+    if (input.archiveWhenDone && input.threadId) throw fail(400, 'archiveWhenDone applies only to a chat this task creates');
     const fingerprint = crypto.createHash('sha256').update(canonicalJson(input)).digest('hex');
     if (idempotencyKey && state.idempotency[idempotencyKey]) {
       const record = state.idempotency[idempotencyKey];
@@ -238,7 +256,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
       if(pending.length===1&&pending[0].status==='awaiting_decision'&&state.decisions[pending[0].pendingDecisionId]?.status==='pending')internal={...internal,pausedTaskId:pending[0].id,operation:'peer_notification'};
     }
     if (!notification && input.threadId && Object.values(state.tasks).some(task => task.threadId === input.threadId && task.hostId === (input.hostId ?? 'local') && active.has(task.status) && task.operation !== 'peer_notification' && task.id !== internal.resumesTaskId && task.id !== internal.pausedTaskId)) throw fail(409, 'A bridge task is already pending for this session');
-    const task = { id: crypto.randomUUID(), status: 'prepared', operation: internal.operation ?? 'task', resumesTaskId: internal.resumesTaskId, pausedTaskId:internal.pausedTaskId, createdAt: new Date().toISOString(), hostId: input.hostId ?? 'local', threadId: input.threadId ?? null, baselineTurnIds: [], prompt: input.prompt, execution, callbackMode:input.callbackMode==='peer'?'peer':'external', taskVersion:input.taskVersion??null };
+    const task = { id: crypto.randomUUID(), status: 'prepared', operation: internal.operation ?? 'task', resumesTaskId: internal.resumesTaskId, pausedTaskId:internal.pausedTaskId, createdAt: new Date().toISOString(), hostId: input.hostId ?? 'local', threadId: input.threadId ?? null, baselineTurnIds: [], prompt: input.prompt, execution, callbackMode:input.callbackMode==='peer'?'peer':'external', taskVersion:input.taskVersion??null, ...(input.archiveWhenDone ? { archiveWhenDone: true } : {}) };
     task.peerOrigin=creationOrigin(input.prompt,idempotencyKey)??state.tasks[internal.resumesTaskId]?.peerOrigin??null;
     state.tasks[task.id] = task;
     if (idempotencyKey) state.idempotency[idempotencyKey] = { taskId: task.id, fingerprint, fingerprintVersion: 2 };
@@ -258,7 +276,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
           const args={threadId:task.threadId,hostId:task.hostId,prompt,...notification?{}:nativeModelArgs(execution)};
           result = notification&&tools.sendNotification ? await tools.sendNotification(args) : await tools.call('send_message_to_thread', args);
         } else {
-          result = await tools.call('create_thread', { title: input.title, prompt, target: execution.target, ...nativeModelArgs(execution),...execution.executionPolicy?{executionPolicy:execution.executionPolicy,cwd:execution.cwd,requestId:task.id}:{} });
+          result = await tools.call('create_thread', { title: input.title, prompt, target: execution.target, ...nativeModelArgs(execution),...execution.executionPolicy?{executionPolicy:execution.executionPolicy,cwd:execution.cwd,requestId:task.id}:execution.cwd?{cwd:execution.cwd}:{} });
           if (!result.threadId) throw new Error('Desktop returned no threadId; creation outcome unknown');
           task.threadId = result.threadId; task.hostId = result.hostId ?? 'local';
           task.creation = result;

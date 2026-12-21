@@ -50,7 +50,7 @@ export async function callPeerTool(name, args, { request, self, identity, caller
     }
     case 'bridge_create_task':{
       if (knownCaller && args.toApp === knownCaller) throw sameAppError(knownCaller, 'bridge_create_task');
-      const input=Object.fromEntries(['prompt','title','projectId','cwd','model','effort','taskVersion','writableRoots','sandboxMode','approvalPolicy'].filter(key=>args[key]!==undefined).map(key=>[key,args[key]]));
+      const input=Object.fromEntries(['prompt','title','projectId','cwd','projectless','archiveWhenDone','model','effort','taskVersion','writableRoots','sandboxMode','approvalPolicy'].filter(key=>args[key]!==undefined).map(key=>[key,args[key]]));
       return request('/v1/create-task',{from:await self(args),app:args.toApp,input,idempotencyKey:args.idempotencyKey});
     }
     case 'bridge_send': {
