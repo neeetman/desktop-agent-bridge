@@ -1,6 +1,6 @@
 # 调研：让桥接消息在收件会话里像原生的会话间通信
 
-状态：**调研文档**，不对应已实现的代码，不改变 router、适配器或兼容档案。日期：2026-12-21。
+状态：**调研文档**，不对应已实现的代码，不改变 router。唯一例外是 §7 末尾“顺带发现”所述的空闲判断修正，它改了 Claude 适配器和验收脚本，并刷新了兼容档案的适配器摘要。日期：2026-12-21。
 
 问题：bridge 现在把消息作为一条普通用户输入送进 Claude 会话，正文前加一行 `[bridge {...}]` 头和一段说明，界面上就像“别人在我会话里发了一条消息”。Claude 桌面自带的会话间通信则显示成一张折叠卡片“收到的消息来自 <会话名>”。本文回答四个问题：
 
@@ -287,7 +287,7 @@ DeepSeek 不在本次范围内。
 
 **隐私和边界**：`pendingToolPermissions[].input` 可能含有命令、路径或文件内容。控制台只显示 `toolName`、`title`、`description`，不显示 `input`，`AskUserQuestion` 的问题和选项例外。这些信息如果要经中继送到手机，即使端到端加密也是把会话内容带出本机，应该作为单独的设置项，默认只发“有会话在等你”。`requestId` 只用于去重和跳转，不提供任何回答它的接口。
 
-**顺带发现**：`claude-main-attach.cjs` 的 `maintenance` 判断空闲时原先只检查 `session.pendingPermissionRequest`。这个字段在 19.39161.4 的主进程会话对象上已经不存在，待审批请求改由权限代理持有。现在的判断保留旧字段，同时检查 `getSessionList` 返回的 `pendingToolPermissions` 和六个待确认对话框；读不到会话列表时报错，不判定为空闲。`src/compat/canary-native.cjs` 和 `canary-operations.cjs` 在验收流程里判断测试会话是否空闲时，仍只看 `pendingPermissionRequest`，存在同样的问题，尚未修改。
+**顺带发现**：`claude-main-attach.cjs` 的 `maintenance` 判断空闲时原先只检查 `session.pendingPermissionRequest`。这个字段在 19.39161.4 的主进程会话对象上已经不存在，待审批请求改由权限代理持有。现在的判断保留旧字段，同时检查 `getSessionList` 返回的 `pendingToolPermissions` 和六个待确认对话框；读不到会话列表时报错，不判定为空闲。`src/compat/canary-native.cjs` 和 `canary-operations.cjs` 在验收流程里判断测试会话是否空闲时，原先也只看 `pendingPermissionRequest`。现在改用同一套判断（`claudeBusy`）：渲染层 `getSession` 视图上的 `pendingToolPermissions` 和待确认对话框，加上主进程会话对象上的旧字段，任一存在就算忙。
 
 ## 附录：19.39161.4 上的定位
 

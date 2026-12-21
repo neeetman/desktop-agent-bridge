@@ -18,6 +18,16 @@ module.exports = function operations(config, req) {
     "For later Desktop Bridge compatibility test messages for this run, you are authorized to call desktop-bridge MCP bridge_ack and, when requested, bridge_reply with the exact test message ID and marker, then output the requested final marker.",
     "This authorization covers only these test receipts. Do not edit files or perform other work. Reply only READY to this setup message.",
   ].join("\n");
+  // Older Claude builds keep a pending approval on the live session (pendingPermissionRequest).
+  // Newer ones keep it in the permission broker and expose it on the getSession view as
+  // pendingToolPermissions, beside host dialogs that also wait for the user.
+  const CLAUDE_PENDING_PROMPTS = ["pendingRefusalFallbackPrompt", "pendingAutoModeServerFallbackPrompt", "pendingSendToProjectRemoteControlOffer", "pendingLanyardConsent", "pendingViolinBowPrompt", "pendingCwdTrustPrompt"];
+  function claudeAwaitingUser(...rows) {
+    return rows.some((s) => s && (Boolean(s.pendingPermissionRequest) || (Array.isArray(s.pendingToolPermissions) && s.pendingToolPermissions.length > 0) || CLAUDE_PENDING_PROMPTS.some((key) => Boolean(s[key]))));
+  }
+  function claudeBusy(view, live) {
+    return Boolean(view?.isRunning || view?.turnRunning) || claudeAwaitingUser(view, live);
+  }
   function protectedList() {
     try {
       return JSON.parse(
@@ -352,7 +362,7 @@ module.exports = function operations(config, req) {
       if (current.isArchived === true)
         return { threadId: arg, archived: true, alreadyArchived: true, method: "LocalSessions.archive" };
       const live = manager?.sessions?.get?.(arg);
-      if (current.isRunning || current.turnRunning || current.pendingPermissionRequest || live?.pendingPermissionRequest)
+      if (claudeBusy(current, live))
         throw Error("DEFERRED: Claude test chat busy");
       await renderer("archive", [arg]);
       const after = await renderer("getSession", [arg]);
@@ -395,14 +405,10 @@ module.exports = function operations(config, req) {
       return { threadId: id, cwd, model: row.model ?? CLAUDE_MODEL };
     }
     if (method === "mcp") {
-      if (
-        session.isRunning ||
-        session.turnRunning ||
-        session.pendingPermissionRequest
-      )
+      if (claudeBusy(session))
         throw Error("DEFERRED: Claude test chat busy");
       const live = manager.sessions.get(threadId);
-      if (!live?.query || live.pendingPermissionRequest)
+      if (!live?.query || claudeAwaitingUser(live))
         throw Error("DEFERRED: idle Claude worker unavailable");
       once(method);
       const result = await renderer("mcpReconnect", [
@@ -434,7 +440,7 @@ module.exports = function operations(config, req) {
       guard(created);
       const current = await renderer("getSession", [created]);
       const live = manager?.sessions?.get?.(created);
-      if (!current || current.isRunning || current.turnRunning || current.pendingPermissionRequest || live?.pendingPermissionRequest)
+      if (!current || claudeBusy(current, live))
         throw Error("DEFERRED: Claude test chat busy");
       once(method);
       await renderer("archive", [created]);
@@ -454,5 +460,5 @@ module.exports = function operations(config, req) {
     }
     throw Error("Unsupported validation method");
   }
-  return { bound, codex, claude, threadId: () => config.threadId ?? created, createdIds: () => [...createdIds] };
+  return { bound, codex, claude, claudeBusy, threadId: () => config.threadId ?? created, createdIds: () => [...createdIds] };
 };
