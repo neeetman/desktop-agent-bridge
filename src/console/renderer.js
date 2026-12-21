@@ -427,7 +427,8 @@ function boardIcons() {
   const out = {};
   for (const [app, icon] of Object.entries(state.icons ?? {})) {
     if (!icon) continue;
-    const src = icon.tile ? state.glyphs[app] : app === "codex" ? (dark ? icon.dark : icon.light) : icon.src;
+    const themed = icon.dark || icon.light ? (dark ? icon.dark ?? icon.light : icon.light ?? icon.dark) : null;
+    const src = icon.tile ? state.glyphs[app] : themed ?? icon.src;
     if (src) out[app] = src;
   }
   return out;

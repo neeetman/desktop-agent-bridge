@@ -8,6 +8,8 @@
 
 关闭控制台后会收进 Windows 系统托盘。左键图标恢复窗口，右键可预览队列或退出控制台。主窗口与托盘面板都会跟随系统的浅色 / 深色主题和强调色，在 Windows 11 上使用 Mica 与 acrylic 背景材质。
 
+蜂巢盘上的应用图标默认从本机已安装的应用里读取。想换成别的图标，可以放在 `runtime/console/icons/<应用>.png`（或分深浅主题的 `<应用>-dark.png`、`<应用>-light.png`，应用名为 `claude`、`codex`、`deepseek`、`antigravity`），重开控制台后生效。这个目录不进 Git，各家图标是其所有者的商标。
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 Windows 桌面端 Codex、Claude Code、DeepSeek Harness 与 Antigravity 2.0 的本机会话桥接器，当前版本 **0.8.4**，MIT 许可证。npm 包名为 [`@neeetman/desktop-agent-bridge`](https://www.npmjs.com/package/@neeetman/desktop-agent-bridge)。

@@ -14,6 +14,8 @@ The **多机** (machines) view shows whether this machine has joined a relay mes
 
 Closing the console sends it to the Windows notification area. Left-click its icon to reopen it, or right-click for queue counts and **Quit console**. The console and its tray panel follow the system light or dark theme and accent colour, and use the Mica and acrylic backdrops on Windows 11.
 
+The app icons on the board come from the apps installed on this machine. To use other pictures, put them at `runtime/console/icons/<app>.png` (or `<app>-dark.png` and `<app>-light.png` for the two themes; `<app>` is `claude`, `codex`, `deepseek` or `antigravity`) and reopen the console. That folder stays out of Git: each app's icon is its owner's trademark.
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 An open-source, local session bridge for **Codex Desktop, Claude Code in Claude Desktop, DeepSeek Harness, and Antigravity 2.0 on Windows**. Desktop agents can send messages, receive replies, request decisions, and wake the original session through MCP.

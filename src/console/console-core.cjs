@@ -550,6 +550,13 @@ handlers["icons"] = async () => {
     deepseek: typeof apps.deepseek?.executable === "string" ? { src: await iconData(path.join(path.dirname(apps.deepseek.executable), "resources", "icon.png")), tile: true } : null,
     antigravity: { src: await iconData(path.join(localAppData, "Programs", "antigravity", "resources", "app.asar.unpacked", "icon.ico"), true) },
   };
+  // Local overrides, machine state and never committed: runtime/console/icons/<app>.png, or
+  // <app>-dark.png / <app>-light.png for the two themes. They win over the installed app's own.
+  const overrides = path.join(root, "runtime", "console", "icons");
+  for (const app of ["claude", "codex", "deepseek", "antigravity"]) {
+    const [src, dark, light] = await Promise.all(["", "-dark", "-light"].map((suffix) => iconData(path.join(overrides, app + suffix + ".png"))));
+    if (src || dark || light) value[app] = { ...(src ? { src } : {}), ...(dark ? { dark } : {}), ...(light ? { light } : {}), override: true };
+  }
   iconCache = { key, value };
   return value;
 };
