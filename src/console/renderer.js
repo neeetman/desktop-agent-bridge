@@ -1008,7 +1008,37 @@ function renderNav() {
     lamp("relay", !phase ? "idle" : phase.tone, "中继", state.relayError ? "无法读取" : !phase ? "读取中" : joined() && state.relay.phase === "connected" ? state.relay.online + " / " + state.relay.nodes.length + " 台在线" : phase.label);
   $("checked-at").textContent = snap?.checkedAt ? "检查于 " + ago(snap.checkedAt) : "";
 }
+// Renaming signs a new roster with this machine's software controller; machines without one only show the name.
+const NODE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+let nodeNameBusy = false, nodeNameError = "";
+function renderNodeName() {
+  const input = $("node-name"), self = state.relay?.self, can = !!state.relay?.canRename;
+  if (document.activeElement !== input && !nodeNameBusy) input.value = self?.name ?? "";
+  const draft = input.value.trim(), changed = !!self && draft !== self.name;
+  input.disabled = !self || !can || nodeNameBusy;
+  $("node-name-save").disabled = input.disabled || !changed || !NODE_NAME.test(draft);
+  $("node-name-save").textContent = nodeNameBusy ? "正在签发…" : "改名";
+  const note = $("node-name-note");
+  note.classList.toggle("bad", !!nodeNameError || (changed && !NODE_NAME.test(draft)));
+  note.textContent = nodeNameError || (!self ? "本机还没有加入多机线路" : !can ? "名称写在主控签名的名册里；本机没有主控，请在有主控的设备上改名" :
+    changed && !NODE_NAME.test(draft) ? "只能用字母、数字、点、下划线和连字符，以字母或数字开头" :
+    changed ? "改名会签发新版名册并通知所有机器；本机 ID 和密钥不变" : "其他机器和中继里显示的名字");
+}
+$("node-name").addEventListener("input", () => { nodeNameError = ""; renderNodeName(); });
+$("node-name-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = $("node-name").value.trim();
+  if (!NODE_NAME.test(name) || nodeNameBusy) return;
+  nodeNameBusy = true; nodeNameError = ""; renderNodeName();
+  try {
+    const result = await window.bridge.relayRename(name);
+    if (!result?.ok) nodeNameError = "改名失败：" + (result?.error ?? "未知错误");
+    else if (result.relay) state.relay = result.relay;
+  } catch (error) { nodeNameError = "改名失败：" + error.message; }
+  nodeNameBusy = false; $("node-name").blur(); renderNodeName(); renderAbout();
+});
 function renderAbout() {
+  renderNodeName();
   const snap = state.snapshot ?? {};
   $("about").innerHTML = [
     ["控制台", "Desktop Agent Bridge Console"],

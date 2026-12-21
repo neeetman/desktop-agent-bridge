@@ -447,6 +447,8 @@ time { color: var(--sub); font-variant-numeric: tabular-nums; font-size: var(--t
 .row-setting { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
 .panel-head + .row-setting { border-top: 0; padding-top: 0; }
 .row-setting > span { flex: 1; display: flex; flex-direction: column; }
+#node-name { width: 220px; font-family: var(--mono, ui-monospace, monospace); }
+#node-name-note.bad { color: var(--red); }
 .row-setting small { color: var(--sub); font-size: var(--t-s); }
 .switch { appearance: none; width: 36px; height: 20px; border-radius: 10px; background: var(--line-strong); position: relative; cursor: pointer; flex: none; margin: 0; transition: background .15s; }
 .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgb(0 0 0 / 30%); }

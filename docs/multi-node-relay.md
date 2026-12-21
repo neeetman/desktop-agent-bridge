@@ -142,9 +142,12 @@
 desktop-agent-bridge relay controller create --name <名称>
 RELAY_MESH_TOKEN=... desktop-agent-bridge relay controller mesh --link <入网链接> [--link ...]
 desktop-agent-bridge relay controller add --link <入网链接>
+desktop-agent-bridge relay controller rename --node <名称或 nodeId> --name <新名称>
 desktop-agent-bridge relay controller revoke --node <名称> --yes
 desktop-agent-bridge relay controller status
 ```
+
+机器名称写在名册里，改名就是签发新版名册：nodeId 和密钥不变，所以那台机器上什么都不用改，收到新名册后自己显示新名字（`relay-link` 以名册里的名字为准，`identity.json` 保留创建时的名字）。名称规则同 §4.1（字母、数字、`.`、`_`、`-`，最多 64 个字符），不能与名册里其他成员重名。控制台设置页的“本机名称”只在本机持有控制端时可改，否则只显示。
 
 状态保存在 `runtime/relay/controller/`（`controller.json` 与名册链），签名计数每次签名后立即保存。
 

@@ -27,6 +27,7 @@
     messageDetail: (id) => call("message-detail", id),
     relay: () => call("relay"),
     relayExposure: (action, draft, revision) => call("relay-exposure", action, draft, revision),
+    relayRename: (name) => call("relay-rename", name),
     desktops: () => call("desktops"),
     maintenance: () => call("maintenance"),
     certify: (app) => call("certify", app),

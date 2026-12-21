@@ -225,6 +225,14 @@
             </div>
           </section>
           <section class="panel">
+            <div class="panel-head"><h2>本机</h2></div>
+            <form class="row-setting" id="node-name-form" autocomplete="off">
+              <span><strong>本机名称</strong><small id="node-name-note">其他机器和中继里显示的名字</small></span>
+              <input type="text" id="node-name" maxlength="64" spellcheck="false" aria-label="本机名称" disabled />
+              <button class="secondary" id="node-name-save" type="submit" disabled>改名</button>
+            </form>
+          </section>
+          <section class="panel">
             <div class="panel-head"><h2>启动与后台</h2></div>
             <label class="row-setting" for="login-startup">
               <span><strong>登录 Windows 时打开控制台</strong><small id="startup-note">进入 Windows 后显示本机工作区</small></span>

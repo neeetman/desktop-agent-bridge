@@ -96,7 +96,8 @@ export class RelayLink {
   async publishStatus(extra = {}) {
     const status = {
       connected: this.connected, meshId: this.config.meshId, rosterVersion: this.roster.version,
-      self: { nodeId: this.keys.id, name: this.keys.public.name },
+      // The roster names this machine; identity.json keeps the name it was created with.
+      self: { nodeId: this.keys.id, name: member(this.roster, this.keys.id)?.name ?? this.keys.public.name },
       nodes: this.roster.nodes.map(({ nodeId, name }) => ({ nodeId, name, online: nodeId === this.keys.id ? this.connected : this.online.has(nodeId),
         ...(this.online.has(nodeId) ? { protocol: this.online.get(nodeId).protocol, features: this.online.get(nodeId).features } : {}) })),
       controllers: this.roster.controllers.map(({ controllerId, name }) => ({ controllerId, name, online: this.online.has(controllerId) })),

@@ -85,6 +85,7 @@ export async function relayCommand(args,{directory=sourcePath(ROOT,'runtime/rela
   if(args[2]==='status')return controller.status();
   if(args[2]==='mesh')return controller.createMesh({token:env.RELAY_MESH_TOKEN,links:options(args,'--link')});
   if(args[2]==='add')return controller.addNodes({links:options(args,'--link')});
+  if(args[2]==='rename')return controller.renameNode({node:required(args,'--node'),name:required(args,'--name')});
   if(args[2]==='revoke'){if(!args.includes('--yes'))throw compatError('CONFIRMATION_REQUIRED','revoking removes the machine from the mesh for good; rerun with --yes',{status:400});return controller.revoke({names:options(args,'--node')});}
   throw compatError('INVALID_ARGUMENT','Unknown relay controller command',{status:400});
  }

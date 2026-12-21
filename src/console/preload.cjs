@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("bridge", {
   messageDetail: (id) => ipcRenderer.invoke("bridge:message-detail", id),
   relay: () => ipcRenderer.invoke("bridge:relay"),
   relayExposure: (action, draft, revision) => ipcRenderer.invoke("bridge:relay-exposure", action, draft, revision),
+  relayRename: (name) => ipcRenderer.invoke("bridge:relay-rename", name),
   desktops: () => ipcRenderer.invoke("bridge:desktops"),
   maintenance: () => ipcRenderer.invoke("bridge:maintenance"),
   certify: (app) => ipcRenderer.invoke("bridge:certify",app),

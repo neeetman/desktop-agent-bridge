@@ -3,6 +3,7 @@
 // The Electron shell (main.cjs) and the Tauri sidecar (host.cjs) both load it and supply
 // the three things only a shell can do: ask the owner, pick a folder, show a notification.
 const fs = require("node:fs/promises");
+const { existsSync } = require("node:fs");
 const path = require("node:path");
 const { tmpdir } = require("node:os");
 const { pathToFileURL } = require("node:url");
@@ -148,7 +149,22 @@ async function relayStatus() {
     protectedCount: (protectedThreads?.threadIds ?? []).length,
     service: supervisor?.services?.["relay-link"] ?? null,
   });
+  // A machine's name is signed into the roster, so only a machine holding a controller can rename it.
+  lastRelay.canRename = !!(identity && lastRelay.self && existsSync(relayFile("controller")));
   return lastRelay;
+}
+// Renames this machine: a new roster version signed by this machine's software controller.
+async function relayRename(name) {
+  if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name))
+    return { ok: false, error: "名称只能用字母、数字、点、下划线和连字符，以字母或数字开头，最多 64 个字符" };
+  const identity = await optionalJson(path.join(relayDir, "identity.json"));
+  if (!identity?.public?.nodeId) return { ok: false, error: "本机还没有加入多机线路" };
+  if (!existsSync(relayFile("controller"))) return { ok: false, error: "本机没有主控，不能签发新名册；请在有主控的设备上改名" };
+  try {
+    const result = await cli("relay", "controller", "rename", "--node", identity.public.nodeId, "--name", name);
+    relayNodesCache = { at: 0, value: null };
+    return { ok: true, version: result.version, relay: await relayStatus() };
+  } catch (error) { return { ok: false, error: String(error.message ?? error).split("\n").pop() }; }
 }
 let lastRelay = null;
 async function relayExposure(action, draft, baseRevision) {
@@ -413,6 +429,7 @@ handlers["desktops"] = async () => {
 };
 handlers["relay"] = relayStatus;
 handlers["relay-exposure"] = relayExposure;
+handlers["relay-rename"] = relayRename;
 handlers["message-detail"] = messageDetail;
 // Names, first lines and icons for the hive board. All read-only and cached: session titles
 // come from each app's native thread list through the router, a message's first line from
