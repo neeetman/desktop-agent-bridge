@@ -47,7 +47,8 @@ def cc_switch_plan(home, spec):
     return db, (row is None or row[0] != json.dumps(spec)), None, row[0] if row else None
 
 
-def install(root, home, codex_home, node, runtime=None):
+def install(root, home, codex_home, node, runtime=None, configs=None, cc_switch=True):
+    """configs: the app configs to write ('codex', 'claude'); None writes both. cc_switch: also sync cc-switch."""
     runtime = Path(runtime) if runtime else Path(root) / 'runtime'
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     backup = runtime / 'mcp-config-backups' / stamp
@@ -69,10 +70,11 @@ def install(root, home, codex_home, node, runtime=None):
         temporary.write_text(after, encoding='utf-8', newline='')
         os.replace(temporary, file)
     for name in ('codex', 'claude'):
-        replace_if_unchanged(*planned[name])
+        if configs is None or name in configs:
+            replace_if_unchanged(*planned[name])
     db, _, registry_note, _ = cc_switch_plan(home, spec)
     registry = False
-    if db.exists() and registry_note is None:
+    if cc_switch and db.exists() and registry_note is None:
         with closing(sqlite3.connect(str(db))) as connection:
             with closing(sqlite3.connect(str(backup / 'cc-switch.db'))) as snapshot:
                 connection.backup(snapshot)

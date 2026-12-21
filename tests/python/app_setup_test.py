@@ -161,6 +161,30 @@ class Setup(unittest.TestCase):
         self.assertTrue(Path(result['results']['mcp']['backupDirectory'], 'codex-config.toml').exists())
         self.assertEqual(bridge_skill.status(self.home / '.claude/skills/desktop-bridge', bridge_skill.skill_revision(ROOT))['state'], 'current')
 
+    def test_only_limits_plan_and_apply_to_the_chosen_apps(self):
+        everything = app_setup.plan(ROOT, self.home, self.codex, self.node, env={})
+        claude = app_setup.plan(ROOT, self.home, self.codex, self.node, env={}, only=['claude'])
+        self.assertEqual(sorted((c['kind'], c.get('app') or c.get('target')) for c in claude['changes']),
+                         [('mcp-config', 'claude'), ('skill', 'claude')])
+        self.assertEqual(claude['only'], ['claude'])
+        self.assertNotEqual(claude['planId'], everything['planId'])
+        # The Codex/DeepSeek skill is shared, so choosing DeepSeek lists it, and nothing of Codex's own.
+        deepseek = app_setup.plan(ROOT, self.home, self.codex, self.node, env={}, only=['deepseek'])
+        self.assertEqual([(c['kind'], c['target'], sorted(c['apps'])) for c in deepseek['changes']], [('skill', 'agents', ['codex', 'deepseek'])])
+        with self.assertRaisesRegex(ValueError, 'apps must be'):
+            app_setup.plan(ROOT, self.home, self.codex, self.node, env={}, only=['notepad'])
+        # A plan id from the full preview does not apply a narrowed one.
+        with self.assertRaisesRegex(RuntimeError, 'preview again'):
+            app_setup.apply(ROOT, self.home, self.codex, self.node, everything['planId'], env={}, runtime=self.runtime, only=['claude'])
+        codex_before = (self.codex / 'config.toml').read_bytes()
+        result = app_setup.apply(ROOT, self.home, self.codex, self.node, claude['planId'], env={}, runtime=self.runtime, only=['claude'])
+        self.assertEqual(result['status']['changes'], [])
+        self.assertEqual((self.codex / 'config.toml').read_bytes(), codex_before)
+        self.assertTrue((self.home / '.claude.json').exists())
+        self.assertFalse((self.home / '.agents/skills/desktop-bridge').exists())
+        left = app_setup.plan(ROOT, self.home, self.codex, self.node, env={})
+        self.assertEqual(sorted((c['kind'], c.get('app') or c.get('target')) for c in left['changes']), [('mcp-config', 'codex'), ('skill', 'agents')])
+
     def test_an_outdated_deepseek_plugin_is_reported_and_planned(self):
         import deepseek_profile
         profile = self.home / '.dsh' / 'profiles' / 'desktop' / 'cordis.patch.yml'

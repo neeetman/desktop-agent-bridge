@@ -46,7 +46,29 @@ def _mcp_row(configured, current, file):
     return {'file': str(file), 'state': state, 'configuredRevision': configured.get('revision'), 'currentRevision': current}
 
 
-def plan(root, home, codex_home, default_node, env=None):
+def change_apps(change):
+    """The apps a change touches: cc-switch serves Codex and Claude, a skill target the apps sharing it."""
+    if change['kind'] == 'cc-switch':
+        return {'codex', 'claude'}
+    if change['kind'] == 'skill':
+        return set(change['apps'])
+    return {change['app']}
+
+
+def select_apps(only):
+    if only is None:
+        return None
+    chosen = set(only)
+    unknown = chosen - set(APPS)
+    if not chosen or unknown:
+        raise ValueError('apps must be among ' + ', '.join(APPS))
+    return chosen
+
+
+def plan(root, home, codex_home, default_node, env=None, only=None):
+    """only: a set of apps; then the plan holds just the changes touching them (a shared
+    skill or cc-switch entry also changes the other apps that use it, which the change lists)."""
+    chosen = select_apps(only)
     root, home = Path(root), Path(home)
     installer, antigravity = _installers(root)
     current = mcp_config.client_revision(root)
@@ -149,6 +171,8 @@ def plan(root, home, codex_home, default_node, env=None):
                             'installedRevision': row['installedRevision'], 'revision': row['revision']})
         elif row['action'] == 'refuse':
             errors.append(f"{row['path']}: {row['reason']}")
+    if chosen is not None:
+        changes = [change for change in changes if change_apps(change) & chosen]
     for change in changes:
         if change['kind'] in ('mcp-config', 'antigravity-plugin'):
             apps[change['app']]['mcp']['pending'] = True
@@ -157,13 +181,14 @@ def plan(root, home, codex_home, default_node, env=None):
                 apps[app]['mcp']['ccSwitchPending'] = True
     plan_id = hashlib.sha256(json.dumps(changes, sort_keys=True, ensure_ascii=False).encode('utf8')).hexdigest()[:16]
     return {'clientRevision': current, 'skillRevision': bridge_skill.skill_revision(root), 'node': node, 'home': str(home),
-            'apps': apps, 'changes': changes, 'errors': errors, 'planId': plan_id}
+            'apps': apps, 'changes': changes, 'errors': errors, 'planId': plan_id,
+            'only': sorted(chosen) if chosen is not None else None}
 
 
-def apply(root, home, codex_home, default_node, plan_id, env=None, runtime=None):
+def apply(root, home, codex_home, default_node, plan_id, env=None, runtime=None, only=None):
     root, home = Path(root), Path(home)
     runtime = Path(runtime) if runtime else root / 'runtime'
-    proposal = plan(root, home, codex_home, default_node, env)
+    proposal = plan(root, home, codex_home, default_node, env, only)
     if proposal['planId'] != plan_id:
         raise RuntimeError('Configuration changed since the preview; preview again before applying')
     if proposal['errors']:
@@ -172,7 +197,10 @@ def apply(root, home, codex_home, default_node, plan_id, env=None, runtime=None)
     kinds = {change['kind'] for change in proposal['changes']}
     results = {}
     if kinds & {'mcp-config', 'cc-switch'}:
-        results['mcp'] = installer.install(root, home, codex_home, proposal['node'], runtime)
+        # Only the configs this plan holds: the installer writes nothing else.
+        configs = {change['app'] for change in proposal['changes'] if change['kind'] == 'mcp-config'}
+        results['mcp'] = installer.install(root, home, codex_home, proposal['node'], runtime,
+                                           configs=configs, cc_switch='cc-switch' in kinds)
     plugin = next((change for change in proposal['changes'] if change['kind'] == 'antigravity-plugin'), None)
     if plugin:
         results['antigravity'] = antigravity.install(root, home, plugin['node'], plugin['identityHook'], runtime / 'antigravity')
@@ -187,7 +215,7 @@ def apply(root, home, codex_home, default_node, plan_id, env=None, runtime=None)
     targets = [change['target'] for change in proposal['changes'] if change['kind'] == 'skill']
     if targets:
         results['skill'] = bridge_skill.install(root, home, targets, env, runtime)
-    after = plan(root, home, codex_home, default_node, env)
+    after = plan(root, home, codex_home, default_node, env, only)
     return {'applied': len(proposal['changes']), 'results': results, 'status': after}
 
 

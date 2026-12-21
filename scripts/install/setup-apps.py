@@ -2,6 +2,8 @@
 
   setup-apps.py plan                 status per app and the exact changes (no writes)
   setup-apps.py apply --plan-id ID   apply the previewed changes; refuses if they changed
+  --app NAME (repeatable)            only the changes touching these apps, in both plan and apply;
+                                     a shared skill or cc-switch entry is listed with every app it serves
 """
 import sys as _bridge_sys
 from pathlib import Path as _BridgePath
@@ -20,6 +22,7 @@ if __name__ == '__main__':
     parser.add_argument('action', choices=['plan', 'apply'])
     parser.add_argument('--plan-id')
     parser.add_argument('--node', help='node.exe for new entries (default: the one on PATH)')
+    parser.add_argument('--app', action='append', choices=app_setup.APPS, help='limit to this app (repeatable)')
     options = parser.parse_args()
     home = Path.home()
     codex_home = Path(os.environ.get('CODEX_HOME', home / '.codex'))
@@ -30,11 +33,11 @@ if __name__ == '__main__':
     _bridge_sys.stderr.reconfigure(encoding='utf-8')
     try:
         if options.action == 'plan':
-            result = app_setup.plan(ROOT, home, codex_home, node)
+            result = app_setup.plan(ROOT, home, codex_home, node, only=options.app)
         else:
             if not options.plan_id:
                 raise SystemExit('--plan-id is required')
-            result = app_setup.apply(ROOT, home, codex_home, node, options.plan_id)
+            result = app_setup.apply(ROOT, home, codex_home, node, options.plan_id, only=options.app)
     except (RuntimeError, ValueError, OSError) as error:
         # One line for the console; backups already taken stay under runtime/.
         raise SystemExit(f'{type(error).__name__}: {error}')
