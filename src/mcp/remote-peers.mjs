@@ -62,6 +62,7 @@ export function boundedTurns(turns, { turnLimit = READ_LIMITS.defaultTurns, limi
 const error = (status, code, message) => Object.assign(new Error(message), { status, code, dispatchNotStarted: true, dispatchStage: 'notStarted' });
 const sameThread = (a, b) => a.app === b.app && a.threadId === b.threadId;
 
+const APPS_REFRESH_MS = 5 * 60 * 1000;
 export class RemotePeers {
   // Reading a long, active native chat can take tens of seconds on the other machine; both waits stay under
   // the MCP client's 65 s router timeout. Tests pass a short queryTimeoutMs.
@@ -72,6 +73,8 @@ export class RemotePeers {
     this.state = router.state.relay; this.state.items ??= {}; this.state.seen ??= {};
     // Protocol 2: cached responses by request id, and controller commands by command id (§8.5, §11.4).
     this.state.responses ??= {}; this.state.commands ??= {}; this.state.clock ??= {};
+    // Which desktop apps each other machine runs, from its state.get answer (refreshed every few minutes).
+    this.state.peerApps ??= {}; this.appsAskedAt = new Map();
     this.waiters = new Map();
   }
   get self() { return this.state.status?.self?.nodeId ?? null; }
@@ -492,7 +495,8 @@ export class RemotePeers {
     });
     if (rpc) {
       const { what, ...params } = body;
-      this.queueItem(nodeId, makeRequest({ id, from: { node: this.self }, to: { node: nodeId }, method: what === 'thread' ? 'thread.read' : 'threads.list', params, deadline: Date.now() + timeoutMs }), timeoutMs);
+      const method = what === 'thread' ? 'thread.read' : what === 'state' ? 'state.get' : 'threads.list';
+      this.queueItem(nodeId, makeRequest({ id, from: { node: this.self }, to: { node: nodeId }, method, params, deadline: Date.now() + timeoutMs }), timeoutMs);
     } else this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body }, QUERY_TTL_MS);
     this.router.save();
     const reply = await answer;
@@ -524,7 +528,9 @@ export class RemotePeers {
       nodes: status.nodes.filter(node => node.nodeId !== status.self.nodeId).map(node => {
         // Seen in that node's last response within a day; positive means its clock is ahead.
         const clock = this.state.clock?.[node.nodeId];
-        return clock && Date.now() - Date.parse(clock.at) < 24 * 3600 * 1000 ? { ...node, clockOffsetMs: clock.offsetMs, clockSeenAt: clock.at } : node;
+        const apps = this.state.peerApps?.[node.nodeId];
+        return { ...node, ...(apps ? { apps: apps.apps, appsSeenAt: apps.at } : {}),
+          ...(clock && Date.now() - Date.parse(clock.at) < 24 * 3600 * 1000 ? { clockOffsetMs: clock.offsetMs, clockSeenAt: clock.at } : {}) };
       }) };
   }
 
@@ -539,8 +545,24 @@ export class RemotePeers {
   }
 
   // Runs on every router tick.
+  // Asks each online protocol 2 machine which apps it runs, at most every APPS_REFRESH_MS. Peer level:
+  // the answer holds app names and health only, never threads.
+  refreshPeerApps(now = Date.now()) {
+    for (const node of this.state.status?.nodes ?? []) {
+      if (!node.online || node.nodeId === this.self || !(node.features ?? []).includes('rpc')) continue;
+      if (now - (this.appsAskedAt.get(node.nodeId) ?? 0) < APPS_REFRESH_MS) continue;
+      this.appsAskedAt.set(node.nodeId, now);
+      this.ask(node.nodeId, { what: 'state' }).then(({ body }) => {
+        const apps = body?.health?.apps;
+        if (!apps || typeof apps !== 'object') return;
+        this.state.peerApps[node.nodeId] = { apps: Object.fromEntries(Object.entries(apps).map(([app, row]) => [app, { ok: row?.ok === true }])), at: new Date().toISOString() };
+        this.router.save();
+      }).catch(() => {});
+    }
+  }
   tick() {
     const now = Date.now();
+    try { this.refreshPeerApps(now); } catch {}
     let changed = false;
     for (const message of Object.values(this.router.state.messages)) {
       const job = this.router.state.jobs[message.id];

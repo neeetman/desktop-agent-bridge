@@ -31,6 +31,7 @@ function exposureRevision(raw) {
 }
 
 // One phase per machine, in setup order: init → enroll → link → relay.
+const KNOWN_APPS = ["codex", "claude", "deepseek", "antigravity"];
 function relayPhase({ identity, config, nodes, nodesError, heartbeatAgeMs }) {
   if (!identity) return "not_initialized";
   if (!config?.meshId) return "not_enrolled";
@@ -46,7 +47,10 @@ function summarizeRelay({ config = null, identity = null, heartbeat = null, node
   const phase = relayPhase({ identity: self, config, nodes, nodesError, heartbeatAgeMs });
   const remote = (nodes?.configured ? nodes.nodes ?? [] : [])
     .filter((node) => nodeId(node?.nodeId) && node.nodeId !== self?.nodeId)
-    .map((node) => ({ nodeId: node.nodeId, name: text(node.name, 80) ?? node.nodeId, online: node.online === true }))
+    .map((node) => ({ nodeId: node.nodeId, name: text(node.name, 80) ?? node.nodeId, online: node.online === true,
+      // Apps the machine reported (names from a fixed set, health as a boolean) and its clock offset.
+      ...(node.apps && typeof node.apps === "object" ? { apps: Object.fromEntries(Object.entries(node.apps).filter(([app]) => KNOWN_APPS.includes(app)).map(([app, row]) => [app, { ok: row?.ok === true }])) } : {}),
+      ...(Number.isFinite(node.clockOffsetMs) ? { clockOffsetMs: Math.round(node.clockOffsetMs) } : {}) }))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
   return {
     phase,

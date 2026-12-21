@@ -75,6 +75,8 @@
       return cells.get(place);
     };
     for (const app of localApps) cellOf("|" + app.id);
+    // Another machine's apps, as it reported them, so an app with no traffic yet still has its cell.
+    for (const node of nodes) if (node?.nodeId && node.nodeId !== selfId) for (const app of Object.keys(node.apps ?? {})) if (ORDER.includes(app)) cellOf(node.nodeId + "|" + app);
     for (const row of rows) {
       for (const address of [row.from, row.to]) {
         const place = placeOf(address);

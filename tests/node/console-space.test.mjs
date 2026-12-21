@@ -196,3 +196,10 @@ test('the shell hands the renderer only a look: accent colour, material and them
   const preload = fs.readFileSync(new URL('preload.cjs', consoleRoot), 'utf8');
   assert.match(preload, /system: \(\) => ipcRenderer\.invoke\("bridge:system"\)/);
 });
+
+test('another machine shows every app it reported, even with no traffic yet', () => {
+  const nodes = [{ nodeId: 'n_remote', name: 'lab', online: true, apps: { claude: { ok: true }, codex: { ok: true }, antigravity: { ok: false }, rogue: { ok: true } } }];
+  const model = Hive.build({ rows: [], apps: APPS, nodes, self: { nodeId: 'n_self', name: 'desk' }, since: '2026-12-19T00:00:00Z', titles: {} });
+  const remote = model.machines.find(machine => machine.id === 'n_remote');
+  assert.deepEqual(remote.cells.map(key => key.split('|')[1]).sort(), ['antigravity', 'claude', 'codex']);
+});
