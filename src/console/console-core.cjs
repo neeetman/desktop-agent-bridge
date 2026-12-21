@@ -449,6 +449,81 @@ handlers["desktops"] = async () => {
 handlers["relay"] = relayStatus;
 handlers["relay-exposure"] = relayExposure;
 handlers["message-detail"] = messageDetail;
+// Names, first lines and icons for the hive board. All read-only and cached: session titles
+// come from each app's native thread list through the router, a message's first line from
+// the router's record, and icons from the installed applications on this machine.
+const BOARD_APPS = ["codex", "claude", "deepseek", "antigravity"];
+let titles = { at: 0, value: {}, loading: null };
+async function loadTitles() {
+  const value = {};
+  await Promise.all(BOARD_APPS.map(async (app) => {
+    try {
+      const list = await localPost("runtime/router/connection.json", "/v1/native", { app, route: "/v1/threads?limit=50&kind=all" }, 30000);
+      for (const thread of [...(list.pinnedThreads ?? []), ...(list.threads ?? [])])
+        if (typeof thread?.id === "string" && typeof thread.title === "string" && thread.title.trim()) value[app + "|" + thread.id] = thread.title.trim().slice(0, 120);
+    } catch {}
+  }));
+  titles = { at: Date.now(), value, loading: null };
+  return value;
+}
+handlers["threads"] = async () => {
+  if (Date.now() - titles.at < 3 * 60 * 1000) return titles.value;
+  titles.loading ??= loadTitles();
+  return titles.loading;
+};
+const previewCache = new Map();
+const firstLine = (text) => (String(text ?? "").split(/\r?\n/).map((line) => line.replace(/^[\s#>*\-]+/, "").trim()).find(Boolean) ?? "").slice(0, 100);
+handlers["previews"] = async (ids) => {
+  if (!Array.isArray(ids)) throw Error("Invalid message IDs");
+  const wanted = [...new Set(ids.filter((id) => typeof id === "string" && /^[\w:.-]{1,160}$/.test(id)))].slice(0, 60);
+  const missing = wanted.filter((id) => !previewCache.has(id));
+  for (let i = 0; i < missing.length; i += 4) await Promise.all(missing.slice(i, i + 4).map(async (id) => {
+    try { const record = await localPost("runtime/router/connection.json", "/v1/message", { id }, 10000); previewCache.set(id, firstLine(record.message?.text)); } catch {}
+  }));
+  while (previewCache.size > 3000) previewCache.delete(previewCache.keys().next().value);
+  return Object.fromEntries(wanted.map((id) => [id, previewCache.get(id) ?? ""]));
+};
+// An .ico keeps its large sizes as embedded PNGs: take the largest one.
+function pngFromIco(buffer) {
+  if (buffer.length < 6 || buffer.readUInt16LE(0) !== 0 || buffer.readUInt16LE(2) !== 1) return null;
+  let best = null;
+  for (let i = 0, count = buffer.readUInt16LE(4); i < count && 6 + i * 16 + 16 <= buffer.length; i++) {
+    const at = 6 + i * 16, width = buffer[at] || 256, size = buffer.readUInt32LE(at + 8), offset = buffer.readUInt32LE(at + 12);
+    if (offset + size > buffer.length || buffer.readUInt32BE(offset) !== 0x89504e47) continue;
+    if (!best || width > best.width) best = { width, offset, size };
+  }
+  return best ? buffer.subarray(best.offset, best.offset + best.size) : null;
+}
+async function iconData(file, ico = false) {
+  try {
+    const stat = await fs.stat(file);
+    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return null;
+    const bytes = await fs.readFile(file), png = ico ? pngFromIco(bytes) : bytes;
+    return png && png.readUInt32BE(0) === 0x89504e47 ? "data:image/png;base64," + png.toString("base64") : null;
+  } catch { return null; }
+}
+async function packageRoot(executable) {
+  for (let dir = path.dirname(executable), i = 0; i < 3; i++, dir = path.dirname(dir))
+    if (await fs.stat(path.join(dir, "AppxManifest.xml")).then(() => true, () => false)) return dir;
+  return null;
+}
+let iconCache = { key: "", value: null };
+handlers["icons"] = async () => {
+  const apps = (await config()).apps ?? {}, localAppData = process.env.LOCALAPPDATA || path.join(require("node:os").homedir(), "AppData", "Local");
+  const key = JSON.stringify([apps.claude?.executable, apps.codex?.executable, apps.deepseek?.executable, localAppData]);
+  if (iconCache.key === key && iconCache.value) return iconCache.value;
+  const logo = (variant) => "assets/Square44x44Logo.targetsize-256_altform-" + variant + ".png";
+  const [claudeRoot, codexRoot] = await Promise.all([apps.claude?.executable, apps.codex?.executable].map((exe) => (typeof exe === "string" ? packageRoot(exe) : null)));
+  const value = {
+    // tile: the picture sits on its own square; the console keys the square out.
+    claude: claudeRoot ? { src: await iconData(path.join(claudeRoot, logo("unplated"))), tile: true } : null,
+    codex: codexRoot ? { dark: await iconData(path.join(codexRoot, logo("unplated"))), light: await iconData(path.join(codexRoot, logo("lightunplated"))) } : null,
+    deepseek: typeof apps.deepseek?.executable === "string" ? { src: await iconData(path.join(path.dirname(apps.deepseek.executable), "resources", "icon.png")), tile: true } : null,
+    antigravity: { src: await iconData(path.join(localAppData, "Programs", "antigravity", "resources", "app.asar.unpacked", "icon.ico"), true) },
+  };
+  iconCache = { key, value };
+  return value;
+};
 handlers["update"] = (action, desktop, id) => {
   if (id && (typeof id !== "string" || !/^[a-z0-9._-]{1,96}$/.test(id)))
     throw Error("Invalid profile ID");

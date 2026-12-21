@@ -3,29 +3,33 @@
    import this file unchanged so every surface reads as one system. Nothing here
    depends on the shell (Electron, Tauri/WebView2 or a browser).
 
-   Three colour roles, never mixed:
-   --accent   the user's system accent: selection, focus and the one primary action.
-              The shell may overwrite it on :root; the default is the local line colour.
-   --wire     local flows (this machine's router ↔ its sessions)
-   --remote   cross-machine flows (router ↔ relay ↔ other machines)
+   Colour roles, never mixed:
+   --accent   selection, focus, the one primary action, and what waits for the owner
+   --honey    busy apps and messages between apps on one machine
+   --teal     cross-machine messages (--remote outside the board)
    Status colours (--ok/--warn/--bad/--idle/--info) only ever mean status. */
 :root {
   color-scheme: light dark;
 
-  /* Ground and layers. On a shell with a backdrop material (Mica, acrylic) the
-     root carries data-material and --canvas becomes transparent; layers keep
+  /* Ground and layers: a muted blue-grey. On a shell with a backdrop material (Mica,
+     acrylic) the root carries data-material and --canvas becomes transparent; layers keep
      their own translucent fills so text contrast never depends on the wallpaper. */
-  --canvas: light-dark(#eef0ee, #101316);
-  --layer: light-dark(#fbfcfb, #181c20);
-  --layer-2: light-dark(#f3f5f3, #1e2328);
-  --layer-3: light-dark(#e6e9e6, #272d33);
-  --zone: light-dark(#f6f8f6, #14181b);
-  --ink: light-dark(#161b20, #e4e8ec);
-  --sub: light-dark(#55606a, #9ba5af);
-  --faint: light-dark(#858f99, #68727c);
-  --line: light-dark(#d9ddd8, #2a3037);
-  --line-strong: light-dark(#c3c8c2, #3a424b);
-  --shadow-flyout: 0 1px 2px light-dark(#0000001a, #0006), 0 12px 32px light-dark(#0000001f, #0009);
+  --canvas: light-dark(#eef2fc, #1c2029);
+  --canvas-image: linear-gradient(160deg, light-dark(#ebf1fe, #1d222c), light-dark(#f6f7fc, #1b1c23));
+  --layer: light-dark(#fbfcff, #262b35);
+  --layer-2: light-dark(#f1f4fb, #2d323c);
+  --layer-3: light-dark(#e6ebf6, #353b47);
+  --zone: light-dark(#f4f6fc, #20242d);
+  --ink: light-dark(#1e232e, #e6e9f0);
+  --sub: light-dark(#646974, #9a9ea9);
+  --faint: light-dark(#8a909c, #6f7480);
+  --line: light-dark(#dde3f0, #343a46);
+  --line-strong: light-dark(#c6cee0, #454c5a);
+  --shadow-flyout: 0 1px 2px light-dark(#2a3a6a1a, #0006), 0 12px 32px light-dark(#2a3a6a24, #0009);
+  /* Cards over the board, and the solid ground of labels drawn on it. */
+  --panel-glass: light-dark(rgb(251 252 255 / 85%), rgb(39 44 54 / 72%));
+  --panel-solid: light-dark(#ffffff, #2a2f39);
+  --card-shadow: 0 1px 2px light-dark(#2a3a6a12, #0003), 0 8px 24px light-dark(#2a3a6a14, #0004);
 
   /* Names kept from the first console design so older surfaces keep working. */
   --panel: var(--layer);
@@ -33,30 +37,52 @@
   --panel-3: var(--layer-3);
   --rail: var(--zone);
 
-  /* Flow lines */
-  --wire: light-dark(#2f43c4, #8d9bff);
-  --wire-soft: light-dark(#e3e7fb, #1c2143);
-  --wire-ink: light-dark(#ffffff, #0d1030);
-  --remote: light-dark(#0b7682, #4cc3cf);
-  --remote-soft: light-dark(#dcf0f1, #0f2b2e);
-  --rest: light-dark(#b4bab3, #3d454d);
+  /* The four hues. Honey is the board's one warm colour: busy apps and the messages
+     between apps on one machine. Teal is cross-machine. Periwinkle (--accent) is
+     selection, focus, the primary action and anything waiting for the owner.
+     *-ink variants are for text on the light ground, where the fill colour is too pale. */
+  --honey: light-dark(#d9931a, #f0b548);
+  --honey-ink: light-dark(#936123, #f0b548);
+  --teal: light-dark(#4a8e86, #8dbeb7);
+  --teal-ink: light-dark(#34766f, #8dbeb7);
+  --green: light-dark(#3f8a60, #8bcca6);
+  --green-ink: light-dark(#337250, #8bcca6);
+  --red: light-dark(#c0605a, #e69089);
+  --red-ink: light-dark(#a54743, #e69089);
 
-  /* System accent (overwritten by the shell) */
+  /* The hive board */
+  --hive-cell-a: light-dark(#ffffff, #434b63);
+  --hive-cell-b: light-dark(#f7f9fe, #363d51);
+  --hive-off: light-dark(#eef1f7, #262a36);
+  --hive-edge: light-dark(rgb(66 90 160 / 18%), rgb(190 205 255 / 14%));
+  --hive-shadow: light-dark(rgb(42 58 106 / 10%), rgb(0 0 0 / 28%));
+  --hive-ghost: light-dark(rgb(66 90 160 / 22%), rgb(190 205 255 / 20%));
+  --hive-far: light-dark(rgb(66 90 160 / 5%), rgb(190 205 255 / 3.5%));
+
+  /* Flow colours used outside the board */
+  --wire: light-dark(#4b67b4, #97b1f0);
+  --wire-soft: light-dark(#e6ebf8, #2a3247);
+  --wire-ink: light-dark(#ffffff, #1a2230);
+  --remote: var(--teal-ink);
+  --remote-soft: light-dark(#e1efed, #24353a);
+  --rest: light-dark(#c3cad8, #464d5b);
+
+  /* Accent: fixed periwinkle, not the system accent. */
   --accent: var(--wire);
   --accent-ink: var(--wire-ink);
-  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
 
   /* Status */
-  --ok: light-dark(#1d7647, #5fd08f);
-  --ok-soft: light-dark(#e1f1e7, #11281b);
-  --warn: light-dark(#9c5600, #f0b14a);
-  --warn-soft: light-dark(#f8ecda, #2c2212);
-  --bad: light-dark(#bd2f28, #f47b72);
-  --bad-soft: light-dark(#f9e3e1, #321816);
+  --ok: var(--green-ink);
+  --ok-soft: light-dark(#e2f1e8, #243a2f);
+  --warn: var(--honey-ink);
+  --warn-soft: light-dark(#f8eedb, #3a3122);
+  --bad: var(--red-ink);
+  --bad-soft: light-dark(#f8e5e3, #3e2a2b);
   --info: var(--wire);
   --info-soft: var(--wire-soft);
-  --idle: light-dark(#6a737c, #88929c);
-  --idle-soft: light-dark(#e6e9e4, #20262c);
+  --idle: light-dark(#6f7582, #8c919d);
+  --idle-soft: light-dark(#eceff5, #2a2f39);
 
   /* Type: Segoe UI Variable on Windows, the platform face elsewhere. Mono only
      for real identifiers (message, session, node and profile IDs, commands). */
@@ -94,7 +120,7 @@
 :root[data-material="acrylic"] {
   --canvas: transparent;
   --zone: light-dark(#ffffff8f, #ffffff0b);
-  --layer: light-dark(#ffffffc7, #2a2e33b8);
+  --layer: light-dark(#ffffffc7, #2a2f39b8);
   --layer-2: light-dark(#ffffff94, #ffffff12);
   --layer-3: light-dark(#0000000f, #ffffff1c);
   --line: light-dark(#0000001a, #ffffff1a);

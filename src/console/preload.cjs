@@ -20,4 +20,7 @@ contextBridge.exposeInMainWorld("bridge", {
   copy: (value) => ipcRenderer.invoke("bridge:copy", value),
   reviewMessage: (id, action, outcome, note) => ipcRenderer.invoke("bridge:review-message", id, action, outcome, note),
   deleteMessage: (id) => ipcRenderer.invoke("bridge:delete-message", id),
+  threads: () => ipcRenderer.invoke("bridge:threads"),
+  previews: (ids) => ipcRenderer.invoke("bridge:previews", ids),
+  icons: () => ipcRenderer.invoke("bridge:icons"),
 });

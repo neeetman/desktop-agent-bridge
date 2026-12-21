@@ -39,6 +39,9 @@
     copy: (value) => invoke("copy_text", { value }),
     reviewMessage: (id, action, outcome, note) => call("review-message", id, action, outcome, note),
     deleteMessage: (id) => call("delete-message", id),
+    threads: () => call("threads"),
+    previews: (ids) => call("previews", ids),
+    icons: () => call("icons"),
   };
   // The frameless window has no native caption: the title bar drags and double-click zooms.
   window.addEventListener("DOMContentLoaded", () => {
