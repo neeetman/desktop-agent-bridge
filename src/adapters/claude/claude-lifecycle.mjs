@@ -6,6 +6,7 @@ import path from 'node:path';
 import {withCapability,compatError} from '../../compat/compatibility.mjs';
 export async function lifecycle(method, options={}) {
   if(method==='status')return lifecycleWire(method,options);
+  if(method==='peer')return withCapability('claude','peerSend',selection=>lifecycleWire(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}}));
   const capability=method==='native'?['start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','stop'].includes(options.payload?.nativeMethod)?'send':'read':'identity';
   return withCapability('claude',capability,selection=>{
     if(selection.profile.evidence.stage==='messaging-verified' && capability==='send' && options.payload.nativeMethod!=='sendMessage')
@@ -21,15 +22,15 @@ export function lifecycleWire(method, { pipe = '\\\\.\\pipe\\claude-gui-bridge-c
   const { token } = JSON.parse(fs.readFileSync(connectionFile, 'utf8'));
   return new Promise((resolve, reject) => {
     const socket = net.connect(pipe); let data = '';
-    socket.setTimeout(method==='native'?65000:5000, () => socket.destroy(new Error('Claude lifecycle timeout; operation outcome may be unknown')));
+    socket.setTimeout(['native','peer'].includes(method)?65000:5000, () => socket.destroy(new Error('Claude lifecycle timeout; operation outcome may be unknown')));
     socket.on('error', reject);
     socket.on('close', () => reject(new Error('Claude lifecycle pipe closed; operation outcome may be unknown')));
     socket.on('connect', () => socket.write(JSON.stringify({ ...payload, token, method }) + '\n'));
     socket.on('data', chunk => {
       data += chunk.toString('utf8');
-      if (data.length > (method==='native'?8*1024*1024:65536)) return socket.destroy(new Error('Lifecycle response too large'));
+      if (data.length > (['native','peer'].includes(method)?8*1024*1024:65536)) return socket.destroy(new Error('Lifecycle response too large'));
       const index = data.indexOf('\n'); if (index < 0) return;
-      try { const result = JSON.parse(data.slice(0, index)); socket.end(); if (result.error) reject(Object.assign(new Error(result.error),{code:result.code,status:result.status})); else resolve(result); }
+      try { const result = JSON.parse(data.slice(0, index)); socket.end(); if (result.error) reject(Object.assign(new Error(result.error),{code:result.code,status:result.status,...result.dispatchNotStarted?{dispatchNotStarted:true}:{}})); else resolve(result); }
       catch (error) { reject(error); socket.destroy(); }
     });
   });

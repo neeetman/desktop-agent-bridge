@@ -74,6 +74,18 @@ function install(config) {
           const value = await target.executeJavaScript(expression, true);
           socket.end(value + '\n');
         }
+        else if (request.method === 'peer') {
+          // Native cross-session delivery, only on builds whose profile validated it.
+          if (!Number.isFinite(request.expiresAt) || request.expiresAt <= Date.now()) throw Object.assign(new Error('Native request expired; refusing delayed execution'),{dispatchNotStarted:true});
+          const path = requireMain('node:path');
+          const compatibility = config.manifest??JSON.parse(fs.readFileSync(config.compatibilityFile, 'utf8'));
+          if (!compatibility.peerSend || !config.adapterRoot) throw Object.assign(new Error('Peer delivery is not validated for this Claude build'),{code:'CAPABILITY_UNSUPPORTED',status:503,dispatchNotStarted:true});
+          const moduleCache = requireMain('node:module')._cache;
+          const loaded = moduleCache[path.join(app.getAppPath(), compatibility.sessionModule)]?.exports?.claudeCodeSessionManager;
+          if (!loaded) throw Object.assign(new Error('Live Claude session manager not found'),{code:'CONTRACT_MISMATCH',status:503,dispatchNotStarted:true});
+          const peer = requireMain(path.join(config.adapterRoot, 'claude-peer-send.cjs'));
+          socket.end(JSON.stringify({result: await peer.send({manager: loaded, moduleCache, appPath: app.getAppPath(), spec: compatibility.peerSend}, request.peer)}) + '\n');
+        }
         else if (request.method === 'identity' || request.method === 'sessions' || request.method === 'maintenance') {
           const path = requireMain('node:path');
           const compatibility = config.manifest??JSON.parse(fs.readFileSync(config.compatibilityFile, 'utf8'));
@@ -108,7 +120,7 @@ function install(config) {
           if(guard)throw Object.assign(Error('Application exit requires explicit desktop maintenance'),{code:'REFRESH_DEFERRED_BUSY'});
           socket.end(JSON.stringify({ accepted: true }) + '\n'); setImmediate(() => app.quit());
         } else throw new Error('Unsupported lifecycle operation');
-      } catch (error) { socket.end(JSON.stringify({ error: error.message,code:error.code,status:error.status }) + '\n'); }
+      } catch (error) { socket.end(JSON.stringify({ error: error.message,code:error.code,status:error.status,dispatchNotStarted:error.dispatchNotStarted }) + '\n'); }
     });
   });
   server.on('error', () => {});

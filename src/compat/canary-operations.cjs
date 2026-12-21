@@ -434,6 +434,55 @@ module.exports = function operations(config, req) {
         verified: "connected",
       };
     }
+    if (method === "peerSend") {
+      // Hand one message to Claude's own cross-session delivery through the candidate's
+      // helper bytes, then read back the host-stamped row that the native card is drawn from.
+      if (!created || !createdIds.has(created))
+        throw Error("No disposable chat for native peer delivery test");
+      guard(created);
+      if (!config.manifest?.peerSend)
+        throw Error("DEFERRED: no native peer delivery contract was located for this build");
+      const current = await renderer("getSession", [created]);
+      const live = manager?.sessions?.get?.(created);
+      if (!current || current.isArchived || claudeBusy(current, live))
+        throw Error("DEFERRED: Claude test chat busy");
+      once(method);
+      const helper = req(path.join(config.adapterRoot, "claude-peer-send.cjs"));
+      const from = "agent-bridge:canary:" + config.runId.slice(0, 8);
+      const name = "Bridge validation " + config.runId.slice(0, 8);
+      const body = "Desktop Bridge compatibility test " + config.runId + " (native message card).\nThis checks only how a bridge message is shown. Reply only OK. Do not use tools and do not reply to the sender.";
+      const result = await helper.send(
+        { manager, moduleCache: req("node:module")._cache, appPath: req("electron").app.getAppPath(), spec: config.manifest.peerSend },
+        { threadId: created, from, name, body, messageId: "agent-bridge-canary-" + config.runId },
+      );
+      if (!["delivered", "queued"].includes(result.delivery))
+        throw Error("Claude peer delivery returned " + result.delivery + (result.reasonCode ? " (" + result.reasonCode + ")" : "") + "; inspect before retrying");
+      const envelope = "<cross-session-message from=\"" + from + "\" from-name=\"" + name + "\">";
+      let row;
+      for (let attempt = 0; attempt < 30 && !row; attempt++) {
+        const tail = await renderer("getTranscriptTail", [created, 40]);
+        row = (tail?.messages ?? []).find((r) => r.type === "user" && r.origin?.kind === "peer" && r.origin.from === from);
+        if (!row) await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (!row) throw Error("Claude peer message row not found in the transcript; inspect before retrying");
+      const content = row.message?.content;
+      const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((x) => x.type === "text").map((x) => x.text).join("\n") : "";
+      // Let the test turn finish so later checks see an idle chat.
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const after = await renderer("getSession", [created]);
+        if (after && !claudeBusy(after, manager?.sessions?.get?.(created))) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      return {
+        threadId: created,
+        from,
+        name: row.origin.name,
+        delivery: result.delivery,
+        hostInjected: row.origin.hostInjected === true && row.origin.name === name,
+        envelope: text.includes(envelope) && text.includes("</cross-session-message>"),
+        method: "claudeCodeSessionManager.sendPeerMessage",
+      };
+    }
     if (method === "archive") {
       if (!created || !createdIds.has(created))
         throw Error("No disposable chat for archive test");

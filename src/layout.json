@@ -19,6 +19,7 @@
     "claude-file-relay.mjs": "src/adapters/claude/claude-file-relay.mjs",
     "claude-lifecycle.mjs": "src/adapters/claude/claude-lifecycle.mjs",
     "claude-main-attach.cjs": "src/adapters/claude/claude-main-attach.cjs",
+    "claude-peer-send.cjs": "src/adapters/claude/claude-peer-send.cjs",
     "claude-native.mjs": "src/adapters/claude/claude-native.mjs",
     "claude-renderer.mjs": "src/adapters/claude/claude-renderer.mjs",
     "deepseek-bridge.mjs": "src/adapters/deepseek/deepseek-bridge.mjs",

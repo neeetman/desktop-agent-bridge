@@ -1,6 +1,6 @@
 export function certifiedCapabilities(app, checks) {
   const result = ["read", "send"];
-  for (const name of ["create", "permissions", "fullAccess", "mcp", "archive"]) {
+  for (const name of ["create", "permissions", "fullAccess", "mcp", "peerSend", "archive"]) {
     const row = checks?.[name];
     if (row?.status !== "passed") continue;
     const e = row.evidence;
@@ -24,6 +24,18 @@ export function certifiedCapabilities(app, checks) {
         e.verified !== (app === "codex" ? "tool-call" : "connected"))
     )
       throw Error("Missing MCP reload readback");
+    if (
+      name === "peerSend" &&
+      (app !== "claude" ||
+        !result.includes("create") ||
+        e.threadId !== checks.create.evidence.threadId ||
+        !/^agent-bridge:[a-z][a-z0-9-]{0,31}:[A-Za-z0-9._:@-]{1,200}$/.test(e.from ?? "") ||
+        typeof e.name !== "string" || !e.name ||
+        !["delivered", "queued"].includes(e.delivery) ||
+        e.hostInjected !== true ||
+        e.envelope !== true)
+    )
+      throw Error("Missing native peer card readback");
     if (
       name === "archive" &&
       (!result.includes("create") ||
@@ -89,9 +101,13 @@ export async function probeCapabilities(app, call, checkBuild, save, creationEvi
     certifiedCapabilities(app, checks);
     save(checks);
   }
-  for (const capability of ["create", "permissions", "fullAccess", "mcp", "archive"]) {
+  for (const capability of ["create", "permissions", "fullAccess", "mcp", "peerSend", "archive"]) {
     if (capability === "create" && creationEvidence) continue;
-    if (
+    if (capability === "peerSend" && (app !== "claude" || checks.create.status !== "passed")) {
+      checks.peerSend = app === "claude"
+        ? { status: "skipped", reason: "No verified disposable chat" }
+        : { status: "unsupported", reason: "Native peer message cards are a Claude feature" };
+    } else if (
       (["permissions", "fullAccess"].includes(capability) &&
         (app === "claude" || checks.create.status !== "passed")) ||
       (capability === "archive" && checks.create.status !== "passed")

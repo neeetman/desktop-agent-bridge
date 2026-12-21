@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {withCapability} from '../../compat/compatibility.mjs';
+import {DELEGATION_NOTICE_LEAD} from '../../mcp/delegations.mjs';
 
 export class ClaudeNative {
   constructor(connectionFile = fileURLToPath(projectURL("runtime/claude-relay/connection.json"))) {
@@ -53,12 +54,63 @@ export function claudeTurns(messages, session) {
   return turns;
 }
 
+const APP_LABELS = {codex: 'Codex', claude: 'Claude', deepseek: 'DeepSeek', antigravity: 'Antigravity'};
+const sanitizeName = value => {
+  const text = String(value).replace(/\s/gu, ' ').replace(/["<>\p{Cf}\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, '').replace(/ {2,}/g, ' ').trim();
+  const points = [...text];
+  return points.length > 64 ? points.slice(0, 63).join('') + '\u2026' : text;
+};
+// A router peer input that may go through Claude's own cross-session delivery: a local
+// chat, a well-formed [bridge] header, and no owner delegation (the host's peer framing
+// says such a message carries no user authority, so delegated messages keep the user path).
+export function peerDelivery(args) {
+  if ((args.hostId ?? 'local') !== 'local' || typeof args.prompt !== 'string') return null;
+  const lines = args.prompt.split('\n');
+  const match = /^\[bridge (\{.+\})\]$/.exec(lines[0] ?? '');
+  if (!match || (lines[1] ?? '').startsWith(DELEGATION_NOTICE_LEAD)) return null;
+  let header; try { header = JSON.parse(match[1]); } catch { return null; }
+  if (header.deliveryMode === 'remote-control' || typeof header.messageId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(header.messageId)) return null;
+  const at = typeof header.from === 'string' ? header.from.indexOf(':') : -1;
+  const app = at > 0 ? header.from.slice(0, at) : '', thread = at > 0 ? header.from.slice(at + 1) : '';
+  const from = `agent-bridge:${app}:${thread}`;
+  if (!APP_LABELS[app] || !/^agent-bridge:[a-z][a-z0-9-]{0,31}:[A-Za-z0-9._:@-]{1,200}$/.test(from) || !/^local_[A-Za-z0-9-]{1,100}$/.test(args.threadId ?? '')) return null;
+  const short = thread.replace(/^(?:local_|session_)/, '').slice(0, 8);
+  const name = sanitizeName([APP_LABELS[app], header.fromNode ? header.fromNodeName ?? header.fromNode : null, short].filter(Boolean).join(' · '));
+  return {threadId: args.threadId, from, name, body: args.prompt, messageId: `agent-bridge-${header.messageId}`};
+}
+// Map Claude's own delivery outcome onto the bridge's: accepted (delivered or queued,
+// a hold included), unknown (never resent), or not delivered (never retried on another path).
+export function peerOutcome(result) {
+  if (['delivered', 'queued'].includes(result?.delivery)) return {accepted: true, transport: 'claude-peer', delivery: result.delivery};
+  if (result?.delivery === 'undelivered') {
+    const refused = result.reasonCode === 'refused';
+    throw Object.assign(new Error(`Claude did not take the peer message${result.reasonCode ? ` (${result.reasonCode})` : ''}: ${result.reason ?? 'no reason given'}`), {
+      code: refused ? 'PEER_REFUSED' : result.reasonCode === 'archived' ? 'THREAD_NOT_FOUND' : 'PEER_UNDELIVERED', status: refused ? 403 : 409,
+      dispatchNotStarted: true, dispatchStage: 'notStarted', nativeDelivery: result,
+    });
+  }
+  throw Object.assign(new Error(`Claude did not confirm the peer message: ${result?.reason ?? 'no outcome'}. It may still run; it is not sent again.`), {code: 'PEER_UNCONFIRMED', nativeDelivery: result ?? null});
+}
 export class ClaudeTools {
   provider = 'claude';
   transport = 'claude-desktop-native-main-renderer-rpc';
   callerThread = 'claude-desktop-native-controller';
   constructor(connectionFile) { this.native = new ClaudeNative(connectionFile); }
   async preflightDispatch(){await withCapability('claude','send',async()=>{});}
+  // Peer inputs from the router. A build validated for peerSend gets Claude's native
+  // cross-session card; without it (or before any delivery began) the user-input path stays.
+  async sendNotification(args){
+    const peer=peerDelivery(args);
+    if(peer){
+      let result;
+      try{result=await this.native.request('peerSend',[peer]);}
+      catch(error){
+        if(!(error.dispatchNotStarted&&['CAPABILITY_UNSUPPORTED','CONTRACT_MISMATCH'].includes(error.code)))throw error;
+      }
+      if(result!==undefined)return peerOutcome(result);
+    }
+    return this.call('send_message_to_thread',args);
+  }
   async readTrackedTurn(threadId,turnId){
     let cursor='',rows=[];const cursors=new Set();
     for(let page=0;page<40;page++){

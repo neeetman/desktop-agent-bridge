@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "profiles": [
-    "compat/claude/claude-4.29.0-b19ea4bb5b0ec13c.json",
-    "compat/claude/claude-4.4212.0.0-7511abca507d1079.json",
-    "compat/claude/claude-4.16336.0.0-cc49956c82c3fb9a.json",
+    "compat/claude/claude-4.29.0-2831dbe9ddfc5764.json",
+    "compat/claude/claude-4.4212.0.0-ef294afb4a4fdadc.json",
+    "compat/claude/claude-4.16336.0.0-e5b9c237c0ceecc8.json",
     "compat/codex/codex-26.1117.4957.0-cd08b89b35409491-rpc.json",
     "compat/codex/codex-26.1215.2850.0-636b51878dab1396-caps-4f6ccbd0.json",
     "compat/claude/claude-19.39161.4.0-d17010089baf67a4-caps-82775782.json"

@@ -4,7 +4,7 @@
   "platform": "win32",
   "arch": "x64",
   "app": "claude",
-  "id": "claude-4.4212.0.0-7511abca507d1079",
+  "id": "claude-4.4212.0.0-ef294afb4a4fdadc",
   "packageVersion": "4.4212.0.0",
   "capabilities": [
     "read",
@@ -30,7 +30,7 @@
     "executableSha256": "f604ea91b306f0a92d8be8af7fdf2ad91c25a520da5aee3178adef593f89bde9",
     "asarSha256": "f0058d0b13c4787a2f2c1684bbb48b7352efffc68a1e35d8ca574698afa90a63"
   },
-  "adapterDigest": "cbac66436caf053b3ede6ea263be691abb9bae36f5d6d5ea0c4a80e4893c54f5",
+  "adapterDigest": "3cdbd8c4d4e58f9f626dee373d7b178e866ec273beccb5abc612a795a1fa2cb7",
   "revoked": false,
   "evidence": {
     "baseline": "Claude 4.4212.0 native main/renderer contract; dedicated local canary 2026-11-03",
