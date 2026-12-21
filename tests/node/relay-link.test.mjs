@@ -173,6 +173,18 @@ test('two machines exchange a message, receipts and a reply through the relay; e
     }
     assert.equal(laptop.desktop.sends.filter(s => s.threadId !== 'b-codex').length, 0);
 
+    // A busy service that does not answer the lookup says nothing about sharing: the link retries.
+    const lookup = laptop.router.router.backendRequest; let stalls = 2;
+    laptop.router.router.backendRequest = async (app, route, ...rest) => {
+      if (stalls > 0 && route === '/v1/threads/b-codex') { stalls--; throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }); }
+      return lookup(app, route, ...rest);
+    };
+    const busy = await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: laptop.public.nodeId, app: 'codex', threadId: 'b-codex' }, text: '忙的时候也要送到', messageId: 'm-busy' });
+    await waitFor(() => laptop.desktop.sends.find(s => s.prompt.includes('忙的时候也要送到')), 'delivered once the lookup answers');
+    assert.equal(stalls, 0);
+    assert.notEqual((await desk.call('/v1/message', { id: busy.id })).job.lastErrorCode, 'RECIPIENT_NOT_EXPOSED');
+    laptop.router.router.backendRequest = lookup;
+
     // Remote listing shows only exposed chats.
     const listed = await desk.call('/v1/relay/threads', { node: 'laptop' });
     assert.deepEqual(listed.results.map(r => r.app), ['codex', 'claude']);

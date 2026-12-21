@@ -17,6 +17,9 @@ const NODE_ID = /^n_[a-z2-7]{26}$/, CONTROLLER_ID = /^c_[a-z2-7]{26}$/;
 // Controller actions this node executes (docs/multi-node-relay.md §11.4, P2a). The rest answer UNSUPPORTED_ACTION.
 export const P2A_ACTIONS = Object.freeze(['message.archive', 'message.delete', 'thread.protect', 'thread.unprotect', 'exposure.update', 'link.pause', 'link.resume']);
 // §12.1 state slot bounds.
+// A desktop service answered that the chat is not there (a 4xx), as opposed to not answering.
+const answeredMissing = failure => Number.isInteger(failure?.status) && failure.status >= 400 && failure.status < 500;
+
 export const STATE_LIMITS = Object.freeze({ maxItems: 50, maxQuestionChars: 500, maxErrorChars: 300, maxBytes: 40 * 1024, attentionDays: 7 });
 const APPS = ['codex', 'claude', 'deepseek', 'antigravity'];
 const RECEIPT_STAGES = new Set(['delivered', 'completed', 'acknowledged', 'unknown', 'failed', 'expired', 'interrupted']);
@@ -409,7 +412,9 @@ export class RemotePeers {
     let thread;
     try { thread = (await this.router.backendRequest(to.app, `/v1/threads/${encodeURIComponent(to.threadId)}`))?.thread; }
     catch (failure) {
-      if (failure.status === 503) throw failure; // desktop service down: the link retries later
+      // Only the service's own answer that the chat is not there refuses the message. A busy or
+      // failing service (a timeout, a 5xx, no answer) says nothing about sharing: the link retries.
+      if (!answeredMissing(failure)) throw error(503, 'RECIPIENT_UNAVAILABLE', `the ${to.app} service could not look up the chat: ${failure.message}`);
       return reject('RECIPIENT_NOT_EXPOSED');
     }
     const peer = { nodeId: fromNode, name: fromName ?? this.nodeEntry(fromNode)?.name };
@@ -515,7 +520,7 @@ export class RemotePeers {
     if (!controller && !config.rules.some(rule => rule.app === app && rule.allow.includes('read'))) return hidden;
     let snapshot;
     try { snapshot = await this.router.backendRequest(app, `/v1/threads/${encodeURIComponent(threadId)}`); }
-    catch (failure) { return failure.status === 503 ? { error: 'APP_UNAVAILABLE' } : hidden; }
+    catch (failure) { return answeredMissing(failure) ? hidden : { error: 'APP_UNAVAILABLE' }; }
     const thread = snapshot?.thread;
     if (!thread || (thread.hostId && thread.hostId !== 'local') ||
         (!controller && !exposed(config, { peer, app, thread: { id: threadId, cwd: thread.cwd, projectId: thread.projectId }, action: 'read', protectedIds }))) return hidden;
