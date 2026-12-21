@@ -5,6 +5,30 @@ import { fileURLToPath } from 'node:url';
 import {withCapability} from '../../compat/compatibility.mjs';
 import {DELEGATION_NOTICE_LEAD} from '../../mcp/delegations.mjs';
 
+// Host prompts of the Claude desktop that stop a chat until its person answers (19.39161.4).
+const CLAUDE_PENDING_PROMPTS = ['pendingRefusalFallbackPrompt', 'pendingAutoModeServerFallbackPrompt', 'pendingSendToProjectRemoteControlOffer', 'pendingLanyardConsent', 'pendingViolinBowPrompt', 'pendingCwdTrustPrompt'];
+const clip = (value, max = 300) => typeof value === 'string' && value.trim() ? value.trim().replace(/\s+/g, ' ').slice(0, max) : undefined;
+const defined = value => Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
+// Whether a Claude chat waits for its person, read from its session view (docs/research/native-messaging.md §7).
+// Shows a question's own text and choices, and only the tool name and title of an approval: never
+// its input, which can hold commands or file contents. Unknown shapes give no hint.
+export function claudeAwaiting(session) {
+  const requests = Array.isArray(session?.pendingToolPermissions) ? session.pendingToolPermissions.filter(item => item && typeof item === 'object') : [];
+  const asking = requests.find(item => item.toolName === 'AskUserQuestion' || /(^|[:_])elicitation/i.test(item.toolName ?? ''));
+  if (asking) {
+    const first = Array.isArray(asking.input?.questions) ? asking.input.questions[0] : null;
+    const options = Array.isArray(first?.options) ? first.options.map(option => clip(option?.label, 80)).filter(Boolean).slice(0, 8) : [];
+    return defined({ kind: 'input', question: clip(first?.question) ?? clip(asking.title), options: options.length ? options : undefined });
+  }
+  if (requests.length) return defined({ kind: 'approval', tool: clip(requests[0].toolName, 80), title: clip(requests[0].title) ?? clip(requests[0].description) });
+  const prompt = CLAUDE_PENDING_PROMPTS.find(key => session?.[key]);
+  if (prompt) return { kind: 'approval', prompt: prompt.replace(/^pending/, '').replace(/Prompt$/, '') };
+  const summary = session?.postTurnSummary;
+  if (!(session?.isRunning || session?.turnRunning) && ['blocked', 'need_input'].includes(summary?.status_category))
+    return defined({ kind: 'input', question: clip(summary.needs_action) ?? clip(summary.status_detail) });
+  return null;
+}
+
 export class ClaudeNative {
   constructor(connectionFile = fileURLToPath(projectURL("runtime/claude-relay/connection.json"))) {
     this.connectionFile = connectionFile;
@@ -145,7 +169,7 @@ export class ClaudeTools {
       }
       case 'list_threads': {
         const result = await this.native.request('getSessionList');
-        return { defaultKind: 'claude', pinnedThreads: [], threads: result.sessions.filter(x => !x.isArchived).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, args.limit ?? 50).map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt })) };
+        return { defaultKind: 'claude', pinnedThreads: [], threads: result.sessions.filter(x => !x.isArchived).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, args.limit ?? 50).map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt, ...(claudeAwaiting(x) ? { awaiting: claudeAwaiting(x) } : {}) })) };
       }
       case 'read_thread': {
         const session = await this.native.request('getSession', [args.threadId]);

@@ -346,7 +346,7 @@ MCP 工具的变化：
   "outcome": "ok", "result": { }, "at": 1765872026000 }
 ```
 
-- `method`：`threads.list`、`thread.read`（规则同第 10 节）、`state.get`（立即生成一份第 12.1 节的状态，不等下一次发布）、`command`（`params.command` 为第 11.1 节的命令对象）。不认识的方法回 `outcome:"error", error:{code:"UNKNOWN_METHOD"}`。
+- `method`：`threads.list`（每个会话给 `id`、`title`、`status`、`updatedAt`；`owner` 级控制端另外看到 `awaiting:"input"|"approval"`，表示这个会话停下来等人回答或批准，只给类别，不给问题内容）、`thread.read`（规则同第 10 节）、`state.get`（立即生成一份第 12.1 节的状态，不等下一次发布）、`command`（`params.command` 为第 11.1 节的命令对象）。不认识的方法回 `outcome:"error", error:{code:"UNKNOWN_METHOD"}`。
 - `outcome`：
   - `ok`：成功，结果在 `result`。
   - `error`：没有产生任何作用，原因在 `error.code`/`error.message`。

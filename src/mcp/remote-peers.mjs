@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { canonicalJson } from '../core/contracts.mjs';
+import { canonicalJson, AWAITING_KINDS } from '../core/contracts.mjs';
 import { readJson, writeJson } from '../lib/json-storage.mjs';
 import { validateExposure, exposed } from '../relay/exposure.mjs';
 import { checkRequest, makeRequest, makeResponse, responseTtlMs, RPC_LIMITS } from '../relay/rpc.mjs';
@@ -455,8 +455,10 @@ export class RemotePeers {
         const listed = await this.router.backendRequest(app, `/v1/threads?${query}`);
         const threads = [...(listed.pinnedThreads ?? []), ...(listed.threads ?? [])]
           .filter(thread => (!thread.hostId || thread.hostId === 'local') && (controller || exposed(config, { peer, app, thread: { id: thread.id, cwd: thread.cwd, projectId: thread.projectId }, action: 'list', protectedIds })))
-          .map(({ id, title, status, updatedAt }) => ({ id, title: controller && protectedIds.includes(id) ? null : title ?? null, ...(controller && protectedIds.includes(id) ? { protected: true } : {}),
-            status: typeof status === 'object' ? status?.type : status ?? null, updatedAt: updatedAt ?? null }));
+          // A controller learns that a chat waits for its person and of which kind, never the question itself.
+          .map(({ id, title, status, updatedAt, awaiting }) => ({ id, title: controller && protectedIds.includes(id) ? null : title ?? null, ...(controller && protectedIds.includes(id) ? { protected: true } : {}),
+            status: typeof status === 'object' ? status?.type : status ?? null, updatedAt: updatedAt ?? null,
+            ...(controller && AWAITING_KINDS.includes(awaiting?.kind) ? { awaiting: awaiting.kind } : {}) }));
         results.push({ app, threads });
       } catch (failure) { results.push({ app, error: failure.code ?? 'UNAVAILABLE' }); }
     }

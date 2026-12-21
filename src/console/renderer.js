@@ -112,7 +112,7 @@ const PAGES = {
 };
 
 const state = {
-  page: "space", rows: [], index: 0, sel: null, detail: null, returnTo: null, scope: null, filter: "", busy: false,
+  page: "space", rows: [], waiting: [], index: 0, sel: null, detail: null, returnTo: null, scope: null, filter: "", busy: false,
   snapshot: null, queueError: "", adapterError: "", certifyApp: null, maintenance: null,
   setup: null, setupError: "", setupLoading: false,
   relay: null, relayError: "", crossOnly: false, exposureDraft: null, exposureBase: null,
@@ -501,6 +501,7 @@ function asks() {
   const out = [];
   for (const row of state.rows) if (Hive?.ISSUE.includes(row.stage) && !row.review) out.push({ type: "check", row });
   for (const id of appIds()) { const d = diagnose(id); if (["warn", "bad"].includes(d.tone)) out.push({ type: "app", id, d }); }
+  for (const w of state.waiting) out.push({ type: "waiting", w });
   if (state.queueError) out.push({ type: "router" });
   return out;
 }
@@ -520,11 +521,25 @@ function renderAsks() {
         '<button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_not_delivered">没收到</button>' +
         '<button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">忽略</button><button class="link" data-id="' + esc(r.id) + '">详情</button></div></article>';
     }
+    if (item.type === "waiting") return waitingCard(item.w);
     if (item.type === "app") return '<article class="ask"><header><span class="sev ' + item.d.tone + '"></span><b>' + esc(appName(item.id) + "：" + (item.d.issue?.title ?? item.d.label)) + "</b></header>" +
       '<p class="muted small">' + esc(item.d.issue?.next ?? "") + '</p><div class="ask-actions">' + (item.d.issue?.actions?.[0] ? actionButtons(item.id, [{ ...item.d.issue.actions[0], primary: false }]) : "") +
       '<button class="link" data-cell="|' + esc(item.id) + '">在蜂巢盘里看</button></div></article>';
     return '<article class="ask"><header><span class="sev bad"></span><b>消息路由不可用</b></header><p class="muted small">' + esc(state.queueError) + "</p></article>";
   }).join("") + (list.length > 6 ? '<button class="link" data-page="messages">还有 ' + (list.length - 6) + " 件，到消息台账查看</button>" : "");
+}
+// A chat that waits for its person. Read-only: the answer is given in the chat's own app.
+const WAITING_TEXT = { input: "在等你回答", approval: "在等你批准" };
+function waitingCard(w) {
+  const a = w.awaiting, name = w.title || shortId(w.threadId);
+  const what = a.question ?? (a.kind === "approval" ? [a.tool, a.detail].filter(Boolean).join("：") || (a.prompt ? "应用内确认（" + a.prompt + "）" : "") : "");
+  const options = a.options?.length ? '<ol class="muted small">' + a.options.map((o) => "<li>" + esc(o) + "</li>").join("") + "</ol>" : "";
+  return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(appName(w.app) + " · " + name + "：" + WAITING_TEXT[a.kind]) + "</b>" +
+    (w.updatedAt ? "<time>" + esc(ago(typeof w.updatedAt === "number" ? new Date(w.updatedAt < 1e12 ? w.updatedAt * 1000 : w.updatedAt).toISOString() : w.updatedAt)) + "</time>" : "") + "</header>" +
+    (what ? '<p class="small">' + esc(what) + "</p>" : "") + options +
+    '<p class="muted small">请在 ' + esc(appName(w.app)) + " 里作答，控制台不代答。</p>" +
+    '<div class="ask-actions"><button class="secondary" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' +
+    '<button class="link" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button></div></article>';
 }
 // Sessions with something happening, longest-waiting first is the wrong order for a glance:
 // newest activity first, and anything stuck for ten minutes says so.
@@ -1272,6 +1287,8 @@ document.addEventListener("click", (e) => {
   const pick = (selector) => e.target.closest(selector);
   const copy = pick("[data-copy-text]");
   if (copy) return void window.bridge.copy(copy.dataset.copyText).then(() => toast("已复制"), (err) => toast(err.message));
+  const open = pick("[data-open-thread]");
+  if (open) return void window.bridge.threads("open", open.dataset.openApp, open.dataset.openThread).catch((err) => toast(err.message));
   const remove = pick("[data-delete]");
   if (remove) return void deleteMessage(remove);
   const archive = pick("[data-review-archive]"), clear = pick("[data-review-clear]");
@@ -1465,6 +1482,16 @@ async function loadRelay() {
     render();
   } finally { relayLoading = false; }
 }
+let waitingLoading = false;
+async function loadWaiting() {
+  if (waitingLoading || typeof window.bridge.threads !== "function") return;
+  waitingLoading = true;
+  try {
+    const list = await window.bridge.threads("waiting");
+    const rows = Array.isArray(list) ? list : [];
+    if (JSON.stringify(rows) !== JSON.stringify(state.waiting)) { state.waiting = rows; render(); }
+  } catch {} finally { waitingLoading = false; }
+}
 /* ---------- Names and icons for the board ---------- */
 async function loadTitles() {
   if (typeof window.bridge.threads !== "function") return;
@@ -1555,16 +1582,18 @@ function schemeChanged() {
 $("theme-toggle").addEventListener("click", () => void applyTheme(darkScheme() ? "light" : "dark"));
 if (typeof matchMedia === "function") matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", schemeChanged);
 
-$("refresh").onclick = () => { queue(); desktops(); loadRelay(); void loadTitles(); if (state.page === "setup") loadSetup(); };
+$("refresh").onclick = () => { queue(); desktops(); loadRelay(); void loadTitles(); void loadWaiting(); if (state.page === "setup") loadSetup(); };
 page("space");
 queue();
 desktops();
 void loadRelay();
 void loadSetup();
 void loadTitles();
+void loadWaiting();
 void loadIcons();
 setInterval(() => { if (!document.hidden) void loadTitles(); }, 3 * 60 * 1000);
 setInterval(() => { if (!document.hidden) void loadRelay(); }, 15000);
+setInterval(() => { if (!document.hidden) void loadWaiting(); }, 20000);
 setInterval(queue, 3000);
 setInterval(() => { if (!document.hidden && !locked()) desktops(); }, 60000);
 setInterval(() => { if (!document.hidden) renderNav(); }, 30000);
@@ -1572,7 +1601,7 @@ setInterval(() => { if (!document.hidden) renderNav(); }, 30000);
 // would show its last snapshot (possibly days old) until the next tick.
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  queue(); void maintenanceStatus(); void loadRelay(); renderNav();
+  queue(); void maintenanceStatus(); void loadRelay(); void loadWaiting(); renderNav();
   if (!locked()) desktops();
 });
 document.addEventListener("submit", (e) => {

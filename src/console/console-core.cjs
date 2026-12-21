@@ -431,7 +431,54 @@ async function loadTitles() {
   titles = { at: Date.now(), value, loading: null };
   return value;
 }
-handlers["threads"] = async () => {
+// Chats that wait for their person (a question or an approval), read from the same native
+// thread lists. Read-only: the console points at the chat and never answers in its place.
+const WAITING_APPS = ["codex", "claude"];
+let waiting = { at: 0, value: [], loading: null };
+const waitingRow = (app, thread) => {
+  const a = thread?.awaiting;
+  if (typeof thread?.id !== "string" || !a || !["input", "approval"].includes(a.kind)) return null;
+  const text = (value, max) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined);
+  const options = Array.isArray(a.options) ? a.options.map((item) => text(item, 80)).filter(Boolean).slice(0, 8) : [];
+  return { app, threadId: thread.id, title: text(thread.title, 120) ?? null, updatedAt: thread.updatedAt ?? null,
+    awaiting: { kind: a.kind, question: text(a.question, 300), options: options.length ? options : undefined, tool: text(a.tool, 80), detail: text(a.title, 300), prompt: text(a.prompt, 80) } };
+};
+async function loadWaiting() {
+  const value = [];
+  await Promise.all(WAITING_APPS.map(async (app) => {
+    try {
+      const list = await localPost("runtime/router/connection.json", "/v1/native", { app, route: "/v1/threads?limit=50&kind=all" }, 20000);
+      const seen = new Set();
+      for (const thread of [...(list.pinnedThreads ?? []), ...(list.threads ?? [])]) {
+        const row = !seen.has(thread?.id) && waitingRow(app, thread);
+        if (row) { seen.add(row.threadId); value.push(row); }
+      }
+    } catch {}
+  }));
+  waiting = { at: Date.now(), value, loading: null };
+  return value;
+}
+// Opens the chat in its own app. The address is built here from a checked ID, never taken from a page.
+const SESSION_LINKS = {
+  codex: (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && "codex://threads/" + id,
+  claude: (id) => /^local_[A-Za-z0-9-]{1,80}$/.test(id) && "claude://code/needs-input?session=" + encodeURIComponent(id),
+};
+function openSession(app, threadId) {
+  const url = typeof threadId === "string" && Object.hasOwn(SESSION_LINKS, app) && SESSION_LINKS[app](threadId);
+  if (!url) throw Error("Unsupported chat link");
+  const [command, args] = process.platform === "win32" ? ["explorer.exe", [url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+  execFile(command, args, { windowsHide: true }, () => {});
+  return { opened: true };
+}
+// "titles" (default): names for the board. "waiting": chats that wait for their person.
+// "open": show one chat in its app. One method keeps the console shells' method lists unchanged.
+handlers["threads"] = async (what, app, threadId) => {
+  if (what === "open") return openSession(app, threadId);
+  if (what === "waiting") {
+    if (Date.now() - waiting.at < 15 * 1000) return waiting.value;
+    waiting.loading ??= loadWaiting();
+    return waiting.loading;
+  }
   if (Date.now() - titles.at < 3 * 60 * 1000) return titles.value;
   titles.loading ??= loadTitles();
   return titles.loading;

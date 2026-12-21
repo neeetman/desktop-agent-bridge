@@ -54,6 +54,25 @@ export function nativeModelArgs(execution) {
   return { ...execution.model ? { model: execution.model } : {}, ...execution.effort ? { thinking: execution.effort } : {} };
 }
 
+// A read-only hint that a chat waits for its person: 'input' (a question) or 'approval' (a tool or
+// permission prompt). An adapter may set `awaiting` itself; otherwise Codex runtime status flags
+// give it. Anything else gives no hint: a missing or unknown shape never guesses.
+export const AWAITING_KINDS = Object.freeze(['input', 'approval']);
+export function threadAwaiting(item) {
+  const given = item?.awaiting;
+  if (given && typeof given === 'object' && AWAITING_KINDS.includes(given.kind)) return given;
+  const status = item?.status, type = typeof status === 'object' ? status?.type : status;
+  const flags = Array.isArray(status?.activeFlags) ? status.activeFlags : Array.isArray(item?.activeFlags) ? item.activeFlags : null;
+  if (type !== 'active' || !flags) return null;
+  if (flags.includes('waitingOnUserInput')) return { kind: 'input' };
+  if (flags.includes('waitingOnApproval')) return { kind: 'approval' };
+  return null;
+}
+const withAwaiting = item => {
+  const { awaiting: _, ...rest } = item, awaiting = threadAwaiting(item);
+  return awaiting ? { ...rest, awaiting } : rest;
+};
+
 export function queryThreads(raw, query) {
   const matches = item => {
     if ((query.get('kind') ?? raw.defaultKind ?? 'codex') !== 'all' && item.kind !== (query.get('kind') ?? raw.defaultKind ?? 'codex')) return false;
@@ -63,8 +82,8 @@ export function queryThreads(raw, query) {
     if (query.has('q') && !`${item.title ?? ''}\n${item.summary ?? ''}`.toLowerCase().includes(query.get('q').toLowerCase())) return false;
     return true;
   };
-  const pinnedThreads = (raw.pinnedThreads ?? []).filter(matches);
+  const pinnedThreads = (raw.pinnedThreads ?? []).filter(matches).map(withAwaiting);
   const seen = new Set(pinnedThreads.map(item => `${item.kind}:${item.hostId}:${item.id}`));
-  const threads = (raw.threads ?? []).filter(matches).filter(item => !seen.has(`${item.kind}:${item.hostId}:${item.id}`));
+  const threads = (raw.threads ?? []).filter(matches).filter(item => !seen.has(`${item.kind}:${item.hostId}:${item.id}`)).map(withAwaiting);
   return { ...raw, pinnedThreads, threads, coverage: 'Filters apply to the native recent-thread window plus all pinned threads; this is not an exhaustive historical search.' };
 }

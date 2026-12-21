@@ -1,6 +1,6 @@
 # 调研：让桥接消息在收件会话里像原生的会话间通信
 
-状态：**调研文档**。方案 A 已实现（P0 ③，P1 ②③④），但实机验收未通过，`peerSend` 没有授予任何构建，桥接消息仍走原来的用户输入路径，原因见 §8。未实现：压缩头部、Antigravity 标题、`messageUuid`（P0 ①④，P1 ⑤）。§7 末尾“顺带发现”的空闲判断修正已合入。日期：2026-12-21。
+状态：**调研文档**。方案 A 已实现（P0 ③，P1 ②③④），但实机验收未通过，`peerSend` 没有授予任何构建，桥接消息仍走原来的用户输入路径，原因见 §8。未实现：压缩头部、Antigravity 标题、`messageUuid`（P0 ①④，P1 ⑤）。§7 的只读“等你回答”提示已实现（Claude 和 Codex，见 7.4），末尾“顺带发现”的空闲判断修正已合入。日期：2026-12-21。
 
 问题：bridge 现在把消息作为一条普通用户输入送进 Claude 会话，正文前加一行 `[bridge {...}]` 头和一段说明，界面上就像“别人在我会话里发了一条消息”。Claude 桌面自带的会话间通信则显示成一张折叠卡片“收到的消息来自 <会话名>”。本文回答四个问题：
 
@@ -284,6 +284,15 @@ DeepSeek 不在本次范围内。
 - **加一个只读的契约检查**（例如在 `read` 能力的认证里加一项 `awaitingState`），兼容发现时确认三处结构都在：会话视图里有 `pendingToolPermissions` 和 `postTurnSummary`，摘要合并逻辑存在，`wrap_up` 输入的字段名没变。探查脚本已经会报告这些标记（`sessionListCarriesWaitState`、`summaryMergesWrapUp`、`sessionCarriesAnswerBox`、`permissionRequestFields`、`replyButtonsFromWrapUpInput`、`rendererWaitStateFromPendingPermissions`）。
 - **失效时宁可不显示**：字段缺失或形状不符时，控制台不显示“等你决定”，不能退而去猜正文。
 - **实机验收一次**：要让一个测试会话停在审批上，由人在 Claude 界面里拒绝；再让一个测试会话调用 `wrap_up` 带 `blocked` 和按钮。读回的状态、问题和选项要与界面一致。
+
+### 7.4 已实现的只读提示（2026-12-21）
+
+- **统一字段**：各应用的会话列表（`/v1/threads`）每行可带 `awaiting: {kind: "input" | "approval", question?, options?, tool?, title?, prompt?}`。`src/core/contracts.mjs` 的 `threadAwaiting` 负责归一，形状不认识就不给。
+- **Claude**：`claude-native.mjs` 的 `claudeAwaiting` 按 7.1 的规则从 `getSessionList` 的会话视图里取。提问（`AskUserQuestion`、MCP elicitation）给问题和选项；审批只给 `toolName` 和 `title`，不给 `input`；宿主对话框只给名字；轮次结束后的 `blocked`/`need_input` 给 `needs_action`。不读 `wrap_up` 的按钮，也不读 `answerBox`。没有改动主进程附着代码，档案不用重新启用。
+- **Codex**（26.1215.2850.0）：app-server 的会话状态是 `{type:"active", activeFlags:[…]}`。在等提问回答时标志是 `waitingOnUserInput`，在等审批时是 `waitingOnApproval`（桌面版代码 `app-server-host.js`：`userInput`/`optionPicker`/`setupCodexStep` 对应前者，`approval`/`mcpServerElicitation`/`permissionRequest` 对应后者）。桌面版自带的 `list_threads` 工具每行已经有 `status` 和 `activeFlags`，所以只读这两个字段就够，不需要改 Codex 辅助代码。问题文字和选项在 `item/tool/requestUserInput` 这个服务端请求里，只有渲染层持有，`read_thread` 的条目里也没有，所以 Codex 的提示只有类别，没有问题文字。
+- **控制台**：「等你」列表多一类卡片：哪个应用、哪个会话、在等回答还是批准，有问题文字和选项就显示，另有“打开这个会话”按钮（Codex 用 `codex://threads/<id>`，Claude 用 `claude://code/needs-input?session=<id>`）。控制台不代答。数据每 20 秒读一次，缓存 15 秒，沿用已有的 `threads` 方法，两个外壳的方法清单不变。
+- **手机（中继）**：`threads.list` 只对 `owner` 级控制端多给 `awaiting` 的类别，不给问题文字；其他节点看不到。手机端界面还不存在，推送提醒也还没做。
+- **还没在实机上看到的**：会话真正停在提问或审批时的读数（Codex 的 `activeFlags`、Claude 的 `pendingToolPermissions`），以及两个打开链接的实际效果。Claude 的 `needs-input` 链接只在应用的“入口”设置打开时生效。
 
 **隐私和边界**：`pendingToolPermissions[].input` 可能含有命令、路径或文件内容。控制台只显示 `toolName`、`title`、`description`，不显示 `input`，`AskUserQuestion` 的问题和选项例外。这些信息如果要经中继送到手机，即使端到端加密也是把会话内容带出本机，应该作为单独的设置项，默认只发“有会话在等你”。`requestId` 只用于去重和跳转，不提供任何回答它的接口。
 

@@ -203,3 +203,28 @@ test('another machine shows every app it reported, even with no traffic yet', ()
   const remote = model.machines.find(machine => machine.id === 'n_remote');
   assert.deepEqual(remote.cells.map(key => key.split('|')[1]).sort(), ['antigravity', 'claude', 'codex']);
 });
+
+test('a chat that waits for its person shows in the asks with its question and an open button, and nothing to answer with', async () => {
+  const waiting = [
+    {app: 'claude', threadId: 'local_bbbb2222-y', title: '发布检查', updatedAt: Date.now(), awaiting: {kind: 'input', question: '要合并到 main 吗？', options: ['合并', '先不合']}},
+    {app: 'codex', threadId: '01a27991-718c-7261-905c-07a2b70a4e1e', title: '录制线', updatedAt: Math.floor(Date.now() / 1000), awaiting: {kind: 'approval'}},
+  ];
+  const asked = [];
+  const f = rendererFixture({
+    queue: async () => ({messages: []}),
+    threads: async (what) => { asked.push(what); return what === 'waiting' ? waiting : {}; },
+    previews: async () => ({}), icons: async () => ({}),
+    desktops: async () => ({apps: {}, profiles: [], workers: []}),
+    relay: async () => ({phase: 'off', nodes: [], online: 0, exposure: {revision: 'absent', rules: [], error: null, protectedCount: 0}}),
+  });
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(asked.includes('waiting'));
+  const asks = f.element('asks').innerHTML;
+  assert.match(asks, /发布检查：在等你回答/);
+  assert.match(asks, /要合并到 main 吗？/);
+  assert.match(asks, /<li>合并<\/li><li>先不合<\/li>/);
+  assert.match(asks, /录制线：在等你批准/);
+  assert.match(asks, /data-open-app="codex" data-open-thread="01a27991-718c-7261-905c-07a2b70a4e1e"/);
+  assert.doesNotMatch(asks, /data-quick-review|data-answer/, 'the console offers no way to answer in the chat\'s place');
+  assert.equal((asks.match(/：在等你/g) ?? []).length, 2);
+});
