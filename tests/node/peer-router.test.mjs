@@ -675,3 +675,32 @@ test('one bridge_reply text can answer several requests from the same chat', asy
     await assert.rejects(f.router.reply({ from: to, messageIds: [], text: 'x' }), /1 to 50/);
   } finally { f.close(); }
 });
+
+test('batch followers catch up with their lead after a restart, and never outlive a missing lead', async () => {
+  const f = fixture();
+  try {
+    f.router.coalesce = { quietMs: 60000, maxHoldMs: 120000, maxMessages: 20 };
+    f.router.lastPairDispatch.set(`|${from.app}:${from.threadId}>${to.app}:${to.threadId}`, Date.now());
+    const notes = [];
+    for (const text of ['a', 'b', 'c']) notes.push(await f.router.send({ from, to, text, expectReply: false }));
+    for (const m of notes) m.createdAt = new Date(Date.now() - 61000).toISOString();
+    f.router.lastPairDispatch.clear();
+    await f.tick();
+    const [lead, ...followers] = notes.map(m => f.router.state.jobs[m.id]);
+    assert.deepEqual(lead.batch, notes.map(m => m.id));
+    // Simulate a stop after the lead's state was stored but before the copy to its followers.
+    for (const job of followers) { job.status = 'dispatching'; delete job.taskId; }
+    await f.router.save(); f.router.close();
+    const restored = new PeerRouter({ directory: f.directory, backendRequest: f.backendRequest, pollMs: 1e9, coalesce: null });
+    try {
+      await restored.tick();
+      for (const job of followers) assert.equal(restored.state.jobs[job.id].status, restored.state.jobs[lead.id].status);
+      assert.equal(restored.state.jobs[followers[0].id].taskId, restored.state.jobs[lead.id].taskId);
+      // A follower whose lead record is gone is not left dispatching forever.
+      restored.state.jobs[followers[1].id].status = 'dispatching';
+      delete restored.state.jobs[lead.id];
+      await restored.tick();
+      assert.equal(restored.state.jobs[followers[1].id].status, 'unknown');
+    } finally { restored.close(); }
+  } finally { try { f.close(); } catch {} }
+});

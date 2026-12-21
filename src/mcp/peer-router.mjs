@@ -607,6 +607,14 @@ export class PeerRouter {
       const candidates = new Map();
       // Answers unblock paused tasks and may overtake older unsent notifications.
       const jobs=Object.values(this.state.jobs).sort((a,b)=>Number(this.state.messages[b.id]?.kind==='decision_answer')-Number(this.state.messages[a.id]?.kind==='decision_answer'));
+      // A batch follower only moves with its lead. If the router stopped between the lead's
+      // dispatch and the copy to its followers, copy now; a follower whose lead is gone is unknown.
+      for (const job of jobs) {
+        if (!job.batchLead || !['queued', 'dispatching'].includes(job.status)) continue;
+        const lead = this.state.jobs[job.batchLead];
+        if (!lead) { job.status = 'unknown'; job.error = 'Batch lead record is missing'; const m = this.mutable(job.id); if (m && !m.replyMessageId) m.status = 'unknown'; this.save(); continue; }
+        if (!['queued', 'dispatching'].includes(lead.status) && !this.busy.has(`${this.state.messages[lead.id]?.to.app}:${this.state.messages[lead.id]?.to.threadId}`)) this.syncBatch(lead);
+      }
       const now = Date.now(), held = new Set();
       for (const job of jobs) {
         if (job.relay || job.batchLead || !job.needsLookup && !['queued', 'dispatching', 'delivered'].includes(job.status)) continue;
