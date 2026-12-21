@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {ROOT} from '../../src/compat/compatibility.mjs';
 import {sourcePath} from '../../src/lib/paths.mjs';
-import {findShared,publish,prune,sharedIds} from '../../src/compat/shared-packages.mjs';
+import {findShared,prune} from '../../src/compat/shared-packages.mjs';
 import {fetchUnknownBuilds,pruneDue} from '../../src/compat/update-watch.mjs';
 
 const canonical=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);
@@ -33,25 +33,6 @@ test('a remote profile is used only for the exact build and only with this check
   const revoked=remote({'compat/catalog.json':{schemaVersion:1,profiles:['compat/codex/seed.json'],revoked:['codex:'+seed.id]},'compat/codex/seed.json':seed});
   assert.equal((await findShared('codex',seed.hashes,{readRemote:revoked})).status,'missing');
   await assert.rejects(findShared('codex',null,{readRemote}),{code:'BUILD_UNREADABLE'});
-});
-
-test('publishing writes the active local profile into the catalog once, and only if the adapter bytes match',async()=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'compat-publish-'));
-  try{
-    fs.mkdirSync(path.join(root,'compat'));
-    fs.writeFileSync(path.join(root,'compat/catalog.json'),JSON.stringify({schemaVersion:1,profiles:[]}));
-    for(const name of seed.adapterFiles)fs.copyFileSync(sourcePath(ROOT,name),path.join(root,name));
-    const local={...seed,id:'codex-local-caps'},stale={...seed,id:'claude-local',app:'claude',adapterDigest:'0'.repeat(64)};
-    const manager={state:()=>({apps:{codex:{profileId:local.id},claude:{profileId:stale.id}}}),
-      profiles:()=>[{profile:local,adapterRoot:'elsewhere'},{profile:stale,adapterRoot:'elsewhere'}]};
-    const first=publish(manager,{root});
-    assert.deepEqual(first.results.map(r=>r.status),['published','adapter-differs']);
-    assert.deepEqual(first.files,['compat/codex/codex-local-caps.json','compat/catalog.json']);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,'compat/codex/codex-local-caps.json'),'utf8')),local);
-    assert.ok(sharedIds(root).has('codex:codex-local-caps'));
-    assert.deepEqual(publish(manager,{root,app:'codex'}).results.map(r=>r.status),['shared']);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(root,'compat/catalog.json'),'utf8')).profiles.length,1);
-  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
 test('pruning keeps what is active, previous, leased or new and removes the rest, lists first',async()=>{

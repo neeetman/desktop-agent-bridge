@@ -105,7 +105,7 @@ const FILTERS = [["", "全部"], ["pending", "待处理"], ["delivered", "已投
 const PAGES = {
   messages: ["消息台账", "全部投递记录：筛选、复核记录与删除"],
   relay: ["多机", "经公网中继连接的其他机器与暴露清单"],
-  compat: ["适配", "桌面构建与适配包：从仓库获取、验收与共享"],
+  compat: ["适配", "桌面构建与适配包：从 GitHub 获取或验收"],
   health: ["健康", "应用诊断、健康探测与后台服务"],
   setup: ["接入", "各应用的 MCP 配置与 desktop-bridge skill"],
   settings: ["设置", "外观与启动偏好"],
@@ -210,8 +210,8 @@ function diagnose(id) {
     return { tone: "bad", label: "未知构建", steps, issue: {
       tone: "bad", title: "未知构建：版本 " + version(row) + " 没有可用的适配包", raw: true,
       lines: [esc(CODES[code] ?? row?.error ?? code), "<code>" + esc(code) + "</code>" + (row?.error ? " " + esc(row.error) : "")],
-      next: "控制台每 30 分钟会从仓库查找其他机器验收过的同版本适配包；仓库里没有时，运行验收。",
-      actions: [{ label: "从仓库获取", kind: "fetch" }, { ...goCertify, label: "开始验收" }] } };
+      next: "控制台每 30 分钟会从 GitHub 查找这个版本的适配包；GitHub 上没有时，运行验收。",
+      actions: [{ label: "从 GitHub 获取", kind: "fetch" }, { ...goCertify, label: "开始验收" }] } };
   }
   if (row?.transition) {
     return { tone: "info", label: "切换适配包中", steps, issue: { tone: "info", title: "正在切换到 " + (row.transition.to ?? "新适配包"),
@@ -238,7 +238,7 @@ function diagnose(id) {
     return { tone: mon.state === "attachment_error" ? "bad" : "warn", label: mon.state === "attachment_error" ? "附着失败" : "已匹配 · 未附着", steps, issue: {
       tone: mon.state === "attachment_error" ? "bad" : "warn", title: "附着被阻止：" + (CODES[code] ?? code),
       lines: ["<code>" + esc(code) + "</code> " + esc(mon.error ?? "")], raw: true,
-      next: code === "IDENTITY_MISMATCH" ? "桌面可能刚更新。从仓库获取适配包或重新验收。" : "空闲时检查连接；仍失败时到「健康」页查看服务状态。",
+      next: code === "IDENTITY_MISMATCH" ? "桌面可能刚更新。从 GitHub 获取适配包或重新验收。" : "空闲时检查连接；仍失败时到「健康」页查看服务状态。",
       actions: code === "IDENTITY_MISMATCH" ? [goCertify, probe] : [probe, { label: "查看健康", kind: "health" }] } };
   }
   if (monitorWaiting) {
@@ -611,16 +611,14 @@ function renderCompat() {
   const openWorkers = new Set([...$("packages").querySelectorAll("details.workers[open]")].map((e) => e.closest("[data-card]").dataset.card));
   $("packages").innerHTML = ids.map((id) => {
     const row = snap.apps[id] ?? {}, d = diagnose(id), cert = snap.certifications?.[id];
-    const current = (snap.profiles ?? []).find((p) => p.app === id && p.id === row.profileId);
     const button = (action, title) => '<button data-kind="' + action + '" data-app="' + esc(id) + '" class="secondary"' + (locked() ? " disabled" : "") + ">" + title + "</button>";
     // One line for the package in use; the rest only when something needs doing.
     const line = row.profileId ? '<p class="package-line"><span>适配包</span><code title="' + esc(row.profileId) + '">' + esc(row.profileId) + "</code>" +
-      (current ? (current.shared ? badge("ok", "已在仓库") : badge("warn", "仅本机")) : "") + "</p>" : "";
-    const share = current && !current.shared ? '<div class="compat-actions"><span class="muted small">这个版本只在本机验收过。共享后，其他机器遇到同一版本会直接获取。</span>' + button("publish", "共享到仓库") + "</div>" : "";
+      "</p>" : "";
     return '<article class="app-card compat-card ' + d.tone + '" data-card="' + esc(id) + '"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + esc(version(row)) + "</small></div>" + badge(d.tone, d.label) + "</div>" +
       line + issueHtml(id, d.issue) + workerSummary(id, true) + capsHtml(id) +
       (cert?.cleanup?.manualCleanupRequired ? '<p class="workers">最近验收的测试会话未自动归档（' + esc(cert.cleanup.hint || "当前构建未验证归档能力或归档跳过") + "），请手动归档清理：<code>" + esc((cert.cleanup.threadIds ?? []).join(", ")) + "</code></p>" : "") +
-      share + "</article>";
+      "</article>";
   }).join("") + gated.map((id) => appCard(id).replace("</article>", '<p class="workers">' + esc(appName(id)) + " 不使用适配包：每次连接前实时探测原生接口契约，上方列出各项检查。</p></article>")).join("") ||
     '<p class="empty">没有检测到桌面应用</p>';
   for (const id of openWorkers) $("packages").querySelector('[data-card="' + id + '"] details.workers')?.setAttribute("open", "");

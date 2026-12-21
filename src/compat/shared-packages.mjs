@@ -1,9 +1,9 @@
-// Compatibility packages travel through the repository. A build certified on one
-// machine is published under compat/ and committed; any other checkout of the same
-// repository finds it on its remote when it meets that exact build. Only data comes
-// from the remote: a fetched profile must name the adapter bytes this checkout
-// already has, so a fetch never brings new code. Newer adapter code arrives only
-// with a normal git pull.
+// Compatibility packages come from the project's GitHub repository: the maintained
+// catalog under compat/ on its main branch. A machine that meets an unknown build looks
+// there for that exact build. Only data comes from the remote: a fetched profile must
+// name the adapter bytes this checkout already has, so a fetch never brings new code.
+// Newer adapter code arrives only with a normal git pull. Packages validated on a
+// machine stay on that machine.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,36 +24,6 @@ const LOCAL_LISTS=['imports.json','history.json','imports-v2.json','history-v2.j
 export const PRUNE_GRACE_MS=24*3600000;
 
 const sameHashes=(a,b)=>!!a&&!!b&&Object.keys(a).length===Object.keys(b).length&&Object.entries(a).every(([key,value])=>b[key]===value);
-const catalogFile=root=>path.join(root,'compat/catalog.json');
-
-/** app:id of every profile committed to this checkout's catalog. */
-export function sharedIds(root=ROOT){
-  const catalog=readJson(catalogFile(root),{profiles:[]});
-  return new Set(catalog.profiles.filter(name=>PROFILE_PATH.test(name)).flatMap(name=>{const p=readJson(path.join(root,name),null);return p?[p.app+':'+p.id]:[];}));
-}
-
-/** Write the profiles in use on this machine into compat/ so they can be committed. */
-export function publish(manager,{app,root=ROOT}={}){
-  const state=manager.state(),rows=manager.profiles(),results=[];
-  const catalog=readJson(catalogFile(root));
-  for(const name of app?[app]:APPS){
-    const id=state.apps[name]?.profileId;
-    if(!id){results.push({app:name,status:'none'});continue;}
-    const row=rows.find(r=>r.profile.app===name&&r.profile.id===id);
-    if(!row||row.profile.revoked){results.push({app:name,profileId:id,status:'unavailable'});continue;}
-    if(sharedIds(root).has(name+':'+id)){results.push({app:name,profileId:id,status:'shared'});continue;}
-    // The committed profile is checked against the repository's adapter files.
-    if(adapterDigest(root,row.profile.adapterFiles)!==row.profile.adapterDigest){results.push({app:name,profileId:id,status:'adapter-differs'});continue;}
-    const relative=`compat/${name}/${id}.json`;
-    if(!PROFILE_PATH.test(relative))throw compatError('INVALID_PROFILE','Unsafe profile ID');
-    fs.mkdirSync(path.dirname(path.join(root,relative)),{recursive:true});
-    fs.writeFileSync(path.join(root,relative),JSON.stringify(row.profile,null,2)+'\n');
-    if(!catalog.profiles.includes(relative))catalog.profiles.push(relative);
-    results.push({app:name,profileId:id,status:'published',file:relative});
-  }
-  if(results.some(r=>r.status==='published'))fs.writeFileSync(catalogFile(root),JSON.stringify(catalog,null,2)+'\n');
-  return {results,files:results.filter(r=>r.file).map(r=>r.file).concat(results.some(r=>r.file)?['compat/catalog.json']:[])};
-}
 
 async function git(root,args,{timeout=60000,maxBuffer=4*1024*1024}={}){
   try{return (await run('git',['-C',root,...args],{windowsHide:true,timeout,maxBuffer,encoding:'buffer'})).stdout;}

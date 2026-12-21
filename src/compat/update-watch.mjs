@@ -135,7 +135,7 @@ export function pruneDue(prefs, now, policy = FETCH_POLICY) {
 }
 
 /**
- * Before any certification, look in the repository for a package of each unknown
+ * Before any certification, look on GitHub for a package of each unknown
  * build. One look per build every 30 minutes; the person is told once per build.
  * deps: doctor() -> {apps}, fetchShared(app) -> {status, profileId}, activate(app, id),
  *       notify(title, body), save(prefs), now(), certifying (automatic certification on)
@@ -157,7 +157,7 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
       try {
         await deps.activate(app, result.profileId);
         prefs.fetches[key] = { ...record, status: "found", profileId: result.profileId, done: true };
-        deps.notify(`${name} 新版本已从仓库获取适配包`, `${result.profileId}，空闲时生效。`);
+        deps.notify(`${name} 新版本已从 GitHub 获取适配包`, `${result.profileId}，空闲时生效。`);
       } catch (e) {
         prefs.fetches[key] = { ...record, status: "activation-failed", profileId: result.profileId, error: e.message, done: true };
         deps.notify(`${name} 适配包已获取，但激活失败`, e.message.slice(0, 200));
@@ -166,8 +166,8 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
       prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false };
       if (!prefs.fetches[key].notified) {
         prefs.fetches[key].notified = true;
-        if (result.status === "needs-update") deps.notify(`${name} 新版本需要先更新本机代码`, "仓库里已有这个版本的适配包，但它对应的适配代码比本机新。git pull 后自动生效。");
-        else if (result.status === "missing") deps.notify(`${name} 新版本还没有适配包`, deps.certifying ? "仓库里没有，将自动验收。" : "仓库里没有。到「适配」页开始验收；通过后可共享到仓库。");
+        if (result.status === "needs-update") deps.notify(`${name} 新版本需要先更新本机代码`, "GitHub 上已有这个版本的适配包，但它对应的适配代码比本机新。git pull 后自动生效。");
+        else if (result.status === "missing") deps.notify(`${name} 新版本还没有适配包`, deps.certifying ? "GitHub 上没有，将自动验收。" : "GitHub 上没有。到「适配」页开始验收。");
       }
     }
     deps.save(prefs);

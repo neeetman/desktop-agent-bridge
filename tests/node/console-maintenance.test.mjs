@@ -62,7 +62,7 @@ test('background maintenance is visible and disables conflicting console control
   const context={document:{hidden:false,getElementById:element,querySelector:element,querySelectorAll:()=>[],addEventListener(){}},
     setInterval(){},setTimeout(){},clearTimeout(){},window:{scrollTo(){},bridge:{
       loginStartup:async()=>false,onMaximized(){},windowAction:async()=>false,theme:async()=>({}),
-      queue:async()=>({messages:[]}),desktops:async()=>({apps:{codex:{phase:'attached',profileId:'codex-test',capabilities:['read']}},profiles:[{id:'codex-test',app:'codex',shared:false}]}),
+      queue:async()=>({messages:[]}),desktops:async()=>({apps:{codex:{phase:'blocked',code:'BUILD_UNSUPPORTED',runningBuild:{pid:1}}},profiles:[]}),
       canaryWatch:async()=>({enabled:true,attempts:{}}),maintenance:async()=>operation,
     }}};
   vm.runInNewContext(fs.readFileSync(new URL('renderer.js',consoleRoot),'utf8')+

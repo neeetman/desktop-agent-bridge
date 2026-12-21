@@ -252,8 +252,8 @@ async function checkUnknown() {
     const {watchUnknownBuilds,watchMcpGap,fetchUnknownBuilds,pruneDue}=await compatModule("update-watch.mjs");
     const {atomicJson,readJson}=await compatModule("compatibility.mjs");
     const save=value=>atomicJson(watchFile,value);
-    // A build another machine already certified comes from the repository, whether
-    // or not automatic certification is on. Certification runs only for the rest.
+    // A build with a package on GitHub is fetched whether or not automatic
+    // certification is on. Certification runs only for the rest.
     const fetched=await fetchUnknownBuilds(prefs,{
       // The page's own refresh already ran doctor; reuse it rather than a second inventory.
       doctor:async()=>lastSnapshot?{apps:lastSnapshot.apps}:cli("doctor"),
@@ -321,7 +321,7 @@ function confirm(title, detail) {
 async function update(action, value) {
   const desktop = checkedApp(value);
   beginMaintenance(({
-    probe: "检查 " + desktop + " 连接", fetch: "从仓库获取 " + desktop + " 适配包", publish: "共享适配包到仓库",
+    probe: "检查 " + desktop + " 连接", fetch: "从 GitHub 获取 " + desktop + " 适配包",
   })[action] || "处理适配包");
   try {
     if (action === "probe") {
@@ -331,17 +331,10 @@ async function update(action, value) {
     if (action === "fetch") {
       const result = await cli("compat", "fetch", "--app", desktop);
       if (result.status === "supported") return "当前版本已有适配包。";
-      if (result.status === "missing") return "仓库里还没有这个版本的适配包，需要验收。";
-      if (result.status === "needs-update") return "仓库里有这个版本的适配包，但对应的适配代码比本机新。先 git pull 更新本机代码。";
+      if (result.status === "missing") return "GitHub 上还没有这个版本的适配包，需要验收。";
+      if (result.status === "needs-update") return "GitHub 上有这个版本的适配包，但对应的适配代码比本机新。先 git pull 更新本机代码。";
       await activateWhenIdle(desktop, result.profileId);
-      return "已从仓库获取 " + result.profileId + "，空闲时生效。";
-    }
-    if (action === "publish") {
-      const result = await cli("compat", "publish");
-      const done = result.results.filter((r) => r.status === "published");
-      const differs = result.results.filter((r) => r.status === "adapter-differs").map((r) => r.app);
-      return (done.length ? "已写入 " + result.files.join("、") + "。提交并推送后，其他机器遇到同一版本会自动获取。" : "当前适配包都已在仓库里。") +
-        (differs.length ? " " + differs.join("、") + " 的适配代码与仓库不同，不能共享。" : "");
+      return "已从 GitHub 获取 " + result.profileId + "，空闲时生效。";
     }
     throw Error("Unknown operation");
   } finally { updating = null; }
@@ -506,7 +499,7 @@ handlers["certify"] = async (app)=>{
     const cleanupNote=manualApps.length?"注意："+manualApps.join("、")+" 的测试会话未自动归档（未验证 archive 能力或归档跳过），请手动清理。":"本次创建的测试会话已自动归档。";
     await cli("compat","import",result.package);
     await activateWhenIdle(app,result.profileId);
-    return "已验证并导入 "+result.profileId+"（"+summary+"），空闲时生效。"+cleanupNote+"可用「共享到仓库」让其他机器直接获取。报告 "+result.report;
+    return "已验证并导入 "+result.profileId+"（"+summary+"），空闲时生效。"+cleanupNote+"报告 "+result.report;
   } finally {updating=null;}
 };
 // MCP + skill setup. Every config write happens in scripts/install/setup-apps.py, run
