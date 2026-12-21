@@ -153,13 +153,30 @@ class Setup(unittest.TestCase):
         result = app_setup.apply(ROOT, self.home, self.codex, self.node, preview['planId'], env={}, runtime=self.runtime)
         self.assertEqual(result['status']['changes'], [])
         self.assertEqual({app: row['mcp']['state'] for app, row in result['status']['apps'].items()},
-                         {'codex': 'current', 'claude': 'current', 'antigravity': 'not-installed', 'deepseek': 'not-applicable'})
+                         {'codex': 'current', 'claude': 'current', 'antigravity': 'not-installed', 'deepseek': 'not-installed'})
         self.assertEqual({app: row['skill']['state'] for app, row in result['status']['apps'].items()},
                          {'codex': 'current', 'claude': 'current', 'deepseek': 'current', 'antigravity': 'missing'})
         data = tomllib.loads((self.codex / 'config.toml').read_text(encoding='utf8'))
         self.assertEqual(data['mcp_servers']['desktop-bridge']['tools']['bridge_ack'], {'approval_mode': 'approve'})
         self.assertTrue(Path(result['results']['mcp']['backupDirectory'], 'codex-config.toml').exists())
         self.assertEqual(bridge_skill.status(self.home / '.claude/skills/desktop-bridge', bridge_skill.skill_revision(ROOT))['state'], 'current')
+
+    def test_an_outdated_deepseek_plugin_is_reported_and_planned(self):
+        import deepseek_profile
+        profile = self.home / '.dsh' / 'profiles' / 'desktop' / 'cordis.patch.yml'
+        profile.parent.mkdir(parents=True)
+        entry = '# desktop-session-bridge managed entry\n- insert:\n    - {"id": "desktop-session-bridge-%s", "name": "x"}\n'
+        profile.write_text('foo: 1\n' + entry % ('0' * 16), encoding='utf8')
+        current = deepseek_profile.plugin_revision(ROOT)
+        result = app_setup.plan(ROOT, self.home, self.codex, self.node, env={})
+        self.assertEqual(result['apps']['deepseek']['mcp']['state'], 'outdated')
+        self.assertEqual(result['apps']['deepseek']['mcp']['configuredRevision'], '0' * 16)
+        change = next(c for c in result['changes'] if c['kind'] == 'deepseek-plugin')
+        self.assertEqual((change['installedRevision'], change['revision']), ('0' * 16, current))
+        profile.write_text('foo: 1\n' + entry % current, encoding='utf8')
+        result = app_setup.plan(ROOT, self.home, self.codex, self.node, env={})
+        self.assertEqual(result['apps']['deepseek']['mcp']['state'], 'current')
+        self.assertFalse(any(c['kind'] == 'deepseek-plugin' for c in result['changes']))
 
     def test_antigravity_plugin_is_refreshed_with_its_hook_setting(self):
         _, antigravity = app_setup._installers(ROOT)

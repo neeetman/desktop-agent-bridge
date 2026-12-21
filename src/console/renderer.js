@@ -702,6 +702,7 @@ const CHANGE_TITLES = {
   "mcp-config": (c) => appName(c.app) + " MCP 配置",
   "cc-switch": () => "cc-switch 登记",
   "antigravity-plugin": () => "Antigravity 插件（MCP 与 skill）",
+  "deepseek-plugin": () => "DeepSeek Harness 插件（桥接工具）",
   skill: (c) => "desktop-bridge skill · " + (SKILL_TARGETS[c.target] ?? c.target),
 };
 function setupPending(plan) {

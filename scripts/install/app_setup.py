@@ -11,6 +11,8 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import bridge_skill
@@ -120,8 +122,21 @@ def plan(root, home, codex_home, default_node, env=None):
     else:
         apps['antigravity'] = {'mcp': {'file': str(plugin), 'state': 'not-installed', 'configuredRevision': None,
                                        'currentRevision': current}}
-    # DeepSeek Harness loads the bridge as a Harness plugin (install-deepseek-plugin.py), not as MCP.
-    apps['deepseek'] = {'mcp': {'state': 'not-applicable', 'configuredRevision': None, 'currentRevision': current}}
+    # DeepSeek Harness loads the bridge as a Harness plugin (install-deepseek-plugin.py), not as MCP:
+    # a self-contained copy of the tool catalog, so it falls behind until that copy is reinstalled.
+    deepseek_profile = _load(root, 'deepseek_profile.py', 'bridge_deepseek_profile')
+    profile = home / '.dsh' / 'profiles' / 'desktop' / 'cordis.patch.yml'
+    plugin_current = deepseek_profile.plugin_revision(root)
+    try:
+        installed = deepseek_profile.installed_revision(profile.read_text(encoding='utf-8-sig')) if profile.exists() else None
+        state = 'not-installed' if not installed else 'current' if installed == plugin_current else 'outdated'
+        apps['deepseek'] = {'mcp': {'file': str(profile), 'state': state, 'configuredRevision': installed, 'currentRevision': plugin_current}}
+        if state == 'outdated':
+            changes.append({'kind': 'deepseek-plugin', 'app': 'deepseek', 'path': str(profile), 'installedRevision': installed, 'revision': plugin_current,
+                            'summary': f'DeepSeek Harness 插件 {installed} → {plugin_current}。只在 DeepSeek 没有会话在运行时重新加载；原配置先备份。'})
+    except (OSError, ValueError) as error:
+        apps['deepseek'] = {'mcp': {'file': str(profile), 'state': 'unreadable', 'error': str(error), 'configuredRevision': None, 'currentRevision': plugin_current}}
+        errors.append(f'DeepSeek profile: {error}')
 
     for app in APPS:
         target = bridge_skill.APP_TARGET[app]
@@ -161,6 +176,14 @@ def apply(root, home, codex_home, default_node, plan_id, env=None, runtime=None)
     plugin = next((change for change in proposal['changes'] if change['kind'] == 'antigravity-plugin'), None)
     if plugin:
         results['antigravity'] = antigravity.install(root, home, plugin['node'], plugin['identityHook'], runtime / 'antigravity')
+    if any(change['kind'] == 'deepseek-plugin' for change in proposal['changes']):
+        # The installer refuses while a DeepSeek session is running; it reads the profile under home.
+        script = root / 'scripts' / 'install' / 'install-deepseek-plugin.py'
+        child_env = {**os.environ, 'USERPROFILE': str(home), 'HOME': str(home)}
+        done = subprocess.run([sys.executable, str(script), '--reload'], capture_output=True, text=True, encoding='utf-8', env=child_env, timeout=60)
+        if done.returncode != 0:
+            raise RuntimeError('DeepSeek plugin: ' + ((done.stderr or done.stdout).strip().splitlines() or ['failed'])[-1])
+        results['deepseek'] = json.loads(done.stdout.strip().splitlines()[-1])
     targets = [change['target'] for change in proposal['changes'] if change['kind'] == 'skill']
     if targets:
         results['skill'] = bridge_skill.install(root, home, targets, env, runtime)
