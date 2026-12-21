@@ -87,3 +87,23 @@ test('Claude thread lists carry the server id of a chat that has one, for links 
   const { threads } = await tools.call('list_threads', { limit: 10 });
   assert.deepEqual(threads.map(t => [t.id, t.linkId]), [['local_a', 'session_01A3wQJM8KznnUFvLyZeuakV'], ['local_b', undefined], ['local_c', undefined]]);
 });
+
+test('an idle Claude chat whose last turn ends on a plain-text question waits for its person', async () => {
+  const tools = new ClaudeTools(); const tails = [];
+  const said = (...lines) => ({ messages: [{ type: 'user', message: { content: 'go' } }, { type: 'assistant', message: { content: [{ type: 'text', text: lines.join('\n') }] } }, { type: 'result' }] });
+  const transcripts = { local_q: said('PR 已开好。', '', '**需要你决定：现在就合并吗？**'), local_s: said('修好后我再告诉你。'), local_r: said('要合并吗？') };
+  tools.native.request = async (method, args) => {
+    if (method === 'getTranscriptTail') { tails.push(args[0]); return transcripts[args[0]]; }
+    return { sessions: [
+      { sessionId: 'local_q', cwd: 'D:/w', lastActivityAt: 3, postTurnSummary: { status_category: 'review_ready', summarizes_uuid: 'u1' } },
+      { sessionId: 'local_s', cwd: 'D:/w', lastActivityAt: 2, postTurnSummary: { status_category: 'review_ready', summarizes_uuid: 'u2' } },
+      { sessionId: 'local_r', cwd: 'D:/w', lastActivityAt: 1, turnRunning: true, postTurnSummary: { status_category: 'review_ready', summarizes_uuid: 'u3' } },
+      { sessionId: 'local_c', cwd: 'D:/w', lastActivityAt: 0, postTurnSummary: { status_category: 'completed' } },
+    ] };
+  };
+  const first = await tools.call('list_threads', { limit: 10 });
+  assert.deepEqual(first.threads.map(t => [t.id, t.awaiting?.question]), [['local_q', '需要你决定：现在就合并吗？'], ['local_s', undefined], ['local_r', undefined], ['local_c', undefined]]);
+  assert.deepEqual(tails, ['local_q', 'local_s'], 'only idle review_ready chats are read');
+  await tools.call('list_threads', { limit: 10 });
+  assert.equal(tails.length, 2, 'a turn is read once');
+});

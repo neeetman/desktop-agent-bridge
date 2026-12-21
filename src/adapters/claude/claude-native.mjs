@@ -39,6 +39,16 @@ export function claudeAwaiting(session) {
 
 const SERVER_SESSION = /^session_\w{6,120}$/;
 
+// A turn that ends on a question in plain text, with no buttons, leaves no answer box: Claude files
+// it as review_ready. Its last line is the question when it ends with a question mark.
+export function closingQuestion(messages) {
+  const last = [...(messages ?? [])].reverse().find(row => row?.type === 'assistant' && Array.isArray(row.message?.content) && row.message.content.some(item => item?.type === 'text'));
+  const text = last?.message.content.filter(item => item?.type === 'text').map(item => item.text).join('\n') ?? '';
+  const line = text.split(/\r?\n/).map(row => row.replace(/[*_`#>]+/g, '').trim()).filter(Boolean).at(-1);
+  return line && /[?？]$/.test(line) ? clip(line) : undefined;
+}
+const QUESTION_LOOKUPS = 6;
+
 export class ClaudeNative {
   constructor(connectionFile = fileURLToPath(projectURL("runtime/claude-relay/connection.json"))) {
     this.connectionFile = connectionFile;
@@ -136,7 +146,26 @@ export class ClaudeTools {
   provider = 'claude';
   transport = 'claude-desktop-native-main-renderer-rpc';
   callerThread = 'claude-desktop-native-controller';
-  constructor(connectionFile) { this.native = new ClaudeNative(connectionFile); }
+  constructor(connectionFile) { this.native = new ClaudeNative(connectionFile); this.questions = new Map(); }
+  // The closing question of idle review_ready chats, read from their last turn; cached per turn.
+  async closingQuestions(sessions) {
+    const wanted = sessions.filter(x => !x.turnRunning && !x.isRunning && !claudeAwaiting(x) && x.postTurnSummary?.status_category === 'review_ready');
+    const found = new Map();
+    let lookups = 0;
+    for (const session of wanted) {
+      const turn = session.postTurnSummary.summarizes_uuid ?? String(session.lastActivityAt);
+      const cached = this.questions.get(session.sessionId);
+      if (cached?.turn === turn) { if (cached.question) found.set(session.sessionId, cached.question); continue; }
+      if (lookups++ >= QUESTION_LOOKUPS) continue;
+      try {
+        const question = closingQuestion((await this.native.request('getTranscriptTail', [session.sessionId, 30]))?.messages);
+        this.questions.set(session.sessionId, { turn, question });
+        if (question) found.set(session.sessionId, question);
+      } catch {}
+    }
+    for (const id of this.questions.keys()) if (!sessions.some(x => x.sessionId === id)) this.questions.delete(id);
+    return found;
+  }
   async preflightDispatch(){await withCapability('claude','send',async()=>{});}
   // Peer inputs from the router. A build validated for peerSend gets Claude's native
   // cross-session card; without it (or before any delivery began) the user-input path stays.
@@ -194,7 +223,10 @@ export class ClaudeTools {
       }
       case 'list_threads': {
         const result = await this.native.request('getSessionList');
-        return { defaultKind: 'claude', pinnedThreads: [], threads: result.sessions.filter(x => !x.isArchived).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, args.limit ?? 50).map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt, ...(claudeAwaiting(x) ? { awaiting: claudeAwaiting(x) } : {}),
+        const listed = result.sessions.filter(x => !x.isArchived).sort((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, args.limit ?? 50);
+        const questions = await this.closingQuestions(listed);
+        const awaiting = x => claudeAwaiting(x) ?? (questions.has(x.sessionId) ? { kind: 'input', question: questions.get(x.sessionId) } : null);
+        return { defaultKind: 'claude', pinnedThreads: [], threads: listed.map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt, ...(awaiting(x) ? { awaiting: awaiting(x) } : {}),
           // The server id of a chat that has one: Claude's own links find the local chat from it.
           ...(typeof x.bridgeSessionId === 'string' && SERVER_SESSION.test(x.bridgeSessionId) ? { linkId: x.bridgeSessionId } : {}) })) };
       }

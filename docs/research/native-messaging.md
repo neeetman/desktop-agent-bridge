@@ -252,6 +252,7 @@ DeepSeek 不在本次范围内。
 | `postTurnSummary` | 轮次结束后的摘要视图：`title`、`description`、`status_category`、`status_detail`、`recent_action`、`needs_action`、`summarizes_uuid`，以及 `asks_user`、`goes_on` | 宿主在轮次结束后生成的摘要，再合并 `turnWrapUp`（见 7.2） |
 | `answerBox`、`answerBoxPending` | 轮次结尾的提问框：`afterUuid`、`recap`、`ask`（问题）、`actions[].label`（按钮）。来自 `wrap_up` 或宿主补生成（见 7.2）；下一轮运行时仍保留，所以只在会话不在运行时算作等人 | `getSession` 的详情视图；19.39161.4.0 起 `getSessionList` 也带 |
 | `standingAsk`、`unansweredAsk` | 宿主记下的“还挂着的提问” | 语义没有逐一核实，先不依赖 |
+| `postTurnSummary.status_category` 为 `review_ready` | 轮次已结束，等人查看。宿主在回合没有 `asksUser` 时会把 `blocked`、`need_input` 也改成它，所以用纯文字提问、不带按钮结束的回合也是它 | 适配器对不在运行、没有提问框的这类会话读一次最后一轮（`getTranscriptTail`，每轮只读一次），最后一行以问号结尾才算等人作答，问题就是那一行 |
 
 渲染器侧栏标记（`awaiting` 对应 `needs_input`，另有 `error`→`failed`、`running`→`working`、`ready`→`unread`、`idle`）是这样推出来的：
 

@@ -17,8 +17,9 @@ const NODE_ID = /^n_[a-z2-7]{26}$/, CONTROLLER_ID = /^c_[a-z2-7]{26}$/;
 // Controller actions this node executes (docs/multi-node-relay.md §11.4, P2a). The rest answer UNSUPPORTED_ACTION.
 export const P2A_ACTIONS = Object.freeze(['message.archive', 'message.delete', 'thread.protect', 'thread.unprotect', 'exposure.update', 'link.pause', 'link.resume']);
 // §12.1 state slot bounds.
-// A desktop service answered that the chat is not there (a 4xx), as opposed to not answering.
-const answeredMissing = failure => Number.isInteger(failure?.status) && failure.status >= 400 && failure.status < 500;
+// A desktop service answered that the chat is not there (404), as opposed to not answering. Other
+// 4xx (a token being rotated, rate limits) say nothing about the chat either.
+const answeredMissing = failure => failure?.status === 404;
 
 export const STATE_LIMITS = Object.freeze({ maxItems: 50, maxQuestionChars: 500, maxErrorChars: 300, maxBytes: 40 * 1024, attentionDays: 7 });
 const APPS = ['codex', 'claude', 'deepseek', 'antigravity'];

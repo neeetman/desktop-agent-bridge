@@ -407,7 +407,7 @@ queued → relayed → accepted → delivered → consumed → replied
 ```
 
 - 不在清单中的会话，对远程节点既不可见也不可投递，返回 `RECIPIENT_NOT_EXPOSED`（不泄露该会话是否存在）。
-- 只有本机桌面服务明确答复会话不存在（4xx）或规则不允许时才回 `RECIPIENT_NOT_EXPOSED`。服务忙、超时或出错（5xx、没有答复）说明不了是否共享：消息留在中继，由 relay-link 稍后重试，直到信封过期；读取请求这时回 `APP_UNAVAILABLE`。
+- 只有本机桌面服务明确答复会话不存在（404）或规则不允许时才回 `RECIPIENT_NOT_EXPOSED`。服务忙、超时、出错或拒绝查询（其他 4xx、5xx、没有答复）说明不了是否共享：消息留在中继，由 relay-link 稍后重试，直到信封过期；读取请求这时回 `APP_UNAVAILABLE`。
 - `allow` 可取 `list`（出现在对方的 `bridge_list_threads` 结果里）、`read`（对方可用 `bridge_read_thread` 读取最近的轮次）、`message`（对方可投递消息）。
 - 跨机读取最多返回 20 轮（默认 5 轮）；每个字符串超过 8000 字符会被截断，总大小超过 96 KiB 时从最旧的轮次开始丢弃；最新一轮本身就放不下时，保留这一轮里最新的条目，较早的条目丢弃并在该轮记 `droppedEarlierItems`。结果里用 `truncated`、`truncatedStrings`、`droppedItems` 和 `hasMore` 标明。每一轮保持原生顺序，包含这一轮的全部回复，读最新回复时看该轮 `items` 的末尾。没暴露和不存在一律返回 `THREAD_NOT_EXPOSED`。
 - 受保护会话（`runtime/router/protected-threads.json`）永远不暴露，无论清单怎么写。
