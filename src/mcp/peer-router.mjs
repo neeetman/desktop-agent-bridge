@@ -356,8 +356,20 @@ export class PeerRouter {
     if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
     await this.validateRecipient(decision.from, { kind: 'decision_answer' });
     if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
-    const message = this.prepareMessage({ from: input.from, to: decision.from, text: `已选择「${input.answer}」。${input.context ? ` ${input.context}` : ''}\n请继续原任务。`, decisionId: decision.id, messageId: `decision-answer:${decision.id}`, expectReply: false }, 'decision_answer');
+    // A reopened decision (its earlier answer never reached the desktop) answers under a new message ID.
+    const attempt = decision.reopenCount ? `:${decision.reopenCount}` : '';
+    const message = this.prepareMessage({ from: input.from, to: decision.from, text: `已选择「${input.answer}」。${input.context ? ` ${input.context}` : ''}\n请继续原任务。`, decisionId: decision.id, messageId: `decision-answer:${decision.id}${attempt}`, expectReply: false }, 'decision_answer');
     decision.answer = input.answer; decision.answerMessageId = message.id; decision.status = 'answered'; decision.answeredAt = new Date().toISOString(); this.commitQueue(); return decision;
+  }
+  // The desktop confirmed that it refused the answer before sending it and kept its own
+  // callback open. Reopen the peer decision too, so its recipient can answer again; the
+  // failed answer itself is never sent again automatically.
+  reopenDecision(message,task){
+    const decision=this.state.decisions[message.decisionId];
+    if(!decision||decision.status!=='answered'||decision.answerMessageId!==message.id)return;
+    decision.status='pending';decision.reopenCount=(decision.reopenCount??0)+1;
+    decision.lastUndelivered={answer:decision.answer,messageId:message.id,error:task.error??null,at:new Date().toISOString()};
+    delete decision.answer;delete decision.answerMessageId;delete decision.answeredAt;
   }
   // Apps with the current desktop-bridge skill read the guide from the skill.
   // Others (skill missing, outdated or edited) get the fallback guide file line.
@@ -476,6 +488,7 @@ export class PeerRouter {
       }
       job.taskId = task.id;job.status = ['unknown', 'failed'].includes(task.status) ? task.status : 'delivered';
       if(job.status!=='delivered'){job.error=task.error??null;job.errorCode=task.errorCode??null;}
+      if(message.kind==='decision_answer'&&job.resumeDecisionId&&task.status==='failed'&&task.dispatchOutcome==='not-started')this.reopenDecision(message,task);
       if(!message.replyMessageId)message.status=message.consumption?.acknowledgedAt?'consumed':job.status;
       if(job.status==='delivered')message.deliveredAt = new Date().toISOString();this.save();
       delete job.lastError;delete job.lastErrorCode;delete job.blockedByUpdate;delete job.faultSince;delete job.faultCount;this.save();
