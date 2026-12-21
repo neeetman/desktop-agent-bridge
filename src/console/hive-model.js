@@ -218,8 +218,12 @@
 
   // Camera: a centre in world units and a zoom k (screen px per world unit).
   const K_MIN = 0.3, K_MAX = 2.4;
+  const FIT_MAX = 1.15, FIT_FILL = { x: 0.68, y: 0.62 };
+  // "Show all": the machines take about two thirds of the width and leave room round them,
+  // and a small board is not blown up past FIT_MAX.
   function fit(bounds, w, h, pad = 40) {
-    const k = clamp(Math.min((w - pad * 2) / Math.max(1, bounds.x1 - bounds.x0), (h - pad * 2) / Math.max(1, bounds.y1 - bounds.y0)), K_MIN, 1.25);
+    const bw = Math.max(1, bounds.x1 - bounds.x0), bh = Math.max(1, bounds.y1 - bounds.y0);
+    const k = clamp(Math.min((w - pad * 2) / bw, (h - pad * 2) / bh, (w * FIT_FILL.x) / bw, (h * FIT_FILL.y) / bh), K_MIN, FIT_MAX);
     return { x: (bounds.x0 + bounds.x1) / 2, y: (bounds.y0 + bounds.y1) / 2, k };
   }
   // The view may run past the board by a margin, no further; a board that fits stays centred.
