@@ -232,7 +232,7 @@ test('relay status reads local files without the router and hides the identity s
 
 test('opening a chat uses a link its app brings to the front, launched by the shell protocol handler', async () => {
   const core = require(path.join(consoleDir, 'console-core.cjs'));
-  assert.equal(core.SESSION_LINKS.claude('local_7269834f-1e54-41f7-bac6-1e6600173c66'), 'claude://code/needs-input?session=local_7269834f-1e54-41f7-bac6-1e6600173c66&source=url_external');
+  assert.equal(core.SESSION_LINKS.claude('local_7269834f-1e54-41f7-bac6-1e6600173c66'), 'claude://code/local_7269834f-1e54-41f7-bac6-1e6600173c66?source=url_external');
   assert.equal(core.SESSION_LINKS.codex('01a29810-168a-7ec3-b679-266b0d335bb4'), 'codex://threads/01a29810-168a-7ec3-b679-266b0d335bb4');
   for (const bad of ['local_a/../b', 'local_a?x=1', 'local_a&b', '']) assert.equal(core.SESSION_LINKS.claude(bad), false);
   assert.equal(core.SESSION_LINKS.codex('not-an-id'), false);

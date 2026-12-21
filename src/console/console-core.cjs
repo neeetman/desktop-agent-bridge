@@ -532,13 +532,14 @@ function remoteRows(states, self, now = Date.now()) {
   return rows;
 }
 // Opens the chat in its own app, which comes to the front. The address is built here from a checked
-// ID, never taken from a page. Claude sends claude://code/<session>, and a needs-input link with only
-// session and source, to its entry window when that is on and otherwise only focuses; with
-// source=url_external it takes its needs-input path, which finds the session and shows it in the
-// main window.
+// ID, never taken from a page. Claude sends claude://code/<session> with no other parameter to its
+// entry window when that is on, and otherwise only focuses. Its needs-input link looks the session up
+// in Claude's own needs-input list and opens the first one there when it is missing (a turn ending on
+// a question with buttons is not in that list). With source=url_external the plain session link
+// resolves the session's own route and shows it in the main window.
 const SESSION_LINKS = {
   codex: (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && "codex://threads/" + id,
-  claude: (id) => /^local_[A-Za-z0-9-]{1,64}$/.test(id) && "claude://code/needs-input?session=" + id + "&source=url_external",
+  claude: (id) => /^local_[A-Za-z0-9-]{1,64}$/.test(id) && "claude://code/" + id + "?source=url_external",
 };
 // explorer.exe does not hand an app protocol to its app: it opened a Documents window instead.
 // url.dll's FileProtocolHandler is ShellExecute, which does.
