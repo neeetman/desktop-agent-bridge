@@ -4,7 +4,7 @@
   "platform": "win32",
   "arch": "x64",
   "app": "claude",
-  "id": "claude-19.39161.4.0-d17010089baf67a4-caps-82775782",
+  "id": "claude-19.39161.4.0-9fd1807ade83febb-caps-82775782",
   "packageVersion": "19.39161.4.0",
   "capabilities": [
     "read",
