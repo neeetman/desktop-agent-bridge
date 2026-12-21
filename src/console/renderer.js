@@ -502,7 +502,7 @@ function asks() {
   const out = [];
   for (const row of state.rows) if (Hive?.ISSUE.includes(row.stage) && !row.review) out.push({ type: "check", row });
   for (const id of appIds()) { const d = diagnose(id); if (["warn", "bad"].includes(d.tone)) out.push({ type: "app", id, d }); }
-  for (const w of state.waiting) out.push({ type: "waiting", w });
+  for (const w of state.waiting) out.push(w.item === "decision" ? { type: "remote-decision", r: w } : w.item === "check" ? { type: "remote-check", r: w } : { type: "waiting", w });
   if (state.queueError) out.push({ type: "router" });
   return out;
 }
@@ -523,6 +523,7 @@ function renderAsks() {
         '<button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">忽略</button><button class="link" data-id="' + esc(r.id) + '">详情</button></div></article>';
     }
     if (item.type === "waiting") return waitingCard(item.w);
+    if (item.type === "remote-decision" || item.type === "remote-check") return remoteCard(item);
     if (item.type === "app") return '<article class="ask"><header><span class="sev ' + item.d.tone + '"></span><b>' + esc(appName(item.id) + "：" + (item.d.issue?.title ?? item.d.label)) + "</b></header>" +
       '<p class="muted small">' + esc(item.d.issue?.next ?? "") + '</p><div class="ask-actions">' + (item.d.issue?.actions?.[0] ? actionButtons(item.id, [{ ...item.d.issue.actions[0], primary: false }]) : "") +
       '<button class="link" data-cell="|' + esc(item.id) + '">在蜂巢盘里看</button></div></article>';
@@ -531,6 +532,24 @@ function renderAsks() {
 }
 // A chat that waits for its person. Read-only: the answer is given in the chat's own app.
 const WAITING_TEXT = { input: "在等你回答", approval: "在等你批准" };
+// Another machine's long-unanswered decision or message to check, from the state it sends. Shown
+// only: the decision is answered by the chat it asks, the message is checked on that machine's console.
+function remoteCard(item) {
+  const r = item.r, where = (r.node?.name || shortId(r.node?.id ?? "")) + " 上";
+  const side = (address) => (address?.app ? appName(address.app) : "?");
+  const route = side(r.from) + " → " + side(r.to);
+  const when = r.askedAt ?? r.at;
+  const time = when ? "<time>" + esc(ago(when)) + "</time>" : "";
+  if (item.type === "remote-decision") {
+    const options = r.options?.length ? '<ol class="muted small">' + r.options.map((o) => "<li>" + esc(o) + "</li>").join("") + "</ol>" : "";
+    return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(where + "：" + route + " 的决策久未回答") + "</b>" + time + "</header>" +
+      (r.protected ? '<p class="muted small">受保护的会话，不显示问题。</p>' : r.question ? '<p class="small">' + esc(r.question) + "</p>" : "") + options +
+      '<p class="muted small">这是会话之间的决策，由 ' + esc(side(r.to)) + " 那个会话回答；超过 30 分钟没有回答，看看它是不是卡住了。控制台只显示。</p></article>";
+  }
+  return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(where + "：" + route + " · " + (stages[r.stage] ?? r.stage ?? "需检查")) + "</b>" + time + "</header>" +
+    (r.error ? '<p class="muted small">' + esc(r.error) + "</p>" : "") +
+    '<p class="muted small">请在 ' + esc(r.node?.name || "那台机器") + " 的控制台核对并记结论。</p></article>";
+}
 function waitingCard(w) {
   const a = w.awaiting, name = w.title || shortId(w.threadId);
   const what = a.question ?? (a.kind === "approval" ? [a.tool, a.detail].filter(Boolean).join("：") || (a.prompt ? "应用内确认（" + a.prompt + "）" : "") : "");

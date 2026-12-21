@@ -241,3 +241,29 @@ test('opening a chat uses a link its app brings to the front, launched by the sh
   assert.deepEqual(core.linkCommand('claude://code/x', 'darwin'), ['open', ['claude://code/x']]);
   await assert.rejects(core.handlers.threads('open', 'deepseek', 'x'), /Unsupported chat link/);
 });
+
+test('other machines\' decisions, messages to check and waiting chats join the waiting list, named by machine', () => {
+  const core = require(path.join(consoleDir, 'console-core.cjs'));
+  const state = (access) => ({
+    access,
+    decisions: [{ id: 'd1', from: { app: 'codex', threadId: 'c1', extra: 'x' }, to: { app: 'claude', threadId: 'local_a' }, askedAt: '2026-12-21T12:00:00Z', question: '先做哪个？', options: ['甲', '乙'] },
+      { id: 'd2', from: { app: 'codex', threadId: 'c2' }, to: { app: 'claude', threadId: 'local_b' }, askedAt: '2026-12-21T12:01:00Z', protected: true }],
+    queue: { counts: {}, attention: [{ id: 'm1', kind: 'message', stage: 'unknown', from: { app: 'claude', threadId: 'local_a' }, to: { app: 'codex', threadId: 'c1' }, at: '2026-12-21T11:00:00Z', error: 'timeout' }] },
+    waiting: [{ app: 'claude', threadId: 'local_c', kind: 'input', title: '主会话', question: '用哪个分支？', options: ['main'], at: 1797850000000 }],
+  });
+  const rows = core.remoteRows([
+    { nodeId: 'n_other', name: 'desktop-5np50jb', at: '2026-12-21T12:02:00Z', state: state('watch') },
+    { nodeId: 'n_peer', name: 'lab', at: null, state: state('peer') },
+    { nodeId: 'n_self', name: 'MSI', at: null, state: state('owner') },
+  ], 'n_self', Date.parse('2026-12-21T12:31:30Z'));
+  assert.deepEqual(rows.map(r => [r.item ?? 'waiting', r.node.name]), [['decision', 'desktop-5np50jb'], ['decision', 'desktop-5np50jb'], ['check', 'desktop-5np50jb'], ['waiting', 'desktop-5np50jb']],
+    'peer-level states and this machine\'s own state add nothing');
+  // A decision between chats is the asked chat's to answer: listed only after 30 minutes without an answer.
+  const fresh = core.remoteRows([{ nodeId: 'n_other', name: 'desktop-5np50jb', at: null, state: state('watch') }], 'n_self', Date.parse('2026-12-21T12:30:30Z'));
+  assert.deepEqual(fresh.filter(r => r.item === 'decision').map(r => r.id), ['d1']);
+  assert.deepEqual(rows[0].from, { app: 'codex', threadId: 'c1' }, 'only app and thread of an address are kept');
+  assert.deepEqual([rows[0].question, rows[0].options], ['先做哪个？', ['甲', '乙']]);
+  assert.deepEqual([rows[1].protected, rows[1].question, rows[1].options], [true, null, []]);
+  assert.deepEqual([rows[2].stage, rows[2].error], ['unknown', 'timeout']);
+  assert.deepEqual([rows[3].app, rows[3].threadId, rows[3].awaiting.question], ['claude', 'local_c', '用哪个分支？']);
+});

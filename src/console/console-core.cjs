@@ -491,15 +491,38 @@ function remoteWatch() {
     .catch((error) => { logLine("watch start failed", error.message); watchStarting = null; return null; });
   return watchStarting;
 }
+// A remote state's addresses are that machine's own chats: only app and thread are kept.
+const remoteText = (value, max) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null);
+const remoteAddress = (value) => (value && typeof value === "object" ? { app: remoteText(value.app, 40), threadId: remoteText(value.threadId, 160) } : null);
 async function remoteWaiting() {
   const current = await remoteWatch();
   if (!current) return [];
   const self = (await optionalJson(path.join(relayDir, "identity.json")))?.public?.nodeId ?? null;
+  return remoteRows(current.states(), self);
+}
+// Rows for the waiting list from other machines' states (ControllerWatch.states()).
+// A decision between chats is for the chat it asks: a session that starts subtasks is often their
+// decider and reviewer. It reaches the owner's list only once it has gone unanswered this long.
+const STALE_DECISION_MS = 30 * 60 * 1000;
+function remoteRows(states, self, now = Date.now()) {
   const rows = [];
-  for (const node of current.states()) {
+  for (const node of states) {
     const state = node.state;
-    if (node.nodeId === self || !state || !["watch", "owner"].includes(state.access) || !Array.isArray(state.waiting)) continue;
-    for (const item of state.waiting) {
+    if (node.nodeId === self || !state || !["watch", "owner"].includes(state.access)) continue;
+    const where = { id: node.nodeId, name: typeof node.name === "string" ? node.name.slice(0, 64) : null };
+    // Shown only: a decision is answered by the chat it asks, a message is checked on its machine.
+    for (const d of Array.isArray(state.decisions) ? state.decisions.slice(0, 20) : []) {
+      if (!d || typeof d.id !== "string" || !(now - Date.parse(d.askedAt) >= STALE_DECISION_MS)) continue;
+      rows.push({ item: "decision", node: where, stateAt: node.at, id: d.id.slice(0, 80), from: remoteAddress(d.from), to: remoteAddress(d.to), askedAt: remoteText(d.askedAt, 40),
+        protected: d.protected === true, question: d.protected ? null : remoteText(d.question, 300),
+        options: d.protected || !Array.isArray(d.options) ? [] : d.options.map((o) => remoteText(o, 80)).filter(Boolean).slice(0, 8) });
+    }
+    for (const m of Array.isArray(state.queue?.attention) ? state.queue.attention.slice(0, 20) : []) {
+      if (!m || typeof m.id !== "string") continue;
+      rows.push({ item: "check", node: where, stateAt: node.at, id: m.id.slice(0, 80), stage: remoteText(m.stage, 40), from: remoteAddress(m.from), to: remoteAddress(m.to),
+        at: remoteText(m.at, 40), error: remoteText(m.error, 200) });
+    }
+    for (const item of Array.isArray(state.waiting) ? state.waiting : []) {
       if (!item || typeof item !== "object" || typeof item.app !== "string") continue;
       const row = waitingRow(item.app, { id: item.threadId, title: item.protected ? null : item.title, updatedAt: item.at,
         awaiting: { kind: item.kind, question: item.question, options: item.options, tool: item.tool, title: item.detail, prompt: item.prompt } });
@@ -677,4 +700,4 @@ function startWatch() {
   setInterval(watchTick,60000).unref();
   void watchTick();
 }
-module.exports = { root, attach, handlers, trayStatus, startWatch, logLine, SESSION_LINKS, linkCommand };
+module.exports = { root, attach, handlers, trayStatus, startWatch, logLine, SESSION_LINKS, linkCommand, remoteRows };
