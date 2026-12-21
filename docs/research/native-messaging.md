@@ -1,6 +1,6 @@
 # 调研：让桥接消息在收件会话里像原生的会话间通信
 
-状态：**调研文档**，方案 A 已部分实现，尚未实机验收。已实现：主进程辅助文件 `src/adapters/claude/claude-peer-send.cjs`、附着方法 `peer`、`peerSend` 能力及其验收检查、兼容发现定位宿主函数、router 输入按条件走原生投递（P0 ③，P1 ②③④）。未实现：压缩头部、Antigravity 标题、`messageUuid`（P0 ①④，P1 ⑤）。§7 末尾“顺带发现”的空闲判断修正也已合入。日期：2026-12-21。
+状态：**调研文档**。方案 A 已实现（P0 ③，P1 ②③④），但实机验收未通过，`peerSend` 没有授予任何构建，桥接消息仍走原来的用户输入路径，原因见 §8。未实现：压缩头部、Antigravity 标题、`messageUuid`（P0 ①④，P1 ⑤）。§7 末尾“顺带发现”的空闲判断修正已合入。日期：2026-12-21。
 
 问题：bridge 现在把消息作为一条普通用户输入送进 Claude 会话，正文前加一行 `[bridge {...}]` 头和一段说明，界面上就像“别人在我会话里发了一条消息”。Claude 桌面自带的会话间通信则显示成一张折叠卡片“收到的消息来自 <会话名>”。本文回答四个问题：
 
@@ -288,6 +288,16 @@ DeepSeek 不在本次范围内。
 **隐私和边界**：`pendingToolPermissions[].input` 可能含有命令、路径或文件内容。控制台只显示 `toolName`、`title`、`description`，不显示 `input`，`AskUserQuestion` 的问题和选项例外。这些信息如果要经中继送到手机，即使端到端加密也是把会话内容带出本机，应该作为单独的设置项，默认只发“有会话在等你”。`requestId` 只用于去重和跳转，不提供任何回答它的接口。
 
 **顺带发现**：`claude-main-attach.cjs` 的 `maintenance` 判断空闲时原先只检查 `session.pendingPermissionRequest`。这个字段在 19.39161.4 的主进程会话对象上已经不存在，待审批请求改由权限代理持有。现在的判断保留旧字段，同时检查 `getSessionList` 返回的 `pendingToolPermissions` 和六个待确认对话框；读不到会话列表时报错，不判定为空闲。`src/compat/canary-native.cjs` 和 `canary-operations.cjs` 在验收流程里判断测试会话是否空闲时，原先也只看 `pendingPermissionRequest`。现在改用同一套判断（`claudeBusy`）：渲染层 `getSession` 视图上的 `pendingToolPermissions` 和待确认对话框，加上主进程会话对象上的旧字段，任一存在就算忙。
+
+## 8. 实机验收结果（2026-12-21）
+
+验收运行 `2ee17c2d`（Claude 19.39161.4，内置 Claude Code CLI 2.1.353）整体通过，但 `peerSend` 检查失败：`Claude peer delivery returned unconfirmed`。
+
+- **宿主那一侧正常**：辅助文件按档案找到了信封、转义和提及函数，自检通过；`sendPeerMessage` 接受了消息，把它写给了 CLI。
+- **CLI 没有运行它**：测试会话的会话记录里没有这一行，也没有对应的入队记录。宿主等 CLI 确认、再等轮次开始，两次等待都超时，于是报 `unconfirmed`。
+- **原因**：Claude Code CLI 对会话间消息有自己的接收策略。CLI 里能看到的提示包括 `held inbound peer message (cross-session-other-config-dir`、“Refused a message from a session of another config directory. Set crossSessionInbound to accept to receive these.”、“the sender did not show that it uses this config directory”，以及按权限模式是否一致决定的扣留（`mode-mismatch`、`no-mode-asserted`）。`agent-bridge:` 发送方不是本配置目录里的会话，CLI 按设计把消息扣留，等用户在会话里审阅放行（界面上还有“总是送达”的选项）。
+- **结论**：默认设置下，方案 A 会让每个收件会话里的桥接消息先停在待审阅状态，需要用户手动放行（至少每个会话一次），自动协作做不到。把 `crossSessionInbound` 设为 `accept` 能绕过，但这是放宽用户的安全设置，桥接不应替用户去改。验收按设计没有授予 `peerSend`，桥接继续走用户输入路径，生产行为不变。
+- **如果以后要继续**：需要 Claude 提供一种让外部发送方声明身份、能被 CLI 认可的方式，或者由用户明确选择“总是送达”并接受这个取舍。届时重跑验收即可，`peerSend` 检查会如实反映结果。
 
 ## 附录：19.39161.4 上的定位
 
