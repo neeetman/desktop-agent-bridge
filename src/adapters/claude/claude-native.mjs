@@ -23,8 +23,16 @@ export function claudeAwaiting(session) {
   if (requests.length) return defined({ kind: 'approval', tool: clip(requests[0].toolName, 80), title: clip(requests[0].title) ?? clip(requests[0].description) });
   const prompt = CLAUDE_PENDING_PROMPTS.find(key => session?.[key]);
   if (prompt) return { kind: 'approval', prompt: prompt.replace(/^pending/, '').replace(/Prompt$/, '') };
+  const running = session?.isRunning || session?.turnRunning;
+  // The closing question a turn ends on, with its reply buttons (answerBox: ask, actions[].label).
+  // It stays while the next turn runs, so it counts only once the turn has ended.
+  const box = session?.answerBox;
+  if (!running && box && typeof box === 'object' && clip(box.ask)) {
+    const options = Array.isArray(box.actions) ? box.actions.map(action => clip(action?.label, 80)).filter(Boolean).slice(0, 8) : [];
+    return defined({ kind: 'input', question: clip(box.ask), options: options.length ? options : undefined });
+  }
   const summary = session?.postTurnSummary;
-  if (!(session?.isRunning || session?.turnRunning) && ['blocked', 'need_input'].includes(summary?.status_category))
+  if (!running && ['blocked', 'need_input'].includes(summary?.status_category))
     return defined({ kind: 'input', question: clip(summary.needs_action) ?? clip(summary.status_detail) });
   return null;
 }

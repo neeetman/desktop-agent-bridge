@@ -32,6 +32,12 @@ test('Claude waiting state comes from the session view, without an approval\'s i
   assert.deepEqual(claudeAwaiting({ isRunning: false, postTurnSummary: { status_category: 'need_input', status_detail: '等你确认' } }), { kind: 'input', question: '等你确认' });
   assert.equal(claudeAwaiting({ isRunning: true, postTurnSummary: { status_category: 'blocked', needs_action: 'old' } }), null, 'a running turn has moved on');
   assert.equal(claudeAwaiting({ isRunning: false, postTurnSummary: { status_category: 'completed' } }), null);
+  // A turn that ends on a question with reply buttons waits for its person; while the next turn runs it does not.
+  const box = { afterUuid: 'u1', recap: '已提交', ask: '要推送这两个提交吗？', actions: [{ label: '推送并重启' }, { label: '先不推送' }] };
+  assert.deepEqual(claudeAwaiting({ isRunning: false, turnRunning: false, answerBox: box }), { kind: 'input', question: '要推送这两个提交吗？', options: ['推送并重启', '先不推送'] });
+  assert.equal(claudeAwaiting({ isRunning: true, turnRunning: true, answerBox: box }), null);
+  assert.deepEqual(claudeAwaiting({ isRunning: false, answerBox: { ask: '继续吗？' } }), { kind: 'input', question: '继续吗？' });
+  assert.equal(claudeAwaiting({ isRunning: false, answerBox: { ask: '   ', actions: [{ label: 'x' }] } }), null);
   assert.equal(claudeAwaiting({}), null);
   assert.equal(claudeAwaiting({ pendingToolPermissions: 'garbage' }), null);
 });

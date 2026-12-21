@@ -250,7 +250,7 @@ DeepSeek 不在本次范围内。
 | `pendingToolPermissions` | 待审批请求的数组，每项含 `requestId`、`sessionId`、`toolName`、`input`、`title`、`description`、`decisionReason`、`blockedPath`、`outOfTurn` 等 | 主进程权限代理 `getPendingRequestsForSession`，拼进会话视图 |
 | `pendingRefusalFallbackPrompt`、`pendingAutoModeServerFallbackPrompt`、`pendingSendToProjectRemoteControlOffer`、`pendingLanyardConsent`、`pendingViolinBowPrompt`、`pendingCwdTrustPrompt` | 宿主自己的其他待确认对话框（如信任文件夹） | 宿主的用户对话代理 |
 | `postTurnSummary` | 轮次结束后的摘要视图：`title`、`description`、`status_category`、`status_detail`、`recent_action`、`needs_action`、`summarizes_uuid`，以及 `asks_user`、`goes_on` | 宿主在轮次结束后生成的摘要，再合并 `turnWrapUp`（见 7.2） |
-| `answerBox`、`answerBoxPending` | 宿主在轮次结束后自己补生成的“下一步”框（见 7.2） | `getSession` 的详情视图 |
+| `answerBox`、`answerBoxPending` | 轮次结尾的提问框：`afterUuid`、`recap`、`ask`（问题）、`actions[].label`（按钮）。来自 `wrap_up` 或宿主补生成（见 7.2）；下一轮运行时仍保留，所以只在会话不在运行时算作等人 | `getSession` 的详情视图；19.39161.4.0 起 `getSessionList` 也带 |
 | `standingAsk`、`unansweredAsk` | 宿主记下的“还挂着的提问” | 语义没有逐一核实，先不依赖 |
 
 渲染器侧栏标记（`awaiting` 对应 `needs_input`，另有 `error`→`failed`、`running`→`working`、`ready`→`unread`、`idle`）是这样推出来的：
