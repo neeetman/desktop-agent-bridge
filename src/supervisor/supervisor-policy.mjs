@@ -86,6 +86,15 @@ export function nativeProbeDue(probe, now, policy = NATIVE_PROBE) {
 }
 // Record the first failures of a run, then every 20th, instead of one event every probe.
 export const reportProbeFailure = failures => failures <= 3 || failures % 20 === 0;
+// A heartbeat file holds the writer's wall-clock time. Comparing that with the supervisor's own
+// clock reads any clock step as staleness, so a beat counts as fresh when its content last
+// changed less than staleMs ago on the caller's monotonic clock. A beat seen for the first time
+// counts as just changed; the service's startup grace covers that.
+export function trackHeartbeat(previous, heartbeat, pid, now, staleMs = 30000) {
+  if (!pid || heartbeat?.pid !== pid || !Number.isFinite(heartbeat?.time)) return { beat: null, healthy: false };
+  const beat = previous?.pid === pid && previous.time === heartbeat.time ? previous : { pid, time: heartbeat.time, seenAt: now };
+  return { beat, healthy: now - beat.seenAt < staleMs };
+}
 export function shouldRecover({ alive, healthy, ageMs, failures, graceMs = 90000 }) {
   if (!alive) return 'missing';
   if (healthy) return null;
