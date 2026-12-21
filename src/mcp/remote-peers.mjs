@@ -26,6 +26,9 @@ const APPS = ['codex', 'claude', 'deepseek', 'antigravity'];
 const RECEIPT_STAGES = new Set(['delivered', 'completed', 'acknowledged', 'unknown', 'failed', 'expired', 'interrupted']);
 const TERMINAL = new Set(['completed', 'failed', 'unknown', 'expired', 'interrupted']);
 const RANK = { queued: 0, relayed: 1, accepted: 2, delivered: 3 };
+// Clock samples (NTP style): a response that took longer than this to come back says little about the clock,
+// and a tighter sample is kept over a looser one for this long.
+const CLOCK_MAX_RTT_MS = 5000, CLOCK_KEEP_MS = 10 * 60 * 1000;
 const SKEW_MS = 5 * 60 * 1000, RECEIPT_TTL_MS = 7 * 24 * 3600 * 1000, QUERY_TTL_MS = 2 * 60 * 1000;
 // A read result must fit one envelope (256 KiB after encryption and base64).
 export const READ_LIMITS = Object.freeze({ maxTurns: 20, defaultTurns: 5, maxStringChars: 8000, maxBytes: 96 * 1024 });
@@ -81,6 +84,8 @@ export class RemotePeers {
     // Which desktop apps each other machine runs, from its state.get answer (refreshed every few minutes).
     this.state.peerApps ??= {}; this.appsAskedAt = new Map();
     this.waiters = new Map();
+    // When each request of ours went out, in memory only: a clock sample needs both ends of the round trip.
+    this.sentAt = new Map();
   }
   get self() { return this.state.status?.self?.nodeId ?? null; }
   exposure() { return validateExposure(readJson(path.join(this.relayDirectory, 'exposure.json'), null)); }
@@ -190,8 +195,7 @@ export class RemotePeers {
       case 'query.result': this.waiters.get(inner.ref)?.(inner.body); this.waiters.delete(inner.ref); break;
       case 'request': await this.handleRequest(from, fromName, inner, { verified: false }); break;
       case 'response':
-        // The responder's clock against ours, give or take the transit time.
-        if (Number.isSafeInteger(inner.at)) this.state.clock[from] = { offsetMs: inner.at - Date.now(), at: new Date().toISOString() };
+        this.noteClock(from, inner);
         this.waiters.get(inner.ref)?.(inner); this.waiters.delete(inner.ref); break;
       default: throw error(400, 'REMOTE_KIND_UNSUPPORTED', `unsupported kind ${inner.kind}`);
     }
@@ -532,6 +536,19 @@ export class RemotePeers {
     };
   }
 
+  // The responder stamped `at` somewhere between our send and our receipt: take the midpoint, as NTP does.
+  // The error is at most half the round trip, so slow round trips are dropped and tighter samples win.
+  noteClock(from, inner) {
+    const sent = this.sentAt.get(inner.ref);
+    this.sentAt.delete(inner.ref);
+    if (sent === undefined || !Number.isSafeInteger(inner.at)) return;
+    const now = Date.now(), rttMs = now - sent;
+    if (rttMs < 0 || rttMs > CLOCK_MAX_RTT_MS) return;
+    const previous = this.state.clock[from];
+    if (Number.isSafeInteger(previous?.rttMs) && previous.rttMs < rttMs && now - Date.parse(previous.at) < CLOCK_KEEP_MS) return;
+    this.state.clock[from] = { offsetMs: Math.round(inner.at - (sent + now) / 2), rttMs, at: new Date(now).toISOString() };
+  }
+
   async ask(node, body, timeoutMs = this.queryTimeoutMs ?? 30000) {
     const nodeId = this.resolveNode(node);
     if (!nodeId) throw error(400, 'LOCAL_NODE', 'This is the local node; omit node for local threads');
@@ -540,12 +557,14 @@ export class RemotePeers {
     const rpc = (this.nodeEntry(nodeId)?.features ?? []).includes('rpc');
     const answer = new Promise(resolve => {
       this.waiters.set(id, resolve);
-      setTimeout(() => { if (this.waiters.delete(id)) resolve(null); }, timeoutMs).unref?.();
+      setTimeout(() => { this.sentAt.delete(id); if (this.waiters.delete(id)) resolve(null); }, timeoutMs).unref?.();
     });
     if (rpc) {
       const { what, ...params } = body;
       const method = what === 'thread' ? 'thread.read' : what === 'state' ? 'state.get' : 'threads.list';
-      this.queueItem(nodeId, makeRequest({ id, from: { node: this.self }, to: { node: nodeId }, method, params, deadline: Date.now() + timeoutMs }), timeoutMs);
+      const sentAt = Date.now();
+      this.sentAt.set(id, sentAt);
+      this.queueItem(nodeId, makeRequest({ id, from: { node: this.self }, to: { node: nodeId }, method, params, deadline: sentAt + timeoutMs, sentAt }), timeoutMs);
     } else this.queueItem(nodeId, { kind: 'query', id, from: { node: this.self }, body }, QUERY_TTL_MS);
     this.router.save();
     const reply = await answer;
@@ -575,11 +594,12 @@ export class RemotePeers {
     if (!status) return { configured: false, nodes: [] };
     return { configured: true, connected: status.connected, self: status.self, meshId: status.meshId, rosterVersion: status.rosterVersion, updatedAt: status.at,
       nodes: status.nodes.filter(node => node.nodeId !== status.self.nodeId).map(node => {
-        // Seen in that node's last response within a day; positive means its clock is ahead.
+        // From that node's tightest recent response, within a day; positive means its clock is ahead,
+        // and the true offset lies within half of clockRttMs either way.
         const clock = this.state.clock?.[node.nodeId];
         const apps = this.state.peerApps?.[node.nodeId];
         return { ...node, ...(apps ? { apps: apps.apps, appsSeenAt: apps.at } : {}),
-          ...(clock && Date.now() - Date.parse(clock.at) < 24 * 3600 * 1000 ? { clockOffsetMs: clock.offsetMs, clockSeenAt: clock.at } : {}) };
+          ...(clock && Date.now() - Date.parse(clock.at) < 24 * 3600 * 1000 ? { clockOffsetMs: clock.offsetMs, ...(Number.isSafeInteger(clock.rttMs) ? { clockRttMs: clock.rttMs } : {}), clockSeenAt: clock.at } : {}) };
       }) };
   }
 

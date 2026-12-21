@@ -70,7 +70,54 @@ test('requests survive ordinary clock drift; a really expired one gets an EXPIRE
     const request = Object.values(asker.state.items)[0].inner;
     await asker.inbound({ from: B, fromName: 'b', eid: 'e3', inner: { kind: 'response', id: 'r1', from: { node: B }, ref: request.id, outcome: 'error', at: Date.now() + 30000, error: { code: 'EXPIRED', message: 'request expired on arrival' } } });
     assert.deepEqual(await pending, { node: B, code: 'EXPIRED', error: 'request expired on arrival' });
-    const offset = asker.nodes().nodes.find(node => node.nodeId === B).clockOffsetMs;
-    assert.ok(offset > 29000 && offset <= 30000, String(offset));
+    const node = asker.nodes().nodes.find(entry => entry.nodeId === B);
+    assert.ok(Math.abs(node.clockOffsetMs - 30000) < 1000, String(node.clockOffsetMs));
+    assert.ok(node.clockRttMs >= 0 && node.clockRttMs < 1000, String(node.clockRttMs));
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('clock offsets come from the round-trip midpoint; slow and looser samples are dropped', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { RemotePeers } = await import('../../src/mcp/remote-peers.mjs');
+  const A = 'n_' + 'a'.repeat(26), B = 'n_' + 'b'.repeat(26);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-ntp-'));
+  try {
+    fs.writeFileSync(path.join(directory, 'exposure.json'), JSON.stringify({ version: 1, rules: [] }));
+    const asker = new RemotePeers({ directory, state: {}, save() {}, commitQueue() {} }, { relayDirectory: directory, queryTimeoutMs: 2000 });
+    asker.setStatus({ self: { nodeId: A, name: 'a' }, connected: true, nodes: [{ nodeId: A, name: 'a' }, { nodeId: B, name: 'b', features: ['rpc'] }] });
+    let eid = 0;
+    // Ask once; pretend the request left `ago` ms before now and B stamped its answer at now + `ahead`.
+    const sample = async (ago, ahead) => {
+      const pending = asker.queryThreads({ node: 'b' });
+      const request = Object.values(asker.state.items).at(-1).inner;
+      assert.equal(asker.sentAt.has(request.id), true);
+      assert.equal(request.sentAt, asker.sentAt.get(request.id));
+      asker.sentAt.set(request.id, Date.now() - ago);
+      await asker.inbound({ from: B, fromName: 'b', eid: `e${++eid}`, inner: { kind: 'response', id: `r${eid}`, from: { node: B }, ref: request.id, outcome: 'ok', at: Date.now() + ahead, result: { results: [] } } });
+      await pending;
+      assert.equal(asker.sentAt.has(request.id), false);
+      return asker.nodes().nodes.find(node => node.nodeId === B);
+    };
+    // Sent 2 s ago and stamped just now: B's stamp lies 1 s after the midpoint, so B reads about 1 s ahead.
+    let node = await sample(2000, 0);
+    assert.ok(Math.abs(node.clockOffsetMs - 1000) < 200, String(node.clockOffsetMs));
+    assert.ok(node.clockRttMs >= 2000 && node.clockRttMs < 2200, String(node.clockRttMs));
+    // A round trip over 5 s (it sat in a queue somewhere) is not a sample.
+    node = await sample(9000, 15000);
+    assert.ok(Math.abs(node.clockOffsetMs - 1000) < 200, String(node.clockOffsetMs));
+    // A looser recent sample does not replace a tighter one; a tighter one does.
+    node = await sample(4000, 5000);
+    assert.ok(Math.abs(node.clockOffsetMs - 1000) < 200, String(node.clockOffsetMs));
+    node = await sample(200, -3000);
+    assert.ok(Math.abs(node.clockOffsetMs + 2900) < 200, String(node.clockOffsetMs));
+    assert.ok(node.clockRttMs < 400, String(node.clockRttMs));
+    // A looser sample replaces a tighter one once that is over 10 minutes old.
+    asker.state.clock[B].at = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+    node = await sample(3000, 0);
+    assert.ok(Math.abs(node.clockOffsetMs - 1500) < 200, String(node.clockOffsetMs));
+    // A response nobody is waiting for (a late copy, or from before a restart) is not a sample.
+    asker.state.clock = {};
+    await asker.inbound({ from: B, fromName: 'b', eid: 'late', inner: { kind: 'response', id: 'late', from: { node: B }, ref: 'gone', outcome: 'ok', at: Date.now(), result: {} } });
+    assert.equal(asker.nodes().nodes.find(entry => entry.nodeId === B).clockOffsetMs, undefined);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
