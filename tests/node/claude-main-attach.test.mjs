@@ -6,14 +6,14 @@ import vm from 'node:vm';
 import {EventEmitter} from 'node:events';
 import path from 'node:path';
 
-function fixture(url='https://claude.ai/epitaxy/local_test',sessions=[],manifest={}){
+function fixture(url='https://claude.ai/epitaxy/local_test',sessions=[],manifest={},managerExtra={}){
   let accept;const calls=[];
   const api={getSessionList:async()=>{calls.push('read');return {sessions:[{title:'中文回执'}]};},sendMessage:async(...args)=>{calls.push(args);return {ok:true};}};
   const contents=Object.assign(new EventEmitter(),{id:2,isDestroyed:()=>false,getURL:()=>url,getType:()=> 'window',executeJavaScript:async code=>vm.runInNewContext(code,{window:{'claude.web':{LocalSessions:api}}})});
   const app=Object.assign(new EventEmitter(),{getVersion:()=> '4.29.0',getAppPath:()=>'/desktop'});
   const modules={'node:worker_threads':{isMainThread:true},electron:{app,webContents:{getAllWebContents:()=>[contents]}},'node:fs':{readFileSync:()=>JSON.stringify({token:'test-token'})},'node:net':{createServer:handler=>{accept=handler;return {on(){},listen(){},close(){}};}}};
   modules['node:path']=path;
-  modules[path.join('/desktop','session.cjs')]={claudeCodeSessionManager:{sessions:new Map(sessions.map(s=>[s.sessionId,s]))}};
+  modules[path.join('/desktop','session.cjs')]={claudeCodeSessionManager:{sessions:new Map(sessions.map(s=>[s.sessionId,s])),...managerExtra}};
   const context={process:{type:'browser',pid:123,mainModule:{require:name=>modules[name]}},module:{exports:{}},setInterval:()=>({unref(){}}),clearInterval(){}};
   vm.runInNewContext(fs.readFileSync(projectURL("claude-main-attach.cjs"),'utf8'),context);
   context.module.exports({connectionFile:'test',transport:'main-renderer-rpc',revision:'test',manifest:{sessionModule:'session.cjs',...manifest}});
@@ -45,4 +45,15 @@ test('Claude worker identity uses the build-specific PID contract and refuses am
  assert.equal((await legacy.request({token:'test-token',method:'identity',pid:43})).threadId,'legacy');
  const duplicate=fixture(undefined,[...sessions,{sessionId:'other',cliPid:42}],{workerPidField:'cliPid'});
  assert.equal((await duplicate.request({token:'test-token',method:'identity',pid:42})).needsThreadId,true);
+});
+test('Claude maintenance counts pending approvals and host dialogs from old and new builds as busy',async()=>{
+ const maintenance=async(sessions,listed)=>(await fixture(undefined,sessions,{},listed===undefined?{}:{getSessionList:async()=>{if(listed instanceof Error)throw listed;return {sessions:listed};}}).request({token:'test-token',method:'maintenance'}));
+ assert.equal((await maintenance([{sessionId:'a'}])).idle,true);
+ assert.equal((await maintenance([{sessionId:'a',pendingPermissionRequest:{id:'r'}}])).idle,false);
+ assert.equal((await maintenance([{sessionId:'a'}],[{sessionId:'a',pendingToolPermissions:[]}])).idle,true);
+ assert.equal((await maintenance([{sessionId:'a'}],[{sessionId:'a',pendingToolPermissions:[{requestId:'r',toolName:'Bash'}]}])).idle,false);
+ assert.equal((await maintenance([{sessionId:'a'}],[{sessionId:'a',pendingCwdTrustPrompt:{}}])).idle,false);
+ assert.equal((await maintenance([{sessionId:'a'}],[{sessionId:'a',isRunning:true}])).idle,false);
+ assert.match((await maintenance([{sessionId:'a'}],new Error('not ready'))).error,/not ready/);
+ assert.match((await maintenance([{sessionId:'a'}],null)).error,/cannot confirm idle/);
 });

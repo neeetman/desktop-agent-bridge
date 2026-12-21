@@ -287,7 +287,7 @@ DeepSeek 不在本次范围内。
 
 **隐私和边界**：`pendingToolPermissions[].input` 可能含有命令、路径或文件内容。控制台只显示 `toolName`、`title`、`description`，不显示 `input`，`AskUserQuestion` 的问题和选项例外。这些信息如果要经中继送到手机，即使端到端加密也是把会话内容带出本机，应该作为单独的设置项，默认只发“有会话在等你”。`requestId` 只用于去重和跳转，不提供任何回答它的接口。
 
-**顺带发现，需要另行核实**：`claude-main-attach.cjs` 的 `maintenance` 判断空闲时检查的是 `session.pendingPermissionRequest`，这个字段在 19.39161.4 的主进程会话对象上已经不存在；待审批请求现在由权限代理持有。等待审批时会话通常仍是 `isRunning`，所以可能不影响结果，但这个条件已经不起作用。建议单独核实，改用 `getPendingRequestsForSession`，或者用 `getSessionList` 返回的 `pendingToolPermissions` 判断。
+**顺带发现**：`claude-main-attach.cjs` 的 `maintenance` 判断空闲时原先只检查 `session.pendingPermissionRequest`。这个字段在 19.39161.4 的主进程会话对象上已经不存在，待审批请求改由权限代理持有。现在的判断保留旧字段，同时检查 `getSessionList` 返回的 `pendingToolPermissions` 和六个待确认对话框；读不到会话列表时报错，不判定为空闲。`src/compat/canary-native.cjs` 和 `canary-operations.cjs` 在验收流程里判断测试会话是否空闲时，仍只看 `pendingPermissionRequest`，存在同样的问题，尚未修改。
 
 ## 附录：19.39161.4 上的定位
 
