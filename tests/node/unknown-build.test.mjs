@@ -246,6 +246,64 @@ test("a previously unknown installed build becomes a quarantined candidate witho
   );
   assert.throws(() => validateProfile(candidate.profile), /live validation/);
 });
+test("a certified Claude package stays valid when discovery added the peer delivery helper", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "peer-helper-package-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { sourcePath } = await import("../../src/lib/paths.mjs");
+  const bundled = new Compatibility().root;
+  const catalog = JSON.parse(fs.readFileSync(path.join(bundled, "compat/catalog.json")));
+  const seed = catalog.profiles
+    .map((file) => JSON.parse(fs.readFileSync(path.join(bundled, file))))
+    .find((p) => p.app === "claude" && !p.evidence?.seed && p.manifests.claude.transport === "main-renderer-rpc");
+  fs.mkdirSync(path.join(root, "compat"));
+  fs.writeFileSync(path.join(root, "compat/seed.json"), JSON.stringify(seed));
+  fs.writeFileSync(
+    path.join(root, "compat/catalog.json"),
+    JSON.stringify({ schemaVersion: 1, profiles: ["compat/seed.json"] }),
+  );
+  const pack = path.join(root, "candidate"),
+    adapterRoot = path.join(pack, "adapter");
+  fs.mkdirSync(adapterRoot, { recursive: true });
+  for (const name of seed.adapterFiles) {
+    fs.copyFileSync(sourcePath(bundled, name), path.join(root, name));
+    fs.copyFileSync(sourcePath(bundled, name), path.join(adapterRoot, name));
+  }
+  const helper = "claude-peer-send.cjs";
+  fs.copyFileSync(sourcePath(bundled, helper), path.join(adapterRoot, helper));
+  const hashes = { executableSha256: "a".repeat(64), asarSha256: "b".repeat(64) };
+  const profile = structuredClone(seed);
+  const runId = randomUUID();
+  Object.assign(profile, {
+    id: "claude-9.8.7.0-bbbbbbbbbbbbbbbb-caps-" + runId.slice(0, 8),
+    packageVersion: "9.8.7.0",
+    coreApiVersion: 2,
+    hashes,
+    capabilities: ["read", "send"],
+    adapterFiles: [...seed.adapterFiles, helper],
+  });
+  Object.assign(profile.manifests.claude, hashes, { desktopVersion: "9.8.7" });
+  profile.adapterDigest = adapterDigest(adapterRoot, profile.adapterFiles);
+  const unchecked = { status: "deferred", reason: "test" };
+  profile.evidence = {
+    baseline: "test",
+    stage: "capability-verified",
+    checks: { create: unchecked, permissions: unchecked, mcp: unchecked, peerSend: { status: "failed", reason: "test" } },
+    runId,
+    validated: profile.capabilities,
+    seed: seed.id,
+  };
+  fs.writeFileSync(path.join(pack, "profile.json"), JSON.stringify(profile));
+  const service = new Compatibility(root, { inventory: async () => ({ installed: [], processes: [] }) });
+  await service.importPackage(pack);
+  const row = () => service.profiles().find((r) => r.profile.id === profile.id);
+  assert.equal(row().profile.revoked, false);
+  assert.equal(row().staleSeed, undefined);
+
+  // A changed base adapter still retires every package derived from it.
+  fs.appendFileSync(path.join(root, seed.adapterFiles[0]), "/* changed */");
+  assert.equal(row().staleSeed, true);
+  assert.equal(row().profile.revoked, true);
+});
 test("validation receipt requires the addressed chat, open run, unexpired nonce and explicit ack before reply", (t) => {
   const directory = fs.mkdtempSync(
     path.join(os.tmpdir(), "validation-receipt-"),

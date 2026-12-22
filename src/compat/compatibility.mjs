@@ -16,8 +16,12 @@ const canonical=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Arra
 export {readJson,atomicJson};
 export function compatError(code,message,extra={}){return Object.assign(new Error(message),{code,status:503,dispatchNotStarted:true,dispatchStage:'notStarted',...extra});}
 export function adapterDigest(root,files){return digest(canonical(Object.fromEntries([...files].sort().map(file=>[file,digest(fs.readFileSync(safeFile(root,file)))]))));}
-const LEGACY_NAPI_AGENT='claude-attach-agent.js';
-const runtimeAdapterDigest=(root,files)=>adapterDigest(root,files.filter(file=>file!==LEGACY_NAPI_AGENT));
+// Files a package may carry on top of the adapter it was derived from: the retired N-API agent,
+// and the peer delivery helper that discovery adds only for builds with the peer call site.
+// Seeds never list them, so they do not count when a package is compared with its seed;
+// the package's own adapterDigest still covers their bytes.
+const ADDED_ADAPTER_FILES=new Set(['claude-attach-agent.js','claude-peer-send.cjs']);
+const runtimeAdapterDigest=(root,files)=>adapterDigest(root,files.filter(file=>!ADDED_ADAPTER_FILES.has(file)));
 function safeFile(root,name){if(typeof name!=='string'||path.isAbsolute(name)||name.includes('\\')||name.split('/').some(x=>['..','.',''].includes(x)))throw compatError('INVALID_PROFILE','Unsafe package path');const file=sourcePath(root,name);if(!file.startsWith(path.resolve(root)+path.sep))throw compatError('INVALID_PROFILE','Path escapes package');if(fs.existsSync(file)&&!fs.realpathSync(file).startsWith(fs.realpathSync(root)+path.sep))throw compatError('INVALID_PROFILE','Package symlink escapes its root');return file;}
 export function validateProfile(profile){
   if(profile.evidence?.stage==='candidate')throw compatError('INVALID_PROFILE','Structural candidates require live validation before import');
