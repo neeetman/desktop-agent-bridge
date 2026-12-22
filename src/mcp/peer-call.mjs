@@ -27,7 +27,7 @@ export async function callPeerTool(name, args, { request, self, identity, caller
     case 'bridge_self': return identity(args);
     case 'bridge_nodes': return request('/v1/relay/nodes', {});
     case 'bridge_list_threads': {
-      if (knownCaller && args.app === knownCaller) throw sameAppError(knownCaller, 'bridge_list_threads');
+      if (knownCaller && args.app === knownCaller && !args.node) throw sameAppError(knownCaller, 'bridge_list_threads');
       if (args.node) return request('/v1/relay/threads', { node: args.node, app: args.app && args.app !== 'all' ? args.app : undefined, q: args.q, limit: args.limit });
       const query = new URLSearchParams(Object.entries(args).filter(([k, v]) => k !== 'app' && k !== 'node' && v !== undefined));
       const apps = args.app && args.app !== 'all' ? [args.app] : ALL_APPS.filter(app => app !== knownCaller);
