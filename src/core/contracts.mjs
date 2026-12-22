@@ -85,5 +85,5 @@ export function queryThreads(raw, query) {
   const pinnedThreads = (raw.pinnedThreads ?? []).filter(matches).map(withAwaiting);
   const seen = new Set(pinnedThreads.map(item => `${item.kind}:${item.hostId}:${item.id}`));
   const threads = (raw.threads ?? []).filter(matches).filter(item => !seen.has(`${item.kind}:${item.hostId}:${item.id}`)).map(withAwaiting);
-  return { ...raw, pinnedThreads, threads, coverage: 'Filters apply to the native recent-thread window plus all pinned threads; this is not an exhaustive historical search.' };
+  return { ...raw, pinnedThreads, threads, coverage: raw.coverage ?? 'Filters apply to the native recent-thread window plus all pinned threads; this is not an exhaustive historical search.' };
 }

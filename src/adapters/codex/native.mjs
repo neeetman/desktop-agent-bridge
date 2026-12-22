@@ -132,6 +132,9 @@ export function unwrapTool(result) {
 export const isDeliverableCodexRemoteHost = hostId =>
   typeof hostId === 'string' && /^(?:remote-control|ssh|wsl):/.test(hostId);
 
+// A connected remote host answers in milliseconds; one that does not must not hold up the local chats.
+const REMOTE_LIST_TIMEOUT_MS = 8000;
+
 export class DesktopTools {
   constructor(pipe, callerThread, {executionRuntime,guardRuntime=withCapability,windowGuard=ensureWindow} = {}) {
     if (!callerThread) throw new Error('Set --caller-thread or CODEX_THREAD_ID to the dispatcher chat ID');
@@ -150,6 +153,41 @@ export class DesktopTools {
         if (item?.id && typeof item.hostId === 'string' && item.hostId) this.threadHosts.set(item.id, item.hostId);
       }
     }
+  }
+  // The default "recent" list builds the whole sidebar: it pages through every stored chat
+  // and waits for every host, so with hundreds of chats it takes 15 s or never answers.
+  // "history" returns one page of one host with the same rows. Builds without it keep "recent".
+  async listRecent(invokeTool, args = {}) {
+    if (this.historyList === undefined) {
+      const {tools} = await this.rpc.request('tools/list', {threadStartKind: 'all'});
+      const modes = tools?.find(item => item.name === 'list_threads')?.inputSchema?.properties?.mode?.enum;
+      this.historyList = Array.isArray(modes) && modes.includes('history');
+    }
+    if (!this.historyList) {
+      const value = await invokeTool('list_threads', args);
+      this.cacheThreadList(value);
+      return value;
+    }
+    const limit = args.limit ?? 50;
+    const page = async (hostId, timeoutMs) => {
+      const {threads} = await invokeTool('list_threads', {mode: 'history', hostId, limit}, timeoutMs);
+      if (!Array.isArray(threads)) throw compatError('CONTRACT_MISMATCH', 'Native list_threads history response changed');
+      return threads;
+    };
+    const unavailableHosts = [];
+    const remotes = async () => {
+      let hosts;
+      try { hosts = (await invokeTool('list_hosts', {}, REMOTE_LIST_TIMEOUT_MS)).hosts ?? []; }
+      catch (error) { unavailableHosts.push({hostId: null, error: error.message}); return []; }
+      const pages = await Promise.all(hosts.map(host => host.hostId).filter(isDeliverableCodexRemoteHost).map(hostId =>
+        page(hostId, REMOTE_LIST_TIMEOUT_MS).catch(error => { unavailableHosts.push({hostId, error: error.message}); return []; })));
+      return pages.flat();
+    };
+    const [local, remote] = await Promise.all([page('local'), remotes()]);
+    const threads = [...local, ...remote].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    this.cacheThreadList({threads});
+    return {pinnedThreads: [], threads: threads.slice(0, limit), ...unavailableHosts.length ? {unavailableHosts} : {},
+      coverage: 'Filters apply to the most recently updated unarchived Codex chats on this machine and its connected remote hosts; this is not an exhaustive historical search.'};
   }
   resolveThreadHostId(threadId, hostId = 'local') {
     if ((!hostId || hostId === 'local') && threadId && this.threadHosts.has(threadId)) return this.threadHosts.get(threadId);
@@ -245,7 +283,7 @@ export class DesktopTools {
     const capability=tool==='set_thread_archived'?'archive':['create_thread','send_message_to_thread'].includes(tool)?'send':'read';
     return this.guardRuntime('codex',capability,async selection=>{
     if(tool==='create_thread' && (selection.profile?.coreApiVersion===2||selection.profile?.evidence?.stage==='messaging-verified'))throw compatError('CAPABILITY_UNSUPPORTED','Generated profiles require validated managed creation');
-    if(this.nativeGeneration&&this.nativeGeneration!==selection.binding?.generation){this.rpc.close();this.settingsRpc?.close();this.nativeSchema=null;this.nativeSchemas=null;}
+    if(this.nativeGeneration&&this.nativeGeneration!==selection.binding?.generation){this.rpc.close();this.settingsRpc?.close();this.nativeSchema=null;this.nativeSchemas=null;this.historyList=undefined;}
     this.nativeGeneration=selection.binding?.generation;
     // Codex completes chat tools only while its window is open: reads and archives fail fast, sends reopen it.
     await this.windowGuard(selection.runningBuild,{reopen:capability==='send'});
@@ -263,19 +301,18 @@ export class DesktopTools {
       const resolvedHost = this.resolveThreadHostId(args.threadId, args.hostId);
       if (resolvedHost !== args.hostId) args = { ...args, hostId: resolvedHost };
     }
-    const invokeTool = async (toolName, toolArgs) => unwrapTool(await this.rpc.request('tools/call', {
+    const invokeTool = async (toolName, toolArgs, callTimeoutMs = timeoutMs) => unwrapTool(await this.rpc.request('tools/call', {
       callerSource: 'codex', namespace: 'codex_app', hostId: 'local',
       threadId: this.callerThread, turnId: 'external-gui-bridge', callId: crypto.randomUUID(),
       tool: toolName, arguments: toolArgs,
-    }, timeoutMs));
+    }, callTimeoutMs));
     let value;
     try {
-      value = await invokeTool(tool, args);
+      value = tool === 'list_threads' ? await this.listRecent(invokeTool, args) : await invokeTool(tool, args);
     } catch (error) {
       if (tool === 'read_thread' && (!args?.hostId || args.hostId === 'local') && args?.threadId && /No Codex thread found for threadId:/i.test(error.message ?? '')) {
         try {
-          const listed = await invokeTool('list_threads', { limit: 50 });
-          this.cacheThreadList(listed);
+          await this.listRecent(invokeTool, { limit: 50 });
         } catch {}
         const discoveredHost = this.threadHosts.get(args.threadId);
         if (discoveredHost && discoveredHost !== 'local') {
@@ -294,7 +331,6 @@ export class DesktopTools {
         throw error;
       }
     }
-    if (tool === 'list_threads') this.cacheThreadList(value);
     if (tool === 'read_thread') {
       if (!value.thread || !Array.isArray(value.turns)) {
         // A reply that only reports an error is about this chat; only an unexplained
