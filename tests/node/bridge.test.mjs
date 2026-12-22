@@ -269,6 +269,21 @@ test('compatibility loss after reservation is a known pre-dispatch failure, not 
  try{const r=await send(),task=await r.json();assert.equal(r.status,503);assert.equal(task.status,'failed');assert.equal(task.dispatchOutcome,'not-started');assert.equal(nativeCreates,0);const replay=await (await send()).json();assert.equal(replay.code,'CACHED_TASK_FAILURE');assert.equal(replay.retrySafe,true);assert.equal(nativeCreates,0);}
  finally{await bridge.close();removeTestDirectory(stateDir);}
 });
+test('a router delivery refused before sending can be retried under the same key, and is sent once',async()=>{
+ const stateDir=fs.mkdtempSync(path.join(os.tmpdir(),'codex-bridge-refused-'));let refused=true;const sent=[];
+ const tools={callerThread:'test',close(){},call:async()=>({thread:{status:{type:'idle'}},turns:[]}),sendNotification:async args=>{
+  if(refused)throw Object.assign(Error('Selected compatibility profile was revoked'),{status:503,code:'PROFILE_REVOKED',dispatchNotStarted:true});
+  sent.push(args.prompt);return {accepted:true};}};
+ const bridge=await startBridge({tools,stateDir,port:0,enableIpc:false}),key='peer-router:'+crypto.randomUUID();
+ const send=prompt=>fetch(bridge.baseUrl+'/v1/threads/chat/messages',{method:'POST',headers:{Authorization:`Bearer ${bridge.token}`,'Idempotency-Key':key},body:JSON.stringify({prompt,callbackMode:'peer',peerNotification:true})});
+ try{
+  for(let i=0;i<3;i++){const r=await send('one'),body=await r.json();assert.equal(r.status,503);assert.equal(body.code,'PROFILE_REVOKED');assert.equal(body.dispatchNotStarted,true);}
+  assert.equal(Object.keys(bridge.state.tasks).length,1);
+  refused=false;const ok=await send('one and two');assert.ok(ok.status<300);assert.equal(sent.length,1);
+  const again=await send('one and two');assert.ok(again.status<300);assert.equal(sent.length,1);
+  assert.equal((await send('changed')).status,409);assert.equal(sent.length,1);
+ }finally{await bridge.close();removeTestDirectory(stateDir);}
+});
 test('asynchronous model/cwd preflight cannot duplicate a concurrent idempotent creation',async()=>{
   const stateDir=fs.mkdtempSync(path.join(os.tmpdir(),'codex-bridge-preflight-'));let creates=0,release;
   const gate=new Promise(resolve=>release=resolve),tools={callerThread:'test',close(){},async prepareExecution(input){await gate;return input;},async call(name){if(name==='create_thread'){creates++;return {threadId:'created',hostId:'local'};}return {thread:{status:{type:'idle'}},turns:[]};}};

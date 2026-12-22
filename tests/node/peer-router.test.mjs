@@ -107,6 +107,24 @@ test('update preflight blocks queued delivery without turning a known-unsent req
  blocked=false;await f.tick();assert.equal(f.sends.length,1);assert.equal(f.router.state.jobs[message.id].status,'delivered');
  }finally{f.close();}
 });
+test('a restart requeues unexpired deliveries that ended on a stored refusal, and nothing else',async()=>{
+ const f=fixture();try{
+  const make=async(text,job={},message={})=>{const m=await f.router.send({from,to,text});
+   Object.assign(f.router.state.jobs[m.id],{status:'failed',blockedByUpdate:'PROFILE_REVOKED',error:'Stored failed result for task x'},job);Object.assign(f.router.state.messages[m.id],{status:'failed'},message);return m.id;};
+  const lead=await make('lead'),follower=await make('follower',{blockedByUpdate:undefined,batchLead:lead});
+  f.router.state.jobs[lead].batch=[lead,follower];
+  const other=await make('other',{error:'Claude session not found'}),direct=await make('direct',{blockedByUpdate:undefined}),
+   unknown=await make('unknown',{status:'unknown'},{status:'unknown'}),expired=await make('expired',{},{expiresAt:Date.now()-1}),reviewed=await make('reviewed',{},{review:{outcome:'ignored'}});
+  f.router.requeueRefused();
+  const status=id=>f.router.state.jobs[id].status;
+  assert.equal(status(lead),'queued');assert.equal(status(follower),'dispatching');
+  assert.deepEqual([lead,follower].map(id=>f.router.state.messages[id].status),['queued','queued']);
+  assert.deepEqual([other,direct,unknown,expired,reviewed].map(status),['failed','failed','unknown','failed','failed']);
+  await f.tick();await f.tick();
+  assert.equal(f.sends.length,1);assert.equal(f.sends[0].key,`peer-router:${lead}`);
+  assert.ok(f.router.state.messages[lead].deliveredAt);assert.ok(f.router.state.messages[follower].deliveredAt);
+ }finally{f.close();}
+});
 test('decision answers persist while the original sender is updating and are dispatched after recovery',async()=>{
  const f=fixture();try{f.setTask('running');const decision=await f.router.requestDecision({from,to,question:'choose',options:['A','B']});
  f.router.backendRequest=async(app,route,...rest)=>{if(app==='codex')throw Object.assign(Error('updating'),{status:503,code:'BUILD_UNSUPPORTED',dispatchNotStarted:true});return f.backendRequest(app,route,...rest);};

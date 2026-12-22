@@ -18,6 +18,8 @@ const json = (res, code, value) => { res.writeHead(code, { 'Content-Type': 'appl
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const nonempty = (value, field) => { if (typeof value !== 'string' || !value.trim()) throw fail(400, `${field} must be nonempty`); return value; };
 const same = (a, b) => { const x = Buffer.from(a ?? ''), y = Buffer.from(b ?? ''); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+const routerKey = (input, key) => input.peerNotification === true && input.callbackMode === 'peer' && !!input.threadId && /^peer-router:[0-9a-f-]{36}$/.test(key ?? '');
+const refusedUnsent = task => task?.status === 'failed' && task.dispatchOutcome === 'not-started' && task.errorStatus === 503;
 function reportTask(task){
   if(!task.cachedResult&&task.status==='failed'&&task.dispatchOutcome==='not-started')
     return {...task,code:task.errorCode,dispatchNotStarted:true,dispatchStage:'notStarted'};
@@ -229,10 +231,19 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
       if (record.recovered) throw Object.assign(fail(409, `Request key is reserved by ledger recovery. Inspect task ${record.taskId} before taking any further action.`), {
         code: 'RECOVERED_KEY_RESERVED', dispatchNotStarted: true,
       });
+      // A router delivery the desktop refused before anything was sent (an adapter being
+      // replaced, for example) must not keep its key: the router retries it, possibly
+      // batched with later messages, and a stored failure would end that retry for good.
+      const pending = dispatching.get(record.taskId);
+      if (pending) await pending;
+      if (routerKey(input, idempotencyKey) && refusedUnsent(state.tasks[record.taskId])) {
+        if (pending) return state.tasks[record.taskId];
+        delete state.tasks[record.taskId]; delete state.idempotency[idempotencyKey];
+        return dispatch(input, idempotencyKey, internal);
+      }
       const expected = record.fingerprintVersion === 2 ? fingerprint : crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex');
       if (record.fingerprint !== expected) throw fail(409, 'Idempotency-Key already used with a different request');
       if (record.fingerprintVersion !== 2) { record.fingerprintVersion = 2; record.fingerprint = fingerprint; save(); }
-      if (dispatching.has(record.taskId)) await dispatching.get(record.taskId);
       return {...state.tasks[record.taskId],cachedResult:true};
     }
     // Historical peerNotification is now the delivery-only transport for all
@@ -241,7 +252,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
     const trackNotificationTurn=notification&&input.trackTurnCompletion===true;
     // The intact router owns this namespace and retains its complete set of
     // historical message IDs. Recovery reserved those IDs before restarting.
-    const routerInput = notification && /^peer-router:[0-9a-f-]{36}$/.test(idempotencyKey ?? '');
+    const routerInput = routerKey(input, idempotencyKey);
     if (!routerInput && !internal.freshDecision) requireNewRecoveryKey(state.recovery, idempotencyKey);
     if(notification&&['model','effort','thinking','cwd','sandboxMode','approvalPolicy','writableRoots','projectId','workspaceId','environment','target'].some(key=>input[key]!==undefined))
       throw fail(400,'Peer input delivery preserves native settings; update execution settings separately');

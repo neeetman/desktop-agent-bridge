@@ -101,9 +101,24 @@ export class PeerRouter {
     this.callbackForwarder=new CallbackForwarder(this);
     this.remote=new RemotePeers(this,{relayDirectory});
     this.healthMonitor=new HealthMonitor({...healthOptions,initial:this.state.health,request:(...args)=>this.backendRequest(...args),onResult:(row,transition)=>this.recordHealth(row,transition)});
+    this.requeueRefused();
     this.store = new RouterStateStore({ file: this.stateFile, state: this.state, ...storeOptions });
     this.store.coolDown(); this.coolTimer = setInterval(() => this.store.coolDown(), 600000); this.coolTimer.unref();
     this.timer = setInterval(() => void this.tick(), pollMs); this.timer.unref(); this.save();
+  }
+  // Backends used to answer the retry of a delivery they had refused unsent with that
+  // stored failure, which ended it. blockedByUpdate marks the refusal; the backend
+  // still checks the durable key, so a delivery that did happen is not repeated.
+  requeueRefused(now = Date.now()) {
+    const open = message => message?.status === 'failed' && !message.review && !message.archivedAt && !message.deletedAt && !message.deliveredAt && !message.replyMessageId;
+    const requeue = (id, status) => { this.state.jobs[id] = { ...this.state.jobs[id], status, error: undefined }; this.state.messages[id] = { ...this.state.messages[id], status: 'queued' }; };
+    for (const [id, job] of Object.entries(this.state.jobs)) {
+      if (job.status !== 'failed' || !job.blockedByUpdate || job.batchLead || job.relay || !/^Stored failed result for task /.test(job.error ?? '')) continue;
+      const batch = job.batch ?? [id];
+      if (now > this.state.messages[id]?.expiresAt || !batch.every(member => this.state.jobs[member]?.status === 'failed' && open(this.state.messages[member]))) continue;
+      // Followers of a batch wait as 'dispatching' and take over the lead's outcome (syncBatch).
+      for (const member of batch) requeue(member, member === id ? 'queued' : 'dispatching');
+    }
   }
   // Marks the state for writing and returns a promise that resolves true once this
   // change is on disk (false when that write failed; it is retried and the state
