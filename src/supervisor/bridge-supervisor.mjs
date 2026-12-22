@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { backoffMs, childEnvironment, matchesScript, serviceProcess, shouldRecover, restoreAppState, requireProcessSnapshot, installedDesktopExecutable,runningDesktopCandidates,startBlocker,confirmUnhealthy,NATIVE_PROBE,nativeProbeDue,reportProbeFailure,trackHeartbeat } from './supervisor-policy.mjs';
+import { backoffMs, childEnvironment, matchesScript, serviceProcess, shouldRecover, restoreAppState, requireProcessSnapshot, installedDesktopExecutable,desktopUpdatePending,runningDesktopCandidates,startBlocker,confirmUnhealthy,NATIVE_PROBE,nativeProbeDue,reportProbeFailure,trackHeartbeat } from './supervisor-policy.mjs';
 import { codexMcp } from '../adapters/codex/codex-mcp-control.mjs';
 import { lifecycle } from '../adapters/claude/claude-lifecycle.mjs';
 import {coordinator} from '../compat/compatibility.mjs';
@@ -89,7 +89,7 @@ export class Supervisor {
   }
   writeState(){
     for(const service of this.services.values())this.state.services[service.name]={pid:service.pid??null,state:service.state??'waiting',restarts:service.restarts,failures:service.failures,lastError:service.lastError??null,nextStart:service.nextStart};
-    for(const app of this.apps.values())this.state.apps[app.name]={pid:app.pid,runningExecutable:app.executable,installedExecutable:app.installedExecutable??app.executable,updatePending:!!app.pid&&!!app.installedExecutable&&app.executable!==app.installedExecutable,closedByUser:app.closedByUser,lastExitCode:app.lastExitCode??null,state:app.pid?'running':app.closedByUser?'closed_by_user':'starting'};
+    for(const app of this.apps.values())this.state.apps[app.name]={pid:app.pid,runningExecutable:app.executable,installedExecutable:app.installedExecutable??app.executable,updatePending:desktopUpdatePending(app),closedByUser:app.closedByUser,lastExitCode:app.lastExitCode??null,state:app.pid?'running':app.closedByUser?'closed_by_user':'starting'};
     atomic(path.join(DIRECTORY,'state.json'),this.state);
   }
   logHandles(name){

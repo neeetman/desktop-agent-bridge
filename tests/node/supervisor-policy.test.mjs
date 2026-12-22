@@ -65,3 +65,12 @@ test('failed or incomplete process enumeration cannot be interpreted as all mana
  assert.equal(requireProcessSnapshot([own],123).get(123),own);
  assert.equal(requireProcessSnapshot(own,123).size,1);
 });
+
+test('an update is pending only when the running desktop is another file, not another spelling of it', async () => {
+  const { desktopUpdatePending } = await import('../../src/supervisor/supervisor-policy.mjs');
+  const installedExecutable = 'C:\\Program Files\\WindowsApps\\Claude_2.0.0.0_x64__x\\app\\Claude.exe';
+  assert.equal(desktopUpdatePending({ pid: 1, executable: installedExecutable.replace('Claude.exe', 'claude.exe'), installedExecutable }), false);
+  assert.equal(desktopUpdatePending({ pid: 1, executable: installedExecutable.replace('2.0.0.0', '1.0.0.0'), installedExecutable }), true);
+  assert.equal(desktopUpdatePending({ pid: null, executable: 'C:\\old.exe', installedExecutable }), false);
+  assert.equal(desktopUpdatePending({ pid: 1, executable: 'C:\\old.exe' }), false);
+});

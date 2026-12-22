@@ -112,8 +112,11 @@ export function installedDesktopExecutable(name, packages) {
   if (!identity || !installed?.InstallLocation) return null;
   return path.win32.join(installed.InstallLocation, 'app', executable);
 }
+// Windows paths ignore case, and Windows may report a running claude.exe for an installed Claude.exe.
+const samePath = (a, b) => a?.toLowerCase() === b?.toLowerCase();
+export const desktopUpdatePending = app => !!app.pid && !!app.installedExecutable && !samePath(app.executable, app.installedExecutable);
 export function runningDesktopCandidates(app,rows){
- const values=[...rows.values()],same=(a,b)=>a?.toLowerCase()===b?.toLowerCase();
+ const values=[...rows.values()],same=samePath;
  return values.filter(row=>{
   const executable=row.ExecutablePath;if(!executable)return false;
   const matches=same(executable,app.executable)||same(executable,app.installedExecutable)||app.name==='codex'&&/\\OpenAI\.Codex_[^\\]+\\app\\ChatGPT\.exe$/i.test(executable)||app.name==='claude'&&/\\Claude_[^\\]+\\app\\Claude\.exe$/i.test(executable);
