@@ -18,6 +18,13 @@ export async function lifecycle(method, options={}) {
     return lifecycleWire(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}});
   });
 }
+// The desktop runs, but its page crashed or is not open. Electron raises this before it
+// hands the script to the page, so nothing was sent and the caller may retry.
+const PAGE_GONE = /^(?:Error: )?(?:Render frame was disposed before WebFrameMain could be accessed|Claude app page unavailable)$/;
+export function lifecycleError(result) {
+  if (!result.dispatchNotStarted && PAGE_GONE.test(result.error)) return Object.assign(new Error(`Claude's window has no working page (${result.error}); reopen or restart Claude`), { code: 'APP_WINDOW_UNAVAILABLE', status: 503, dispatchNotStarted: true });
+  return Object.assign(new Error(result.error),{code:result.code,status:result.status,...result.dispatchNotStarted?{dispatchNotStarted:true}:{}});
+}
 export function lifecycleWire(method, { pipe = '\\\\.\\pipe\\claude-gui-bridge-control', connectionFile = fileURLToPath(projectURL("runtime/claude-relay/connection.json")), payload = {} } = {}) {
   const { token } = JSON.parse(fs.readFileSync(connectionFile, 'utf8'));
   return new Promise((resolve, reject) => {
@@ -30,7 +37,7 @@ export function lifecycleWire(method, { pipe = '\\\\.\\pipe\\claude-gui-bridge-c
       data += chunk.toString('utf8');
       if (data.length > (['native','peer'].includes(method)?8*1024*1024:65536)) return socket.destroy(new Error('Lifecycle response too large'));
       const index = data.indexOf('\n'); if (index < 0) return;
-      try { const result = JSON.parse(data.slice(0, index)); socket.end(); if (result.error) reject(Object.assign(new Error(result.error),{code:result.code,status:result.status,...result.dispatchNotStarted?{dispatchNotStarted:true}:{}})); else resolve(result); }
+      try { const result = JSON.parse(data.slice(0, index)); socket.end(); if (result.error) reject(lifecycleError(result)); else resolve(result); }
       catch (error) { reject(error); socket.destroy(); }
     });
   });

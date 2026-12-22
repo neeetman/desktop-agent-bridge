@@ -107,3 +107,15 @@ test('an idle Claude chat whose last turn ends on a plain-text question waits fo
   await tools.call('list_threads', { limit: 10 });
   assert.equal(tails.length, 2, 'a turn is read once');
 });
+
+test('a crashed Claude page is a known-unsent refusal; other native errors stay uncertain', async () => {
+  const { lifecycleError } = await import('../../src/adapters/claude/claude-lifecycle.mjs');
+  for (const error of ['Render frame was disposed before WebFrameMain could be accessed', 'Claude app page unavailable']) {
+    const gone = lifecycleError({ error });
+    assert.equal(gone.code, 'APP_WINDOW_UNAVAILABLE'); assert.equal(gone.status, 503); assert.equal(gone.dispatchNotStarted, true);
+  }
+  for (const error of ['Script failed to execute', 'Error: chat said: Claude app page unavailable']) {
+    const other = lifecycleError({ error }); assert.equal(other.dispatchNotStarted, undefined); assert.equal(other.code, undefined);
+  }
+  assert.deepEqual({ ...lifecycleError({ error: 'x', code: 'C', status: 400, dispatchNotStarted: true }) }, { code: 'C', status: 400, dispatchNotStarted: true });
+});

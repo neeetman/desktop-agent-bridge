@@ -332,7 +332,7 @@ export class PeerRouter {
       : ['unknown','failed','expired','interrupted'].includes(job.status) ? job.status
       : message.deliveredAt ? 'delivered' : job.status === 'queued' && job.blockedByUpdate
         ? job.blockedByUpdate === 'CONTRACT_MISMATCH' ? 'waiting_for_contract'
-          : ['SERVICE_INITIALIZING','CREDENTIALS_NOT_READY','APP_NOT_RUNNING'].includes(job.blockedByUpdate) ? 'waiting_for_connection' : 'waiting_for_adapter'
+          : ['SERVICE_INITIALIZING','CREDENTIALS_NOT_READY','APP_NOT_RUNNING','APP_WINDOW_UNAVAILABLE'].includes(job.blockedByUpdate) ? 'waiting_for_connection' : 'waiting_for_adapter'
         : job.status;
     return {id:message.id, callerId:message.callerId ?? null, kind:message.kind, from:message.from, to:message.to,
       stage, jobStatus:job.status, createdAt:message.createdAt, deliveredAt:message.deliveredAt ?? null,
