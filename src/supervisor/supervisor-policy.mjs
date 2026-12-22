@@ -69,10 +69,11 @@ export async function confirmUnhealthy(check, { attempts = 3, delayMs = 2000, sl
   }
   return true;
 }
-// Native probes ask each desktop for its newest thread. Codex builds that list from
-// every local chat, which can take well over 12 s on a machine with hundreds of chats,
-// so it gets a wider budget. A healthy desktop is probed less often so the probe
-// itself does not keep the list builder busy; a failing one is rechecked sooner.
+// Native probes ask each desktop for its newest thread. Codex is asked about this machine
+// only: its combined list waits for every connected host, so a slow cloud host would read as
+// a failing desktop. Older builds have only that list, hence the wider budget. A healthy
+// desktop is probed less often; a failing one is rechecked sooner.
+export const nativeProbeRoute = app => app === 'codex' ? '/v1/threads?limit=1&hostId=local' : '/v1/threads?limit=1';
 export const NATIVE_PROBE = {
   timeoutMs: { codex: 45000, claude: 12000, deepseek: 12000 },
   failingIntervalMs: 30000,

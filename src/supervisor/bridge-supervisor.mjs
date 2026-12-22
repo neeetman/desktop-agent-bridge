@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { backoffMs, childEnvironment, matchesScript, serviceProcess, shouldRecover, restoreAppState, requireProcessSnapshot, installedDesktopExecutable,desktopUpdatePending,runningDesktopCandidates,startBlocker,confirmUnhealthy,NATIVE_PROBE,nativeProbeDue,reportProbeFailure,trackHeartbeat } from './supervisor-policy.mjs';
+import { backoffMs, childEnvironment, matchesScript, serviceProcess, shouldRecover, restoreAppState, requireProcessSnapshot, installedDesktopExecutable,desktopUpdatePending,runningDesktopCandidates,startBlocker,confirmUnhealthy,NATIVE_PROBE,nativeProbeRoute,nativeProbeDue,reportProbeFailure,trackHeartbeat } from './supervisor-policy.mjs';
 import { codexMcp } from '../adapters/codex/codex-mcp-control.mjs';
 import { lifecycle } from '../adapters/claude/claude-lifecycle.mjs';
 import {coordinator} from '../compat/compatibility.mjs';
@@ -261,7 +261,7 @@ export class Supervisor {
         if(!nativeProbeDue({lastAt:probe.lastAt,failures:this.nativeFailures[app]},clock()))continue;
         const started=clock();probe.lastAt=started;
         try{
-          await request(sourcePath(ROOT,service.connection),'/v1/threads?limit=1','GET',undefined,NATIVE_PROBE.timeoutMs[app]);
+          await request(sourcePath(ROOT,service.connection),nativeProbeRoute(app),'GET',undefined,NATIVE_PROBE.timeoutMs[app]);
           const durationMs=clock()-started;
           if(this.nativeFailures[app])record('native.probe_recovered',{app,failures:this.nativeFailures[app],durationMs});
           else if(durationMs>=NATIVE_PROBE.slowMs&&started-probe.slowReportedAt>=NATIVE_PROBE.slowReportMs){probe.slowReportedAt=started;record('native.probe_slow',{app,durationMs});}

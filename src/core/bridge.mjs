@@ -416,7 +416,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
       if (req.method === 'GET' && ['/v1/sessions', '/v1/threads'].includes(url.pathname)) {
         const limit = Number(url.searchParams.get('limit') ?? 50);
         if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw fail(400, 'limit must be 1-50');
-        return json(res, 200, queryThreads(await tools.call('list_threads', { limit }), url.searchParams));
+        return json(res, 200, queryThreads(await tools.call('list_threads', { limit, ...url.searchParams.get('hostId') ? { hostId: url.searchParams.get('hostId') } : {} }), url.searchParams));
       }
       if (req.method === 'GET' && url.pathname === '/v1/threads/archived') return json(res, 200, await tools.call('list_archived_threads', { source: 'codex', limit: Number(url.searchParams.get('limit') ?? 50), cursor: url.searchParams.get('cursor') ?? undefined, hostId: url.searchParams.get('hostId') ?? undefined }));
       if (req.method === 'GET' && url.pathname === '/v1/decisions') return json(res, 200, { decisions: Object.values(state.decisions).filter(item => !url.searchParams.has('status') || item.status === url.searchParams.get('status')) });

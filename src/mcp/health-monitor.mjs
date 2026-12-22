@@ -1,4 +1,5 @@
 import {performance} from 'node:perf_hooks';
+import {nativeProbeRoute} from '../supervisor/supervisor-policy.mjs';
 
 export const HEALTH_POLICY = Object.freeze({
   intervalMs: 30000,
@@ -104,7 +105,7 @@ export class HealthMonitor {
     let service, error;
     try {
       service = await this.step(app, 'service_http', '/health', this.policy.serviceTimeoutMs, steps, runEntry);
-      await this.step(app, 'native_threads', '/v1/threads?limit=1', this.policy.nativeTimeoutMs, steps, runEntry);
+      await this.step(app, 'native_threads', nativeProbeRoute(app), this.policy.nativeTimeoutMs, steps, runEntry);
     } catch (caught) { error = caught; }
     if (this.closed || runEntry?.evicted) return this.rows[app];
     const now = this.now(), checkedAt = new Date(now).toISOString(), ok = !error;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DesktopTools} from '../../src/adapters/codex/native.mjs';
 import {queryThreads} from '../../src/core/contracts.mjs';
+import {nativeProbeRoute} from '../../src/supervisor/supervisor-policy.mjs';
 
 const REMOTE = 'remote-control:env_1', SSH = 'ssh:box';
 const row = (id, hostId, updatedAt, extra = {}) => ({id, hostId, updatedAt, kind: 'codex', status: 'idle', title: id, ...extra});
@@ -61,4 +62,15 @@ test('a Codex build without the history mode keeps the recent list', async () =>
   assert.deepEqual(value.pinnedThreads.map(item => item.id), ['p']);
   assert.deepEqual(calls.map(call => [call.tool, call.args]), [['list_threads', {limit: 1}]]);
   assert.equal(tools.resolveThreadHostId('p'), SSH);
+});
+
+test('a health probe asks Codex about this machine only', async () => {
+  assert.equal(nativeProbeRoute('codex'), '/v1/threads?limit=1&hostId=local');
+  assert.equal(nativeProbeRoute('claude'), '/v1/threads?limit=1');
+  const {tools, calls} = desktop(() => ({threads: [row('a', 'local', 1)]}));
+  assert.deepEqual((await tools.call('list_threads', {limit: 1, hostId: 'local'})).threads.map(item => item.id), ['a']);
+  assert.deepEqual(calls.map(call => [call.tool, call.args.hostId]), [['list_threads', 'local']]);
+  const old = desktop(() => ({pinnedThreads: [], threads: []}), {modes: null});
+  await old.tools.call('list_threads', {limit: 1, hostId: 'local'});
+  assert.deepEqual(old.calls.map(call => call.args), [{limit: 1}], 'an older build is not sent a field it does not know');
 });

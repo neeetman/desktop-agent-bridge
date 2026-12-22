@@ -157,7 +157,8 @@ export class DesktopTools {
   // The default "recent" list builds the whole sidebar: it pages through every stored chat
   // and waits for every host, so with hundreds of chats it takes 15 s or never answers.
   // "history" returns one page of one host with the same rows. Builds without it keep "recent".
-  async listRecent(invokeTool, args = {}) {
+  // With hostId only that host is asked, so a health probe never waits for another machine.
+  async listRecent(invokeTool, {hostId: only, ...args} = {}) {
     if (this.historyList === undefined) {
       const {tools} = await this.rpc.request('tools/list', {threadStartKind: 'all'});
       const modes = tools?.find(item => item.name === 'list_threads')?.inputSchema?.properties?.mode?.enum;
@@ -174,6 +175,11 @@ export class DesktopTools {
       if (!Array.isArray(threads)) throw compatError('CONTRACT_MISMATCH', 'Native list_threads history response changed');
       return threads;
     };
+    if (only) {
+      const threads = await page(only);
+      this.cacheThreadList({threads});
+      return {pinnedThreads: [], threads};
+    }
     const unavailableHosts = [];
     const remotes = async () => {
       let hosts;
