@@ -721,10 +721,10 @@ export async function certify(app, threads = {}) {
 // Codex connection and conversation manager. The package it yields carries "read"
 // alone, unless the probe also finds every interface the bridge calls: all Claude session
 // methods, or Codex tool schemas that accept what the bridge passes. Then it carries "send"
-// too. A Codex manager class with every reply method adds "answer", an app server that
+// too. A Codex manager class with every reply method adds "answer", with
+// every creation method "create", "permissions" and "fullAccess" (each policy is then read back), an app server that
 // knows every MCP request "mcp", and its archive tool "archive". Only names
-// and schemas are checked and no message is sent, so Codex managed creation
-// and permission changes still need a real validation or a package from GitHub.
+// and schemas are checked and no message is sent.
 const READ_PROBE_MS = 2 * 60 * 1000;
 async function codexToolSchemas() {
   const rpc = new PipeRpc(await discoverToolPipe());

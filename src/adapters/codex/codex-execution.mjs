@@ -6,7 +6,7 @@ import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {coordinator,withCapability,sameBinding,compatError} from '../../compat/compatibility.mjs';
 import policy from '../../core/execution-policy.cjs';
-import {checkExecutionOperation,limitedExecution,verifyFullAccess} from '../../compat/capability-checks.mjs';
+import {checkExecutionOperation,limitedExecution,verifyExecution,verifyFullAccess} from '../../compat/capability-checks.mjs';
 const run=promisify(execFile);let attaching;
 export async function ensureExecution(){
  const selection=await coordinator.resolve('codex','execution');
@@ -23,6 +23,7 @@ export async function executionRpc(method,params={}){
      const fullAccess=input?.sandboxMode==='danger-full-access';
      checkExecutionOperation(selection.effectiveCapabilities??selection.profile.capabilities,method,input,fullAccess&&policy.readSettings().allowFullAccess===true);
      if(fullAccess)return verifyFullAccess(method,await executionWire(method,request));
+     if(selection.profile.coreApiVersion!==2&&['create','prepare','set_permissions'].includes(method))return verifyExecution(method,input,await executionWire(method,request));
    }
    return executionWire(method,request);
  });

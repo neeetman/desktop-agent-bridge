@@ -60,11 +60,17 @@ export const CLAUDE_EXTRA_METHODS = ["mcpRetryConnection", "archive", "unarchive
 // What answering a waiting Codex chat calls on its conversation manager.
 export const CODEX_ANSWER_METHODS = ["getConversation", "replyWithUserInputResponse", "replyWithCommandExecutionApprovalDecision",
   "replyWithFileChangeApprovalDecision", "replyWithPermissionsRequestApprovalResponse"];
+// What creating a managed chat and changing its permissions calls on the same manager. Names cannot
+// show that a policy still takes effect, so on such a build every one is read back before any work
+// is sent (verifyExecution).
+export const CODEX_CREATE_METHODS = ["readThread", "getConversation", "getThreadExecutionState", "startConversation", "resumeConversation",
+  "updateThreadSettingsForNextTurn", "setThreadTitle"];
+export const CODEX_MANAGER_METHODS = [...new Set([...CODEX_ANSWER_METHODS, ...CODEX_CREATE_METHODS])];
 // What the Codex MCP helper asks of the app server.
 export const CODEX_MCP_REQUESTS = ["thread/loaded/list", "thread/read", "mcpServerStatus/list", "config/mcpServer/reload", "mcpServer/tool/call"];
 // Raised when a check can grant something it could not before, so a build that passed the older
 // one is checked once more. Evidence without a number is from rules 1.
-export const INTERFACE_RULES = Object.freeze({ codex: 2, claude: 1 });
+export const INTERFACE_RULES = Object.freeze({ codex: 3, claude: 1 });
 export const outdatedCheck = (profile) => profile?.evidence?.stage === "interface-verified" &&
   (profile.evidence.rules ?? 1) < INTERFACE_RULES[profile.app];
 export function interfaceCapabilities(app, probe) {
@@ -84,16 +90,19 @@ export function interfaceCapabilities(app, probe) {
       (schema.required ?? []).every((key) => passed.includes(key));
   };
   if (!accepts("read_thread", ["threadId", "hostId", "turnLimit"]) || !accepts("send_message_to_thread", ["threadId", "hostId", "prompt"])) return ["read"];
+  const manager = (names) => names.every((name) => probe.managerMethods?.includes(name));
   return ["read", "send",
-    ...(CODEX_ANSWER_METHODS.every((name) => probe.managerMethods?.includes(name)) ? ["answer"] : []),
+    ...(manager(CODEX_CREATE_METHODS) ? ["create", "permissions", "fullAccess"] : []),
+    ...(manager(CODEX_ANSWER_METHODS) ? ["answer"] : []),
     ...(probe.appServer?.mcpStatus === true && CODEX_MCP_REQUESTS.every((name) => probe.appServer.requests?.includes(name)) ? ["mcp"] : []),
     ...(accepts("set_thread_archived", ["source", "threadId", "hostId", "archived"]) ? ["archive"] : [])];
 }
 // The capability a profile needs for one use. Codex answers waiting chats through its execution
-// helper; a build known by its interfaces alone gets that helper for reading and answering only.
+// helper; a build known by its interfaces alone may have that helper for reading and answering only.
 export function requiredCapability(profile, capability) {
   if (profile.app !== "codex" || capability !== "execution") return capability;
-  return profile.coreApiVersion === 2 ? "create" : profile.evidence?.stage === "interface-verified" ? "answer" : capability;
+  if (profile.coreApiVersion === 2) return "create";
+  return profile.evidence?.stage !== "interface-verified" ? capability : profile.capabilities?.includes("create") ? "create" : "answer";
 }
 // Everything the execution helper does beyond that is checked against the capabilities.
 export const limitedExecution = (profile) => profile?.coreApiVersion === 2 || profile?.evidence?.stage === "interface-verified";
@@ -128,9 +137,24 @@ export function checkExecutionOperation(caps, method, input, allowFullAccess = f
     );
 }
 
+const nativeExecution = (method, result) => method === "create" ? result.execution :
+  method === "set_permissions" ? result.nativeExecution : result;
+// On a build known by its interfaces alone, the policy Codex reports for the next turn must be the
+// one that was asked for. A new chat starts empty, so nothing has run by then.
+export function verifyExecution(method, input, result) {
+  const native = nativeExecution(method, result), actual = native?.nextTurnPermissions;
+  const plain = (dir) => String(dir).replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+  const allowed = [native?.cwd, ...(input?.writableRoots ?? [])].filter(Boolean).map(plain);
+  if (!input?.sandboxMode || actual?.sandboxMode !== input.sandboxMode || actual.approvalPolicy !== input.approvalPolicy ||
+      (actual.writableRoots ?? []).some((dir) => !allowed.includes(plain(dir))) ||
+      (input.sandboxMode !== "danger-full-access" && native.nativeNextTurnSettings?.sandboxPolicy?.networkAccess === true))
+    throw Object.assign(Error("Codex did not confirm the requested permissions; no work was sent"), {
+      code: "EXECUTION_READBACK_MISMATCH", status: 503, createdThreadId: method === "create" ? result?.threadId : undefined,
+    });
+  return result;
+}
 export function verifyFullAccess(method, result) {
-  const native = method === "create" ? result.execution :
-    method === "set_permissions" ? result.nativeExecution : result;
+  const native = nativeExecution(method, result);
   const permissions = native?.nextTurnPermissions;
   if (permissions?.sandboxMode !== "danger-full-access" ||
       permissions.approvalPolicy !== "never" || permissions.writableRoots?.length) {

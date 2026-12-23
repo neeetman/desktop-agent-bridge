@@ -264,7 +264,7 @@ export class DesktopTools {
   }
   async readSettings(threadId, hostId = 'local') {
     if(this.isExecutionManaged(threadId))return this.guardRuntime('codex','read',async selection=>{
-      if(selection.profile?.coreApiVersion===2)return this.readSettingsGuarded(threadId,hostId);
+      if(limitedExecution(selection.profile))return this.readSettingsGuarded(threadId,hostId);
       return this.guardRuntime('codex','settings',()=>this.readSettingsGuarded(threadId,hostId));
     });
     return this.guardRuntime('codex','settings',()=>this.readSettingsGuarded(threadId,hostId));

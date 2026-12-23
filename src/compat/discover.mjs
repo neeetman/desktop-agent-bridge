@@ -10,7 +10,7 @@ import {
   coordinator,
   ROOT,
 } from "./compatibility.mjs";
-import { generated, CODEX_ANSWER_METHODS } from "./capability-checks.mjs";
+import { generated, CODEX_MANAGER_METHODS } from "./capability-checks.mjs";
 
 const PEER_HELPER = "claude-peer-send.cjs";
 
@@ -208,7 +208,7 @@ export function locatePeer(files) {
 const memberName = (m) =>
   m.key?.type === "PrivateIdentifier" ? null : (m.key?.name ?? m.key?.value);
 
-// found.managerMethods: what answering needs, when one Codex class has all of it. The live manager
+// found.managerMethods: what the bridge calls, as far as the Codex class with most of it has it. The live manager
 // client is an RPC proxy that claims every name, so only the bundle can tell.
 export function locate(app, files, found = {}) {
   const hits = { connection: [], manager: [], session: [], proxy: [], registry: [] };
@@ -260,7 +260,8 @@ export function locate(app, files, found = {}) {
               p.value.type === "FunctionExpression",
           );
           if (!module) return;
-          if (CODEX_ANSWER_METHODS.every((k) => members.has(k))) found.managerMethods = [...CODEX_ANSWER_METHODS];
+          const known = CODEX_MANAGER_METHODS.filter((k) => members.has(k));
+          if (known.length > (found.managerMethods?.length ?? 0)) found.managerMethods = known;
           const row = { file, id: module.key.value, name: n.id?.name };
           if (
             [

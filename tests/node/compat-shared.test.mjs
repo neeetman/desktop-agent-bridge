@@ -119,6 +119,15 @@ test('a build with no package anywhere is attached for reading only, after a liv
     assert.equal(requiredCapability(able,'execution'),'answer');assert.equal(limitedExecution(able),true);
     for(const method of ['waiting','answer'])checkExecutionOperation(able.capabilities,method,{});
     for(const method of ['create','set_permissions','prepare'])assert.throws(()=>checkExecutionOperation(able.capabilities,method,{sandboxMode:'read-only',approvalPolicy:'on-request'}),/outside the validated profile/);
+    // With every creation method it also creates chats and changes permissions; one missing costs all three.
+    const {CODEX_MANAGER_METHODS:methods}=await import('../../src/compat/capability-checks.mjs');
+    assert.deepEqual((await answering(methods.filter(m=>m!=='updateThreadSettingsForNextTurn'))).capabilities,['read','send','answer']);
+    assert.deepEqual((await answering(methods)).capabilities,['read','send','create','permissions','fullAccess','answer']);
+    const creating=JSON.parse(fs.readFileSync(path.join(folder,'profile.json'),'utf8'));validateProfile(creating);
+    assert.equal(requiredCapability(creating,'execution'),'create');
+    for(const policy of [{sandboxMode:'read-only',approvalPolicy:'on-request'},{sandboxMode:'danger-full-access',approvalPolicy:'never'}])
+      for(const method of ['create','set_permissions','prepare'])checkExecutionOperation(creating.capabilities,method,policy);
+    assert.throws(()=>checkExecutionOperation(creating.capabilities,'create',{sandboxMode:'workspace-write',approvalPolicy:'never'}),/outside the validated profile/);
     // MCP reload needs every app server request, archiving only its tool; each is granted by itself.
     const {CODEX_MCP_REQUESTS:requests,INTERFACE_RULES,outdatedCheck}=await import('../../src/compat/capability-checks.mjs');
     const archive=tool('set_thread_archived',['source','threadId','hostId','archived'],['archived']);
@@ -143,6 +152,19 @@ test('a build with no package anywhere is attached for reading only, after a liv
       open:async()=>({call:async()=>({connected:false}),close:()=>closed++})}),/read probe failed/);
     assert.ok(!fs.existsSync(path.join(folder,'profile.json')));assert.ok(!fs.existsSync(lock));assert.equal(closed,2);
   }finally{fs.rmSync(folder,{recursive:true,force:true});}
+});
+
+test('a build known by its interfaces must confirm the requested permissions before work is sent',async()=>{
+  const {verifyExecution}=await import('../../src/compat/capability-checks.mjs');
+  const native=(sandboxMode,approvalPolicy,writableRoots=[],networkAccess=false)=>({cwd:'D:\\Work\\a',nextTurnPermissions:{sandboxMode,approvalPolicy,writableRoots},nativeNextTurnSettings:{sandboxPolicy:{networkAccess}}});
+  const write={sandboxMode:'workspace-write',approvalPolicy:'on-request'},ok=native('workspace-write','on-request',['d:/work/a/']);
+  assert.equal(verifyExecution('prepare',write,ok),ok);
+  verifyExecution('create',write,{threadId:'t',execution:ok});verifyExecution('set_permissions',write,{nativeExecution:ok});
+  // Ignored, widened or unreadable settings are all refused, and a created chat stays named.
+  for(const bad of [native('danger-full-access','on-request'),native('workspace-write','never',['D:\\Work\\a']),native('workspace-write','on-request',['D:\\']),
+    native('workspace-write','on-request',['D:\\Work\\a'],true),{loaded:false}])
+    assert.throws(()=>verifyExecution('create',write,{threadId:'t',execution:bad}),{code:'EXECUTION_READBACK_MISMATCH',createdThreadId:'t'});
+  assert.throws(()=>verifyExecution('prepare',undefined,ok),{code:'EXECUTION_READBACK_MISMATCH'});
 });
 
 test('an empty GitHub lookup tries the read fallback once, and a read-only build keeps looking for its package',async()=>{
