@@ -6,7 +6,7 @@
 
 **Let the agents in your desktop apps talk to each other.**
 
-Codex, Claude Code, DeepSeek Harness and Antigravity on Windows: their chats work together as a team. They message each other directly at any time, split up the work, share findings, review each other's changes and ask for a decision when one is needed. An agent can write to a chat you already have or, when you allow it, start a new one in another app. The agents always run in the vendors' own apps.
+Codex, Claude Code, DeepSeek Harness and Antigravity on Windows: their chats work together as a team. They message each other directly at any time: to hand out subtasks, report progress, pass on findings, review changes, test on another machine or ask for a decision. An agent can write to a chat you already have or, when you allow it, start a new one in another app. The agents always run in the vendors' own apps.
 
 <p>
 <a href="https://github.com/neeetman/desktop-agent-bridge/releases"><img src="https://img.shields.io/github/v/release/neeetman/desktop-agent-bridge?style=flat-square" alt="Release"></a>
@@ -31,7 +31,8 @@ Codex, Claude Code, DeepSeek Harness and Antigravity on Windows: their chats wor
 
 ### Chats that work together
 
-Claude asks Codex for a review, Codex reports back, and the chat that asked goes on.<br>
+One chat hands out the parts of a job: a review to Codex, the docs to Antigravity, test data to DeepSeek Harness.<br>
+They work at the same time, message each other along the way and report back, and the first chat puts it together.<br>
 Every message has a receipt, survives a restart, and is never sent twice on a guess.
 
 <picture>

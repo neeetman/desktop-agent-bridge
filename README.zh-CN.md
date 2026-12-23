@@ -6,7 +6,7 @@
 
 **让各个桌面应用里的智能体互相说话。**
 
-让 Windows 上的 Codex、Claude Code、DeepSeek Harness 和 Antigravity 协同工作：它们的会话随时可以直接互发消息，分工干活、同步进展、互相审查，需要时也能请对方做决定。可以发给已有的会话，也可以经你允许在另一个应用里新建会话；智能体始终运行在各家自己的客户端里。
+让 Windows 上的 Codex、Claude Code、DeepSeek Harness 和 Antigravity 协同工作：它们的会话随时可以直接互发消息，用来派发子任务、同步进展、交接资料、互相审查、到另一台机器上测试，或者请对方做决定。可以发给已有的会话，也可以经你允许在另一个应用里新建会话；智能体始终运行在各家自己的客户端里。
 
 <p>
 <a href="https://github.com/neeetman/desktop-agent-bridge/releases"><img src="https://img.shields.io/github/v/release/neeetman/desktop-agent-bridge?style=flat-square" alt="Release"></a>
@@ -31,7 +31,8 @@
 
 ### 会话之间协作
 
-Claude 请 Codex 审查，Codex 审完回报，原来的会话接着做。<br>
+一个会话把活分出去：审查给 Codex，文档给 Antigravity，测试数据给 DeepSeek Harness。<br>
+几边同时干，中途随时互发消息，做完回报，由最初的会话汇总。<br>
 每条消息都有回执，重启不丢，结果不明时不会擅自重发。
 
 <picture>
