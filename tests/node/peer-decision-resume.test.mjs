@@ -108,3 +108,34 @@ test('a peer answer the desktop refuses before sending records the reason and le
   assert.equal(router.state.decisions[peer.id].reopenCount,2);
  }finally{router.close();await bridge.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
+
+test('declining resumes the paused callback task with the reason; its decision cannot be withdrawn',async()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'peer-decision-declined-'));
+ let sends=0;
+ const tools={callerThread:'controller',close(){},async call(name,args){
+  if(name==='create_thread')return {threadId:'worker',hostId:'local'};
+  if(name==='read_thread')return {thread:{status:{type:'idle'}},turns:[]};
+  if(name==='send_message_to_thread'){sends++;return {threadId:args.threadId};}
+  throw Error(name);
+ }};
+ const bridge=await startBridge({tools,stateDir:path.join(directory,'backend'),port:0,enableIpc:false,pollMs:1e9});
+ const request=async(route,method='GET',body)=>{
+  const response=await fetch(bridge.baseUrl+route,{method,headers:{Authorization:'Bearer '+bridge.token,'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+  const result=await response.json();if(!response.ok)throw Object.assign(Error(result.error),{status:response.status,code:result.code});return result;
+ };
+ const backendRequest=async(app,route,method,body)=>app==='claude'?{settings:{},thread:{status:{type:'active'}}}:request(route,method,body);
+ const router=new PeerRouter({directory:path.join(directory,'router'),backendRequest,pollMs:1e9});router.tick=async()=>{};
+ const worker={app:'codex',threadId:'worker'},supervisor={app:'claude',threadId:'supervisor'};
+ try{
+  const task=await request('/v1/tasks','POST',{prompt:'work'});
+  const callback=await request('/v1/inbox','POST',{taskId:task.id,messageId:'callback',kind:'decision',question:'q',options:['A','B']});
+  const peer=await router.requestDecision({from:worker,to:supervisor,question:'q',context:'Callback decision ID: '+callback.decisionId,options:['A','B']});
+  await assert.rejects(router.withdrawDecision({from:worker,decisionId:peer.id,reason:'solved'}),{code:'DECISION_RESUMES_TASK',status:409});
+  assert.equal(peer.status,'pending');
+  await router.answerDecision({from:supervisor,decisionId:peer.id,decline:true,context:'neither fits'});
+  await PeerRouter.prototype.tick.call(router);
+  assert.equal(sends,1);assert.equal(bridge.state.tasks[task.id].status,'resumed');
+  const answer=router.state.jobs[peer.answerMessageId];assert.equal(answer.status,'delivered');
+  assert.match(bridge.state.tasks[answer.taskId].prompt,/neither fits/);
+ }finally{router.close();await bridge.close();fs.rmSync(directory,{recursive:true,force:true});}
+});

@@ -51,7 +51,7 @@ Codex、Claude 和 Antigravity 使用 `peer-client.mjs` 的 stdio MCP；DeepSeek
 
 ## 决策
 
-使用 `bridge_request_decision`，提供精确目标、question、2–10 个 options，以及可选 recommendation/context。请求被接受后结束本轮等待，不猜答案或轮询。接收方调用 `bridge_answer_decision`；答案会唤醒原会话继续。`bridge_decisions` 查看收到的决策。
+使用 `bridge_request_decision`，提供精确目标、question、2–10 个 options，以及可选 recommendation/context。请求被接受后结束本轮等待，不猜答案或轮询。接收方调用 `bridge_answer_decision`；答案会唤醒原会话继续。选项都不合适时，接收方传 `decline: true` 并在 `context` 写明理由：决策关闭，理由送到提问的会话。提问的会话不再需要答案时用 `bridge_withdraw_decision` 撤回，对方会收到一条通知；答案要用来恢复暂停任务的决策不能撤回。`bridge_decisions` 查看收到的决策。
 
 决策答案只提供任务方向，不能批准工具权限。
 

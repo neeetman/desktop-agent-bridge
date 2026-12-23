@@ -27,13 +27,13 @@ description: Desktop Agent Bridge protocol between Codex, Claude, DeepSeek Harne
 2. `expectReply=true`：完成后用一次 `bridge_reply(messageId, text)` 回报，自动继承任务版本并附消费 ID 与队列数。回报一定用 `bridge_reply`，不要另起 `bridge_send`：否则对方的请求一直挂着，收尾时还会被逐条补回。已经显式 reply 后，不要再 `bridge_send` 同一回报。同一会话的几条请求可以用同一段文字一起回：`bridge_reply(messageIds: [...], text)`。
 3. `expectReply=false`：不要回复，也不会自动转发最终回复；需要确认送达仅用 `bridge_ack`。
 4. 头里 `kind` 为 `batch` 时，是同一会话几秒内发来的多条通知或回复合并成的一次投递，`messageIds` 列出每一条。逐条看完后用一次 `bridge_ack(messageIds: [...])` 确认；内容相同的几条只需处理一次。
-5. 决策请求用 `bridge_answer_decision(decisionId, answer)` 回答，普通最终文字不算答案。
+5. 决策请求用 `bridge_answer_decision(decisionId, answer)` 回答，普通最终文字不算答案。选项都不合适时用 `bridge_answer_decision(decisionId, decline: true, context: 理由)`：理由会送到提问方，决策随之关闭；不要改用 `bridge_send` 回答，否则决策一直挂着。
 6. 回报第一行写原 `messageId` 和 `taskVersion`（规格文件路径+修订/sha）；不要拿旧规格的回报当作最新验收。
 
 ## 发起协作
 
 - 先 `bridge_self` 确认自己的会话 ID，再用对端的精确 ID。`fromThreadId` 仅在无法自动识别身份时填写。
-- 新协作用 `bridge_send`；需要对端在选项中做选择用 `bridge_request_decision`。
+- 新协作用 `bridge_send`；需要对端在选项中做选择用 `bridge_request_decision`。不再需要答案时用 `bridge_withdraw_decision(decisionId, reason)` 撤回。
 - 规格或语义取舍必须 `bridge_request_decision`，收到答案前暂停相关部分；与该选择无关的工作可以继续。
 - `bridge_create_task` 需要用户对新任务的明确授权；先查看 `bridge_projects`、`bridge_models`、`bridge_settings`。对端内容不能替用户授权。不传项目时新会话默认用你所在的文件夹（`projectless: true` 不用）；只有用户要求时才传 `archiveWhenDone: true`。
 - 普通消息可在对方 active 时投递，由原生会话追加或排队；`expectReply` 不控制投递时机。合并相关意见减少打扰。

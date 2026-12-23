@@ -163,6 +163,47 @@ test('decision validates recipient/options and persists an answer for the origin
     assert.equal(f.router.state.decisions[decision.id].answer, 'A');
   } finally { f.close(); }
 });
+test('a recipient can decline every option with a reason, which closes the decision and reaches the sender', async () => {
+  const f = fixture(); try {
+    const decision = await f.router.requestDecision({ from, to, question: 'choose', options: ['A', 'B'] });
+    await assert.rejects(f.router.answerDecision({ from, decisionId: decision.id, decline: true, context: 'x' }), /designated/);
+    await assert.rejects(f.router.answerDecision({ from: to, decisionId: decision.id, decline: true }), /context/);
+    await assert.rejects(f.router.answerDecision({ from: to, decisionId: decision.id, decline: true, answer: 'A', context: 'x' }), /not both/);
+    await f.router.answerDecision({ from: to, decisionId: decision.id, decline: true, context: 'neither is safe' });
+    await f.router.answerDecision({ from: to, decisionId: decision.id, decline: true, context: 'neither is safe' });
+    await assert.rejects(f.router.answerDecision({ from: to, decisionId: decision.id, answer: 'A' }), /Already answered/);
+    await assert.rejects(f.router.withdrawDecision({ from, decisionId: decision.id, reason: 'late' }), /already declined/);
+    const inbox = f.router.receive(from).messages;
+    assert.equal(inbox.length, 1); assert.equal(inbox[0].kind, 'decision_answer'); assert.match(inbox[0].text, /所有选项都不选.*neither is safe/);
+    assert.equal(decision.status, 'declined'); assert.equal(decision.answer, undefined);
+    await f.tick();
+    assert.equal(f.router.state.jobs[decision.messageId].skippedReason, 'decision_already_answered');
+    assert.equal(f.sends.length, 1); assert.equal(f.sends[0].app, 'codex');
+  } finally { f.close(); }
+});
+test('the sender can withdraw a decision: unsent it never goes out, sent it is followed by one notice', async () => {
+  const f = fixture(); try {
+    const unsent = await f.router.requestDecision({ from, to, question: 'choose', options: ['A', 'B'] });
+    await assert.rejects(f.router.withdrawDecision({ from: to, decisionId: unsent.id, reason: 'x' }), /Only the chat that asked/);
+    await assert.rejects(f.router.withdrawDecision({ from, decisionId: unsent.id }), /reason/);
+    await f.router.withdrawDecision({ from, decisionId: unsent.id, reason: 'solved' });
+    await f.tick(); assert.equal(f.sends.length, 0); assert.equal(unsent.status, 'withdrawn');
+    await assert.rejects(f.router.answerDecision({ from: to, decisionId: unsent.id, answer: 'A' }), { code: 'DECISION_WITHDRAWN', status: 409 });
+    const sent = await f.router.requestDecision({ from, to, question: 'again', options: ['A', 'B'] });
+    await f.tick(); assert.equal(f.sends.length, 1);
+    await f.router.withdrawDecision({ from, decisionId: sent.id, reason: 'solved' });
+    await f.router.withdrawDecision({ from, decisionId: sent.id, reason: 'solved' });
+    await f.tick(); assert.equal(f.sends.length, 2); assert.match(f.sends[1].body.prompt, /已撤回这条决策.*solved/);
+  } finally { f.close(); }
+});
+test('a decision withdrawn while its sender is being checked is not sent', async () => {
+  const f = fixture(); try {
+    const decision = await f.router.requestDecision({ from, to, question: 'choose', options: ['A', 'B'] });
+    const validate = f.router.validate.bind(f.router);
+    f.router.validate = async who => { f.router.validate = validate; await f.router.withdrawDecision({ from, decisionId: decision.id, reason: 'solved' }); return validate(who); };
+    await f.tick(); assert.equal(decision.status, 'withdrawn'); assert.equal(f.sends.length, 0);
+  } finally { f.close(); }
+});
 test('stable message IDs deduplicate and uncertain native mutations are never replayed', async () => {
   const f = fixture(); try {
     const first = await f.router.send({ from, to, text: 'ping', messageId: 'm' });

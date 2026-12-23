@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Let a decision between chats end without one of its options. The chat that is asked can decline them all with a reason (`bridge_answer_decision` with `decline: true`), and the chat that asked can withdraw it (`bridge_withdraw_decision`). Before, such a decision stayed pending for good and the console kept reporting it as unanswered for long. Router and MCP workers must be refreshed to offer this.
 - Show the console in English or Chinese: pages, tray panel, notifications, confirmation dialogs and what maintenance reports. It follows the language of Windows (English for any but Chinese) unless one is chosen in Settings. Chat titles and messages are never translated.
 - Draw the README pictures in the language of the README, and show screenshots of chats in the four apps that work together (arranged by `scripts/dev/readme-wall.py`).
 

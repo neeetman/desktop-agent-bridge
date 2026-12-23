@@ -80,6 +80,9 @@ const DELETABLE_JOB = new Set(['completed', 'failed', 'interrupted', 'expired'])
 // What the owner can conclude about a message that needs a check, after looking at the target chat.
 const REVIEW_OUTCOMES = new Set(['confirmed_delivered', 'confirmed_not_delivered', 'ignored']);
 const REVIEWABLE_STAGES = new Set(['unknown', 'failed', 'interrupted']);
+// A decision closed by its recipient: with an option, or by declining them all.
+const isAnswered = decision => ['answered', 'declined'].includes(decision?.status);
+const DECLINED = '所有选项都不选';
 const DELETABLE_MESSAGE = new Set(['completed', 'replied', 'consumed', 'failed', 'interrupted', 'expired']);
 
 export class PeerRouter {
@@ -410,28 +413,68 @@ export class PeerRouter {
       this.commitQueue(); return decision;
     } catch (error) { delete this.state.decisions[id]; if (key) delete this.state.keys[key]; this.save(); throw error; }
   }
+  // Answers with an offered option, or declines all of them with a reason. Both close the decision
+  // and travel the same way, so a declined callback decision also wakes its waiting task.
   async answerDecision(input) {
     const decision = this.state.decisions[text(input.decisionId, 'decisionId')];
     if (!decision) throw bad(404, 'Decision not found');
     if (!equal(address(input.from), decision.to)) throw bad(403, 'Only the designated recipient can answer');
-    if (!decision.options.includes(input.answer)) throw bad(400, 'Answer must be one of the offered options');
-    if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
+    const decline = input.decline === true;
+    if (decline && input.answer !== undefined) throw bad(400, 'Give either an answer or decline=true, not both');
+    if (decline) { text(input.context, 'context'); if (input.context.length > 32768) throw bad(400, 'The reason exceeds 32 KiB'); }
+    else if (!decision.options.includes(input.answer)) throw bad(400, 'Answer must be one of the offered options. If none fits, use decline=true with the reason in context');
+    const settled = () => {
+      if (decision.status === 'withdrawn') throw Object.assign(bad(409, 'The chat that asked has withdrawn this decision'), { code: 'DECISION_WITHDRAWN' });
+      if (!isAnswered(decision)) return false;
+      if (decline ? decision.status !== 'declined' || decision.declineReason !== input.context : decision.answer !== input.answer) throw bad(409, 'Already answered differently');
+      return true;
+    };
+    if (settled()) return decision;
     await this.validateRecipient(decision.from, { kind: 'decision_answer' });
-    if (decision.status === 'answered') { if (decision.answer !== input.answer) throw bad(409, 'Already answered differently'); return decision; }
+    if (settled()) return decision;
     // A reopened decision (its earlier answer never reached the desktop) answers under a new message ID.
     const attempt = decision.reopenCount ? `:${decision.reopenCount}` : '';
-    const message = this.prepareMessage({ from: input.from, to: decision.from, text: `已选择「${input.answer}」。${input.context ? ` ${input.context}` : ''}\n请继续原任务。`, decisionId: decision.id, messageId: `decision-answer:${decision.id}${attempt}`, expectReply: false }, 'decision_answer');
-    decision.answer = input.answer; decision.answerMessageId = message.id; decision.status = 'answered'; decision.answeredAt = new Date().toISOString(); this.commitQueue(); return decision;
+    const reply = decline ? `${DECLINED}，这条决策已关闭。理由：${input.context}\n请按这个理由继续；仍需要选择时，重新提出决策。`
+      : `已选择「${input.answer}」。${input.context ? ` ${input.context}` : ''}\n请继续原任务。`;
+    const message = this.prepareMessage({ from: input.from, to: decision.from, text: reply, decisionId: decision.id, messageId: `decision-answer:${decision.id}${attempt}`, expectReply: false }, 'decision_answer');
+    if (decline) { decision.declineReason = input.context; decision.status = 'declined'; } else { decision.answer = input.answer; decision.status = 'answered'; }
+    decision.answerMessageId = message.id; decision.answeredAt = new Date().toISOString(); this.commitQueue(); return decision;
+  }
+  // The chat that asked no longer needs an answer. A question not sent yet is never sent; a chat
+  // that may already have it gets one notice.
+  async withdrawDecision(input) {
+    const decision = this.state.decisions[text(input.decisionId, 'decisionId')];
+    if (!decision) throw bad(404, 'Decision not found');
+    if (!equal(address(input.from), decision.from)) throw bad(403, 'Only the chat that asked can withdraw a decision');
+    text(input.reason, 'reason'); if (input.reason.length > 2000) throw bad(400, 'The reason exceeds 2000 characters');
+    const settled = () => {
+      if (decision.status === 'withdrawn') return true;
+      if (decision.status !== 'pending') throw bad(409, `This decision is already ${decision.status}`);
+      return false;
+    };
+    if (settled()) return decision;
+    // Its answer is the only thing that resumes a task paused on a callback decision.
+    const listed = await this.backendRequest(decision.from.app, '/v1/decisions'), context = `${decision.question}\n${decision.context ?? ''}`;
+    if ((listed.decisions ?? []).some(row => row.status === 'pending' && row.threadId === decision.from.threadId && context.includes(row.id)))
+      throw Object.assign(bad(409, 'A paused task waits for this answer, so it cannot be withdrawn'), { code: 'DECISION_RESUMES_TASK' });
+    let reachable = true;
+    try { await this.validateRecipient(decision.to, { kind: 'message' }); } catch { reachable = false; }
+    if (settled()) return decision;
+    const job = this.state.jobs[decision.messageId], request = this.state.messages[decision.messageId];
+    if (job?.status === 'queued' && request) { job.status = request.status = 'completed'; job.skippedReason = 'decision_withdrawn'; }
+    else if (reachable && job && !['failed', 'expired'].includes(job.status))
+      decision.withdrawalMessageId = this.prepareMessage({ from: input.from, to: decision.to, text: `提问的会话已撤回这条决策，不用再回答。理由：${input.reason}`, decisionId: decision.id, messageId: `decision-withdrawn:${decision.id}`, expectReply: false }, 'message').id;
+    decision.status = 'withdrawn'; decision.withdrawReason = input.reason; decision.withdrawnAt = new Date().toISOString(); this.commitQueue(); return decision;
   }
   // The desktop confirmed that it refused the answer before sending it and kept its own
   // callback open. Reopen the peer decision too, so its recipient can answer again; the
   // failed answer itself is never sent again automatically.
   reopenDecision(message,task){
     const decision=this.state.decisions[message.decisionId];
-    if(!decision||decision.status!=='answered'||decision.answerMessageId!==message.id)return;
+    if(!isAnswered(decision)||decision.answerMessageId!==message.id)return;
     decision.status='pending';decision.reopenCount=(decision.reopenCount??0)+1;
-    decision.lastUndelivered={answer:decision.answer,messageId:message.id,error:task.error??null,at:new Date().toISOString()};
-    delete decision.answer;delete decision.answerMessageId;delete decision.answeredAt;
+    decision.lastUndelivered={answer:decision.answer??null,...(decision.declineReason?{declineReason:decision.declineReason}:{}),messageId:message.id,error:task.error??null,at:new Date().toISOString()};
+    delete decision.answer;delete decision.declineReason;delete decision.answerMessageId;delete decision.answeredAt;
   }
   // Apps with the current desktop-bridge skill read the guide from the skill.
   // Others (skill missing, outdated or edited) get the fallback guide file line.
@@ -502,7 +545,7 @@ export class PeerRouter {
     if(queuedHealth&&!this.healthRecipientEnabled(message.to,message)){
       this.skipHealth(job,'health_unsubscribed_or_protected');return;
     }
-    if(job.status==='queued'&&message.kind==='decision_request'&&this.state.decisions[message.decisionId]?.status==='answered'){
+    if(job.status==='queued'&&message.kind==='decision_request'&&isAnswered(this.state.decisions[message.decisionId])){
       job.status=message.status='completed';job.skippedReason='decision_already_answered';this.save();return;
     }
     if ((job.status === 'dispatching' || job.needsLookup) && !job.resumeDecisionId) {
@@ -530,6 +573,8 @@ export class PeerRouter {
       if (job.status === 'queued' && message.from.app !== 'bridge' && !message.from.node && !job.senderValidated) {
         await this.validate(message.from);
         job.senderValidated = true;
+        // A decision can be withdrawn while its sender is being checked.
+        if (job.status !== 'queued') return;
       }
       if(queuedHealth){
         const snapshot = await this.backendRequest(message.to.app, `/v1/threads/${message.to.threadId}`);
@@ -541,7 +586,7 @@ export class PeerRouter {
           if(job.status==='queued')this.skipHealth(job,'health_unsubscribed_or_protected');return;
         }
       }
-      if(message.kind==='decision_answer'&&this.state.decisions[message.decisionId]?.status!=='answered')return;
+      if(message.kind==='decision_answer'&&!isAnswered(this.state.decisions[message.decisionId]))return;
       // A burst from the same chat goes out as one input; the batch is fixed before the write-ahead save.
       const followers = (this.pendingBatches.get(job.id) ?? []).filter(id => id !== job.id && coalescable(this.state.messages[id], this.state.jobs[id]));
       this.pendingBatches.delete(job.id);
@@ -578,7 +623,7 @@ export class PeerRouter {
             if(snapshot.thread?.status?.type==='active'){
               job.status='queued';job.lastError='Callback continuation waits for the current turn';this.save();return;
             }
-            const resumed=await this.backendRequest(message.to.app,`/v1/decisions/${job.resumeDecisionId}/respond`,'POST',{answer:peer.answer,peerDecisionId:peer.id,context:job.prompt,callbackMode:'peer'});
+            const resumed=await this.backendRequest(message.to.app,`/v1/decisions/${job.resumeDecisionId}/respond`,'POST',{answer:peer.answer??DECLINED,peerDecisionId:peer.id,context:job.prompt,callbackMode:'peer'});
             task=resumed.continuation;
             if(!task)throw bad(502,'Decision continuation is missing');
           }
@@ -785,7 +830,7 @@ export class PeerRouter {
     const messages = this.state.messages, jobs = this.state.jobs, cutoff = days === undefined ? null : Date.now() - days * 86400000;
     let protectedThreads = [];
     try { protectedThreads = JSON.parse(fs.readFileSync(path.join(this.directory, 'protected-threads.json'))).threadIds ?? []; } catch {}
-    const pendingDecision = new Set(Object.values(this.state.decisions).filter(row => !['answered', 'cancelled', 'expired'].includes(row.status)).flatMap(row => [row.messageId, row.answerMessageId]).filter(Boolean));
+    const pendingDecision = new Set(Object.values(this.state.decisions).filter(row => !['answered', 'declined', 'withdrawn', 'cancelled', 'expired'].includes(row.status)).flatMap(row => [row.messageId, row.answerMessageId]).filter(Boolean));
     const blocker = message => {
       const job = jobs[message.id];
       // An unknown outcome may go only after the owner has recorded a conclusion for it.
@@ -973,6 +1018,7 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         }
         case '/v1/request-decision': return reply(202, await router.requestDecision(data));
         case '/v1/answer-decision': return reply(202, await router.answerDecision(data));
+        case '/v1/withdraw-decision': return reply(202, await router.withdrawDecision(data));
         case '/v1/receive': return reply(200, router.receive(data.who, data.after,data.includeArchived,data.summaryOnly));
         case '/v1/archive-messages':return reply(200,router.archiveMessages(data));
         // Owner maintenance for the CLI and console; deliberately absent from the MCP tool catalog.

@@ -81,8 +81,9 @@ export async function callPeerTool(name, args, { request, self, identity, caller
     }
     case 'bridge_answer_decision': {
       // The original request provides the authenticated routing identity when the SDK omits call metadata.
-      const from = await self(args); return request('/v1/answer-decision', { from, decisionId: args.decisionId, answer: args.answer, context: args.context });
+      const from = await self(args); return request('/v1/answer-decision', { from, decisionId: args.decisionId, answer: args.answer, decline: args.decline, context: args.context });
     }
+    case 'bridge_withdraw_decision': return request('/v1/withdraw-decision', { from: await self(args), decisionId: args.decisionId, reason: args.reason });
     case 'bridge_decisions': return request('/v1/decisions', { who: await self(args), status: args.status ?? 'pending' });
     case 'bridge_message': return request('/v1/message', { id: args.messageId, from:await self(args) });
     default: throw new Error('Unknown desktop-bridge tool');

@@ -12,6 +12,8 @@ Regression coverage uses a real HTTP backend and router with simulated native tr
 
 Version 0.8.3 was deployed locally on 2026-11-03 after 107 Node tests, 15 Python tests and source checks passed. The two previously blocked live answers resumed their original callback tasks and native chats; both recipients explicitly acknowledged consumption during deployment verification. Only the local HTTP/router services were restarted; native desktop apps and helpers stayed running. Runtime records and credentials remain outside Git.
 
+A peer that finds no option fitting declines with a reason (`bridge_answer_decision` with `decline: true`). It takes the same path as an answer: the paused task resumes with that reason. A decision linked to a pending callback cannot be withdrawn, since nothing else would resume the task.
+
 ## Notifications while a callback decision is pending (0.8.4)
 
 An informational peer message (`expectReply=false`) may be delivered to an idle chat that has exactly one HTTP task waiting on a pending callback decision. It is recorded as a separate `peer_notification` task with `pausedTaskId`, rather than as a decision continuation. Completing the notification does not complete its paused parent, choose an option, or change the original decision. Active native turns and other running/unknown tasks still prevent a new notification. Existing task permissions are retained.
