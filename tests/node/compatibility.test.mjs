@@ -191,12 +191,16 @@ test('an unchanged selection resolves without the cross-process lock or a state 
   await f.manager.release(leased.leaseId);assert.ok(!fs.existsSync(path.join(leaseDir,leased.leaseId+'.json')));assert.equal(locks,1);
   // An activation records its transition, then finds the live lease and defers without probing.
   const held=await f.manager.resolve('codex','read',{lease:true});let probes=0;
-  await assert.rejects(f.manager.activate('codex','test-v1',{idleProbe:async()=>{probes++;return {authoritative:true,idle:true};},attachProbe:async()=>({ready:true})}),{code:'REFRESH_DEFERRED_BUSY'});
+  await assert.rejects(f.manager.activate('codex','test-v1',{idleProbe:async()=>{probes++;return {authoritative:true,idle:true};},attachProbe:async()=>({ready:true}),drainMs:0}),{code:'REFRESH_DEFERRED_BUSY'});
   assert.equal(probes,0);assert.equal(f.manager.state().apps.codex.transition.phase,'waitingIdle');
   // While that transition waits, a new lease takes the locked path and is refused.
   await assert.rejects(f.manager.resolve('codex','read',{lease:true}),{code:'REFRESH_DEFERRED_BUSY'});
   await f.manager.release(held.leaseId);await f.manager.recover('codex');
   const afterRecover=await f.manager.resolve('codex','read',{lease:true});await f.manager.release(afterRecover.leaseId);
+  // A read that ends on its own only delays the switch.
+  const short=await f.manager.resolve('codex','read',{lease:true});setTimeout(()=>f.manager.release(short.leaseId),250);let leftover;
+  await assert.rejects(f.manager.activate('codex','test-v1',{onlyIfIdle:true,idleProbe:async()=>{leftover=f.manager.liveLeaseFiles('codex').length;return {authoritative:true,idle:false};}}),{code:'REFRESH_DEFERRED_BUSY'});
+  assert.equal(leftover,0);assert.ok(!f.manager.state().apps.codex.transition);
   // Expired leases and leases of dead processes are swept and never block.
   fs.writeFileSync(path.join(leaseDir,crypto.randomUUID()+'.json'),JSON.stringify({app:'codex',pid:999999,createdAt:0,expiresAt:0}));
   assert.deepEqual(f.manager.liveLeaseFiles('codex'),[]);assert.deepEqual(fs.readdirSync(leaseDir),[]);

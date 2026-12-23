@@ -343,7 +343,7 @@ export class Compatibility {
   protectedThreads(){return readJson(path.join(this.root,'runtime/router/protected-threads.json'),{threadIds:[]}).threadIds??[];}
   // A waiting transition holds back all native work, reads included. onlyIfIdle (automatic switches)
   // withdraws it when the desktop is busy, so the current adapter keeps working until the next try.
-  async activate(app,profileId,{idleProbe,attachProbe,onlyIfIdle=false}={}){
+  async activate(app,profileId,{idleProbe,attachProbe,onlyIfIdle=false,drainMs=6000}={}){
     const inventory=await this.inventory();let transition;const runner={pid:process.pid,id:crypto.randomUUID(),expiresAt:this.now()+180000};
     await this.locked(()=>{
       const state=this.state(),selected=this.pin(this.evaluate(app,inventory,state,profileId)),old=state.apps[app];
@@ -359,6 +359,9 @@ export class Compatibility {
     });
     try{
       // The transition is recorded; lease files written before it are visible now.
+      // The console and router read all the time, so one look would nearly always find a short
+      // read under way. New ones are held back from here on: let those few finish.
+      for(const until=Date.now()+drainMs;this.liveLeaseFiles(app).length&&Date.now()<until;)await new Promise(resolve=>setTimeout(resolve,100));
       if(this.liveLeaseFiles(app).length)throw compatError('REFRESH_DEFERRED_BUSY','Native requests are still in flight');
       const idle=await idleProbe?.(transition.previous);if(!idle?.authoritative||!idle.idle)throw compatError('REFRESH_DEFERRED_BUSY','Native global idle/approval state is not confirmed');
       const binding={...transition.previous.binding,generation:transition.generation,activationEpoch:transition.previous.activationEpoch+1,profileDigest:transition.candidate.profileDigest,adapterDigest:transition.candidate.profile.adapterDigest};
