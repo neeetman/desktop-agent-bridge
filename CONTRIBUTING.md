@@ -45,7 +45,7 @@ docs/                   Architecture, operations, and release guidance
 
 `runtime/`, local credentials, logs, extracted application code, and installed dependencies are excluded from Git and npm. Logical adapter names remain stable so immutable compatibility packages can stay self-contained across repository moves.
 
-The pictures in the README are drawn from the real console page with invented data: `node scripts/dev/readme-shots.mjs`. Draw them again after a visible change to the console.
+The pictures in the README are drawn from the real console page with invented data: `node scripts/dev/readme-shots.mjs`. Draw them again after a visible change to the console. The picture of chats that work together is made of real app screenshots, arranged by `scripts/dev/readme-wall.py`.
 
 ## Changes to native adapters
 

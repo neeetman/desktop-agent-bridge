@@ -35,12 +35,9 @@ One chat hands out the parts of a job: a review to Codex, the docs to Antigravit
 They work at the same time, message each other along the way and report back, and the first chat puts it together.<br>
 Every message has a receipt, survives a restart, and is never sent twice on a guess.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chats-dark.webp">
-  <img src="docs/assets/chats-light.webp" alt="Five chat windows: Claude asks chats in Codex, Antigravity and DeepSeek Harness for help, they reply, and Claude goes on" width="900">
-</picture>
+<img src="docs/assets/chats.webp" alt="Screenshots of four apps: Codex, Antigravity and DeepSeek Harness each finish a task from Claude and reply, and Claude sums up" width="900">
 
-<sub>Illustration with example chats.</sub>
+<sub>Screenshots of the four apps working on a small example project. The apps' own labels are in Chinese here.</sub>
 
 ### One place for everything that waits for you
 

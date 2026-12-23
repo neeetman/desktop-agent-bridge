@@ -35,12 +35,9 @@
 几边同时干，中途随时互发消息，做完回报，由最初的会话汇总。<br>
 每条消息都有回执，重启不丢，结果不明时不会擅自重发。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chats-dark.zh-CN.webp">
-  <img src="docs/assets/chats-light.zh-CN.webp" alt="五个会话窗口：Claude 请 Codex、Antigravity 和 DeepSeek Harness 的会话帮忙，它们回报后 Claude 接着做" width="900">
-</picture>
+<img src="docs/assets/chats.zh-CN.webp" alt="四个客户端的截图：Codex、Antigravity 和 DeepSeek Harness 各自完成 Claude 派来的任务并回信，Claude 汇总" width="900">
 
-<sub>示意图，会话内容是示例</sub>
+<sub>四个原版客户端的实际截图，几个会话在一起做一个小示例项目</sub>
 
 ### 等你决定的事都在一处
 

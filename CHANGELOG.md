@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Show the console in English or Chinese: pages, tray panel, notifications, confirmation dialogs and what maintenance reports. It follows the language of Windows (English for any but Chinese) unless one is chosen in Settings. Chat titles and messages are never translated.
-- Draw the README pictures in the language of the README, and add an illustration of chats in four apps that work together (`scripts/dev/readme-chats.mjs`).
+- Draw the README pictures in the language of the README, and show screenshots of chats in the four apps that work together (arranged by `scripts/dev/readme-wall.py`).
 
 ## 0.9.0 — 2026-12-23
 
