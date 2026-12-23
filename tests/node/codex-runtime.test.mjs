@@ -55,7 +55,7 @@ test('an unexported manager class is found through the closure of its module exp
 });
 test('26.1117: main reaches the host manager through its registry and the connection through its proxy',async()=>{
  class Proxy{constructor(id,state){this.id=id;this.state=state;}get hostId(){return this.id;}getConnectionState=()=>this.state;async sendAppServerRequest(){}}
- class Registry{constructor(control){this.control=control;this.disposed=false;}hasConnection(){return true;}getCurrent(id){return id==='local'?{resource:{control:this.control}}:null;}}
+ class Registry{constructor(control){this.control=control;this.disposed=false;}getCurrent(id){return id==='local'?{resource:{control:this.control}}:null;}}
  const calls=[],client={readThread:async id=>({thread:{id}}),getConversation:async()=>({latestModel:'m'}),getThreadExecutionState:async()=>({inProgress:false}),
   startConversation:async(args,options)=>{calls.push(['start',args,await options.readThreadCreationInputs()]);return {status:'created',conversationId:'new'};},
   resumeConversation:async(args,options)=>{calls.push(['resume',args,options]);return {status:'ready'};},updateThreadSettingsForNextTurn:async()=>true,setThreadTitle:async()=>{},

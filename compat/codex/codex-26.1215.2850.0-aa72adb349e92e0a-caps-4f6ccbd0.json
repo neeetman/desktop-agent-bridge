@@ -4,7 +4,7 @@
   "platform": "win32",
   "arch": "x64",
   "app": "codex",
-  "id": "codex-26.1215.2850.0-b65b51cdf4fbd007-caps-4f6ccbd0",
+  "id": "codex-26.1215.2850.0-aa72adb349e92e0a-caps-4f6ccbd0",
   "packageVersion": "26.1215.2850.0",
   "capabilities": [
     "read",
@@ -32,7 +32,7 @@
       "asarSha256": "636b51878dab139640cfa0ec43fec228f7db9db53ced572a3db8e188374afee0",
       "connectionModule": ".vite/build/early-bootstrap-134-97e327d8de95d3cf.js",
       "connectionModuleId": 61135,
-      "helperRevision": "d3b9a1273b34327b",
+      "helperRevision": "51c9838c879ed99a",
       "connectionClass": "C$",
       "registryModuleId": 61135,
       "registryClass": "FN"
@@ -45,7 +45,7 @@
       "connectionModule": ".vite/build/early-bootstrap-134-97e327d8de95d3cf.js",
       "connectionModuleId": 61135,
       "reloadOnAttach": false,
-      "helperRevision": "091d6ae08384bb02",
+      "helperRevision": "09757ae166379948",
       "connectionClass": "C$"
     }
   },
@@ -54,7 +54,7 @@
     "chromeSha256": "dd64fe90799f41d17156e95a5a4b662f5da7c3cee258ae62257a31c1bc205f39",
     "asarSha256": "636b51878dab139640cfa0ec43fec228f7db9db53ced572a3db8e188374afee0"
   },
-  "adapterDigest": "c48f28de6d9c3b8317aa7de4d3bd44ed509e222d1db168df6cecfe98b9775613",
+  "adapterDigest": "e4a7a547f066e444b1cd710f3e15c34f655aa64a26bea5b89780fd6b0c179e47",
   "revoked": false,
   "evidence": {
     "baseline": "Native probes and three addressed MCP receipts on dedicated desktop chats",

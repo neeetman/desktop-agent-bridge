@@ -68,7 +68,7 @@ test("Codex 26.1117 layout: helpers target main's connection proxy and manager r
   const mainSource =
     "exports.modules={89694(e,t,r){class vq{addConversationStateCallback(){} addApprovalRequestListener(){}}class _Q extends vq{getConversation(){} startConversation(){} resumeConversation(){}}" +
     "class RE{#el;getConnectionState=()=>'connected';get hostId(){return this.#el}readThread=()=>{};registerInternalNotificationHandler=()=>{};async sendAppServerRequest(){}}" +
-    "class DE{hasConnection(){} getCurrent(){} entryForToken(){} refresh(){} retire(){}}}}";
+    "class DE{getCurrent(){} entryForToken(){}}}}";
   assert.deepEqual(
     locate("codex", [
       [main, mainSource],

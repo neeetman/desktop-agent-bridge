@@ -116,7 +116,7 @@ async function rpcConnection(manifest,dependencies={}){
  return rows[0];
 }
 async function rpcManagerClient(manifest,dependencies={}){
- const ctor=await classFromModule(manifest.registryModuleId,manifest.registryClass,p=>typeof p?.getCurrent==='function'&&typeof p?.hasConnection==='function',dependencies);
+ const ctor=await classFromModule(manifest.registryModuleId,manifest.registryClass,p=>typeof p?.getCurrent==='function',dependencies);
  const controls=(await liveInstances(ctor,dependencies)).filter(x=>!x.disposed).map(x=>x.getCurrent('local')?.resource?.control).filter(x=>x&&typeof x.openClient==='function');
  if(controls.length!==1)throw Error('Unique local conversation manager unavailable');
  const client=await controls[0].openClient();

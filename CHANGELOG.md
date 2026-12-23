@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Answer waiting chats from the console. A card in 等你决定 unfolds to the full question with every option, or the full command to approve, for Claude, Codex, Antigravity and DeepSeek Harness, on this machine and on other machines of the mesh. Answers go through each app's own interface. An approval is allow once or deny, submitted by a click on any machine of the mesh; the machine that owns the chat submits it only if the request still is the one that was shown. Agents have no tool for it. Claude and Codex load the new helper at their next restart, and until then show the chat without answering it.
+- Recognize Codex builds by the methods the bridge calls. Codex 26.1218 dropped an unused method of its manager registry, and the interface check took that for a missing registry.
 - Give the board and 等你决定 the same width and height side by side, with 正在进行, 动态 and the details below, and open the board at a larger, always readable zoom.
 - Let a new desktop build send without a package made for it: when the running build still has every interface the bridge calls (all Claude session methods, or matching Codex tool schemas), the console's automatic check yields an `interface-verified` package with `read` and `send`. Otherwise it stays at reads. A switch blocked by busy or protected chats is retried.
 - Check a build's interfaces right after the bridge itself is updated, instead of waiting out the half-hour left by the older check, and show on the console card whether the check is pending, passed and waiting to switch, or failed.

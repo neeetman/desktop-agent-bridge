@@ -290,7 +290,9 @@ export function locate(app, files) {
           if (
             row.name &&
             !APP_SERVER_HOST_FILE.test(file) &&
-            ["getCurrent", "hasConnection", "entryForToken", "refresh", "retire"].every((k) => methods.has(k))
+            // Only what the bridge calls, and one method that tells this class apart: a build that
+            // drops something else must not read as one without a registry.
+            ["getCurrent", "entryForToken"].every((k) => methods.has(k))
           )
             hits.registry.push(row);
         },
