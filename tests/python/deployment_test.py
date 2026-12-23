@@ -2,7 +2,9 @@ import hashlib
 import json
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
+from unittest import mock
 
 from deployment import initialize, check_compatibility
 
@@ -63,6 +65,26 @@ class DeploymentTest(unittest.TestCase):
             manifest_file.write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, 'codex-mcp-compatibility'):
                 check_compatibility(root, *executables)
+
+    def test_a_build_without_a_package_installs_but_other_failures_still_stop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'compat').mkdir()
+            (root / 'compat/catalog.json').write_text('{}')
+            answer = lambda **value: subprocess.CompletedProcess([], 1 if 'error' in value else 0, json.dumps(value), '')
+            unknown = answer(error='No validated codex profile matches', code='BUILD_UNSUPPORTED')
+            known = answer(app='claude', hashesValidated=True)
+            with mock.patch('deployment.source_file', lambda root, name: root / name), \
+                    mock.patch('deployment.subprocess.run', side_effect=[unknown, known]):
+                result = check_compatibility(root, 'codex.exe', 'claude.exe')
+            self.assertEqual(result['apps'][0], {'app': 'codex', 'executable': 'codex.exe', 'hashesValidated': False, 'interfaceCheckNeeded': True})
+            self.assertTrue(result['apps'][1]['hashesValidated'])
+            self.assertFalse(result['attached'])
+            revoked = answer(error='Selected compatibility profile was revoked', code='PROFILE_REVOKED')
+            with mock.patch('deployment.source_file', lambda root, name: root / name), \
+                    mock.patch('deployment.subprocess.run', side_effect=[revoked]):
+                with self.assertRaisesRegex(ValueError, 'revoked'):
+                    check_compatibility(root, 'codex.exe', 'claude.exe')
 
 
 if __name__ == '__main__':

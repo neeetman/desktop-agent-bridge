@@ -21,7 +21,7 @@ $v8Bins = @(
     (Join-Path $root 'native/v8host/build/release/bin')
 )
 if (-not ($v8Bins | Where-Object { (Test-Path -LiteralPath (Join-Path $_ 'v8inject.exe')) -and (Test-Path -LiteralPath (Join-Path $_ 'v8host.dll')) })) {
-    throw 'Build native/v8host first (cpp-build -Repo native/v8host -Preset release -Arch x64 -Config Release).'
+    throw 'Build native/v8host first: see Install in README.md.'
 }
 if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $python) 'pythonw.exe'))) { throw 'pythonw.exe must exist beside the selected Python interpreter.' }
 & $node -e "require.resolve('ws',{paths:[process.argv[1]]})" $root
@@ -31,8 +31,12 @@ $claude = Get-AppxPackage -Name Claude | Sort-Object Version -Descending | Selec
 if (-not $codex -or -not $claude) { throw 'Install and initialize both Codex and Claude Windows desktop packages first.' }
 $codexExe = Join-Path $codex.InstallLocation 'app/ChatGPT.exe'
 $claudeExe = Join-Path $claude.InstallLocation 'app/Claude.exe'
-& $python (SourceFile 'deployment.py') check --codex-executable $codexExe --claude-executable $claudeExe
+$check = & $python (SourceFile 'deployment.py') check --codex-executable $codexExe --claude-executable $claudeExe
 if ($LASTEXITCODE -ne 0) { throw 'Desktop compatibility check failed. No attachment or configuration update was performed.' }
+$check
+foreach ($app in ($check | ConvertFrom-Json).apps | Where-Object interfaceCheckNeeded) {
+    Write-Warning "No package yet for this $($app.app) build. Keep the console open after installing: it fetches one or checks the running app, and nothing attaches before that."
+}
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $suffix = $identity.User.Value.Split('-')[-1]
 foreach ($name in @("DesktopSessionBridge-$suffix", "DesktopSessionBridge-$suffix-Watchdog")) {

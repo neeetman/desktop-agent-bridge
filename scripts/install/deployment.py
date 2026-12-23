@@ -63,6 +63,11 @@ def check_compatibility(root, codex_executable, claude_executable):
                                     capture_output=True, text=True, timeout=30,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             value = json.loads(result.stdout)
+            if value.get('code') == 'BUILD_UNSUPPORTED':
+                # As after an app update: nothing attaches until the console has fetched a package
+                # for this build or checked its live interfaces.
+                files.append({'app': app, 'executable': str(executable), 'hashesValidated': False, 'interfaceCheckNeeded': True})
+                continue
             if result.returncode or value.get('error'):
                 raise ValueError(value.get('error', 'Compatibility coordinator failed'))
             files.append(value)
