@@ -154,8 +154,8 @@ export class ClaudeTools {
   provider = 'claude';
   transport = 'claude-desktop-native-main-renderer-rpc';
   callerThread = 'claude-desktop-native-controller';
-  constructor(connectionFile, { approversFile = fileURLToPath(projectURL('runtime/approvals/approvers.json')) } = {}) {
-    this.native = new ClaudeNative(connectionFile); this.questions = new Map(); this.gate = answerLib.createGate(approversFile);
+  constructor(connectionFile) {
+    this.native = new ClaudeNative(connectionFile); this.questions = new Map();
     // Chats whose closing question was answered here: it stays in the session until the next turn starts.
     this.closed = new Map();
   }
@@ -194,7 +194,7 @@ export class ClaudeTools {
   async answerWaiting(threadId, input) {
     if (input.requestId !== 'closing') return answerLib.submitted(this.native.request('answer', [{ ...input, threadId }]));
     const session = await this.waitingSession(threadId), closing = answers.pending(session).length ? null : await this.closing(session);
-    this.gate.authorize({ app: 'claude', threadId, requestId: 'closing', current: closing?.sent ? undefined : closing?.current, digest: input.digest, answer: input.answer, proof: input.proof, needsProof: input.requireProof === true });
+    answerLib.checkSeen(closing?.sent ? undefined : closing?.current, input.digest);
     const [row] = answerLib.checkAnswers(closing.questions, input.answer);
     // Marked first: a second click must not become a second message.
     this.closed.set(threadId, { digest: input.digest });

@@ -1,5 +1,5 @@
-// The card of a chat that waits for its owner: what it asks, the offered answers, and the
-// passkey that confirms an approval (docs/multi-node-relay.md §11.7). No state of its own.
+// The card of a chat that waits for its owner: what it asks, and the offered answers
+// (docs/multi-node-relay.md §11.7). No state of its own.
 (function (scope, make) {
   if (typeof module === "object" && module.exports) module.exports = make();
   else scope.AnswerCard = make();
@@ -19,9 +19,10 @@
     ANSWER_UNSUPPORTED: "这个请求只能在应用里回答。", CAPABILITY_UNSUPPORTED: "这个应用当前的适配包还不能作答。重启应用载入新版后再试。",
     NODE_TOO_OLD: "那台机器离线，或上面的桥接还不支持代答，需要先更新。", NODE_NO_ANSWER: "那台机器没有及时回应。",
     THREAD_NOT_EXPOSED: "那台机器没有共享这个会话（可能受保护），请到那边回答。",
-    PROOF_EXPIRED: "确认已过期，请重新确认。", PROOF_USED: "这次确认已经用过，请重新确认。",
   };
-  const errorText = (error) => ERRORS[error?.code] ?? "没有完成：" + (error?.message ?? "未知错误");
+  // An app or machine that still runs the version that asked for Windows Hello refuses this way.
+  const OLD_HELPER = "那边还是要求 Windows Hello 的旧版接入，没有提交。重启那个应用（另一台机器则先更新桥接）后再试。";
+  const errorText = (error) => ERRORS[error?.code] ?? (/^PROOF_/.test(error?.code ?? "") ? OLD_HELPER : null) ?? "没有完成：" + (error?.message ?? "未知错误");
   const draftKey = (w, request) => keyOf(w) + "|" + request.requestId + "|" + request.digest;
 
   // The answer the draft makes, or null while a question is still open.
@@ -45,57 +46,22 @@
   }
   function requestHtml(w, request, view, draft, esc) {
     const at = ' data-ask-request="' + esc(request.requestId) + '" data-ask-digest="' + esc(request.digest) + '"', locked = !!view.busy, off = locked ? " disabled" : "";
-    const passkey = request.proof || !!w.node;
     const detail = request.detail ? '<pre class="ask-detail" tabindex="0">' + esc(request.detail) + "</pre>" : "";
     if (!request.answerable) return '<section class="ask-request">' + (request.title ? '<p class="ask-text">' + esc(request.title) + "</p>" : "") + detail +
       '<p class="muted small">' + (REASONS[request.reason] ?? "这里不能回答") + "，请在" + (w.node ? "那台机器的" : "") + "应用里处理。</p></section>";
     if (request.kind === "approval") return '<section class="ask-request"' + at + ">" + (request.title ? '<p class="ask-text"><b>' + esc(request.title) + "</b></p>" : "") + detail +
-      '<div class="ask-actions"><button class="primary" data-ask-decide="allow"' + off + '>允许一次</button><button class="secondary" data-ask-decide="deny"' + off + '>拒绝</button><span class="muted small">用 Windows Hello 确认</span></div></section>';
+      '<div class="ask-actions"><button class="primary" data-ask-decide="allow"' + off + '>允许一次</button><button class="secondary" data-ask-decide="deny"' + off + '>拒绝</button></div></section>';
     return '<section class="ask-request"' + at + ">" + request.questions.map((q, i) => questionHtml(q, i, request.questions.length, draft?.[q.id], esc, draftKey(w, request), locked)).join("") +
-      '<div class="ask-actions"><button class="primary" data-ask-submit' + (locked || !collect(request, draft) ? " disabled" : "") + ">提交回答</button>" + (passkey ? '<span class="muted small">用 Windows Hello 确认</span>' : "") + "</div></section>";
+      '<div class="ask-actions"><button class="primary" data-ask-submit' + (locked || !collect(request, draft) ? " disabled" : "") + ">提交回答</button>" + "</div></section>";
   }
   // The opened part of a card. view: { loading, requests, error, note, action, busy }.
   function body(w, view = {}, drafts, esc) {
     const note = view.note ? '<p class="ask-note small" role="status">' + esc(view.note) + "</p>" : "";
-    const action = view.action === "enroll" ? '<div class="ask-actions"><button class="primary" data-passkey-enroll>登记这台电脑的 Windows Hello</button></div>'
-      : view.action === "offer" ? '<div class="ask-actions"><button class="primary" data-passkey-offer="' + esc(w.node?.id ?? "") + '">请求那台机器信任</button></div>' : "";
     if (view.error) return '<p class="ask-note small" role="status">' + esc(errorText(view.error)) + '</p><div class="ask-actions"><button class="secondary" data-ask-reload>重新读取</button></div>';
     if (!view.requests) return '<p class="muted small">正在读取…</p>';
     if (!view.requests.length) return note || '<p class="muted small">这个会话现在没有在等回答。</p>';
-    return note + action + view.requests.map((request) => requestHtml(w, request, view, drafts.get(draftKey(w, request)), esc)).join("");
+    return note + view.requests.map((request) => requestHtml(w, request, view, drafts.get(draftKey(w, request)), esc)).join("");
   }
 
-  // ---- passkey ----
-  const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-  const bytes = (text) => Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
-  // The same text as answer-gate.cjs writes for the same value; a test keeps the two together.
-  function canonical(value) {
-    if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-    if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
-    return "{" + Object.keys(value).filter((key) => value[key] !== undefined).sort().map((key) => JSON.stringify(key) + ":" + canonical(value[key])).join(",") + "}";
-  }
-  const supported = () => typeof PublicKeyCredential === "function" && globalThis.isSecureContext === true && /^https?:$/.test(location.protocol);
-  const LIFETIME_MS = 110 * 1000;
-  async function sign(statement, credentialIds) {
-    const issuedAt = Date.now(), part = { nonce: b64u(crypto.getRandomValues(new Uint8Array(24))), issuedAt, expiresAt: issuedAt + LIFETIME_MS };
-    const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical({ ...statement, ...part })));
-    const made = await navigator.credentials.get({ publicKey: { challenge, rpId: location.hostname, userVerification: "required", timeout: 60000,
-      allowCredentials: credentialIds.map((id) => ({ type: "public-key", id: bytes(id), transports: ["internal"] })) } });
-    const r = made.response;
-    return { ...part, assertion: { credentialId: b64u(made.rawId), authenticatorData: b64u(r.authenticatorData), clientDataJSON: b64u(r.clientDataJSON), signature: b64u(r.signature) } };
-  }
-  async function register(machine, known) {
-    const made = await navigator.credentials.create({ publicKey: { rp: { id: location.hostname, name: "Desktop Agent Bridge" },
-      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: machine, displayName: machine }, challenge: crypto.getRandomValues(new Uint8Array(32)),
-      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }], timeout: 60000,
-      authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required", residentKey: "discouraged" },
-      excludeCredentials: known.map((id) => ({ type: "public-key", id: bytes(id) })) } });
-    const key = made.response.getPublicKey?.();
-    if (!key) throw Error("Windows Hello 没有给出可用的公钥");
-    return { id: b64u(crypto.getRandomValues(new Uint8Array(12))), name: machine, rpId: location.hostname, origins: [location.origin], credentialId: b64u(made.rawId), publicKey: b64u(key), alg: made.response.getPublicKeyAlgorithm() };
-  }
-  const answerStatement = (w, request, answer) => ({ purpose: "dab.answer/1", app: w.app, threadId: w.threadId, requestId: request.requestId, digest: request.digest, answer });
-  const approverStatement = (approver) => ({ purpose: "dab.approver/1", approver });
-
-  return { visible, keyOf, signature, draftKey, collect, body, errorText, canonical, answerStatement, approverStatement, passkey: { supported, sign, register } };
+  return { visible, keyOf, signature, draftKey, collect, body, errorText };
 });

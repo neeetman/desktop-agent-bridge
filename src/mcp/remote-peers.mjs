@@ -243,7 +243,7 @@ export class RemotePeers {
           if (level === 'owner' || level === 'watch') await this.refreshWaiting();
           result = this.stateSummary({ level: level ?? 'peer' }); break;
         }
-        case 'waiting.read': case 'waiting.answer': case 'approver.offer':
+        case 'waiting.read': case 'waiting.answer':
           if (isController) throw error(403, 'NOT_A_NODE', 'only machines of the mesh may ask for this');
           result = await this.router.answers.handle(request.method, peer, request.params); break;
         case 'command': {
@@ -580,7 +580,7 @@ export class RemotePeers {
     });
     if (rpc) {
       const { what, ...params } = body;
-      const method = { thread: 'thread.read', state: 'state.get', waiting: 'waiting.read', answer: 'waiting.answer', approver: 'approver.offer' }[what] ?? 'threads.list';
+      const method = { thread: 'thread.read', state: 'state.get', waiting: 'waiting.read', answer: 'waiting.answer' }[what] ?? 'threads.list';
       const sentAt = Date.now();
       this.sentAt.set(id, sentAt);
       this.queueItem(nodeId, makeRequest({ id, from: { node: this.self }, to: { node: nodeId }, method, params, deadline: sentAt + timeoutMs, sentAt }), timeoutMs);

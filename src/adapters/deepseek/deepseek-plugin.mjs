@@ -4,7 +4,6 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { peerToolsFor } from '../../mcp/peer-catalog.mjs';
 import { callPeerTool } from '../../mcp/peer-call.mjs';
-import gateLib from '../../core/answer-gate.cjs';
 import { deepseekWaiting } from './deepseek-waiting.mjs';
 const tools = peerToolsFor('deepseek');
 
@@ -21,7 +20,7 @@ export async function apply(ctx, config) {
   fs.writeFileSync(path.join(directory, 'scope.json'), JSON.stringify(Object.fromEntries(['sessionController', 'workspaceRegistry', 'tools', 'agents', 'modelController'].map(key => [key, !!ctx.get(key)]))));
   const file = path.join(directory, 'connection.json');
   const token = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)).token : crypto.randomBytes(32).toString('hex');
-  const waiting = deepseekWaiting(ctx, { gate: gateLib.createGate(path.join(config.directory, 'runtime/approvals/approvers.json')) });
+  const waiting = deepseekWaiting(ctx);
   const signal = () => AbortSignal.timeout(60000);
   const methods = {
     list: () => ctx.sessionController.list({}),

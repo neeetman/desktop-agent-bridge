@@ -516,8 +516,7 @@ function asks() {
   for (const id of appIds()) { const d = diagnose(id); if (["warn", "bad"].includes(d.tone)) out.push({ type: "app", id, d }); }
   // Row kinds this page does not know (a newer console host) are skipped, never fatal.
   for (const w of state.waiting) {
-    if (w?.item === "approver-offer" && w.approver) out.unshift({ type: "offer", o: w });
-    else if (w?.item === "decision") out.push({ type: "remote-decision", r: w });
+    if (w?.item === "decision") out.push({ type: "remote-decision", r: w });
     else if (w?.item === "check") out.push({ type: "remote-check", r: w });
     else if (!w?.item && w?.awaiting && typeof w.awaiting === "object" && !answered(w)) out.push({ type: "waiting", w });
   }
@@ -542,7 +541,6 @@ function renderAsks() {
         '<button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">忽略</button><button class="link" data-id="' + esc(r.id) + '">详情</button></div></article>';
     }
     if (item.type === "waiting") return waitingCard(item.w);
-    if (item.type === "offer") return offerCard(item.o);
     if (item.type === "remote-decision" || item.type === "remote-check") return remoteCard(item);
     if (item.type === "app") return '<article class="ask"><header><span class="sev ' + item.d.tone + '"></span><b>' + esc(appName(item.id) + "：" + (item.d.issue?.title ?? item.d.label)) + "</b></header>" +
       '<p class="muted small">' + esc(item.d.issue?.next ?? "") + '</p><div class="ask-actions">' + (item.d.issue?.actions?.[0] ? actionButtons(item.id, [{ ...item.d.issue.actions[0], primary: false }]) : "") +
@@ -583,12 +581,6 @@ function waitingCard(w) {
     (OPENS_CHAT.has(w.app) && !w.node ? '<button class="' + (open ? "ghost" : "secondary") + '" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
     '<button class="link" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button></div></article>';
 }
-function offerCard(o) {
-  const name = o.approver.name, node = nodeName(o.nodeId) || o.nodeName || shortId(o.nodeId), at = ' data-node="' + esc(o.nodeId) + '" data-credential="' + esc(o.approver.credentialId) + '"';
-  return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(node + " 请求信任它的 Windows Hello") + "</b><time>" + esc(ago(o.at)) + "</time></header>" +
-    '<p class="small">同意后，在 ' + esc(name) + " 上用 Windows Hello 确认，就能回答和批准这台机器上的会话。不是你自己发起的就忽略。</p>" +
-    '<div class="ask-actions"><button class="primary" data-offer="accept"' + at + '>用 Windows Hello 同意</button><button class="ghost" data-offer="decline"' + at + ">忽略</button></div></article>";
-}
 
 /* Answering a waiting chat (docs/multi-node-relay.md §11.7) */
 const askRow = (key) => state.waiting.find((w) => w.awaiting && AnswerCard.keyOf(w) === key);
@@ -602,7 +594,7 @@ async function readAsk(key, note = "") {
   const w = askRow(key);
   if (!w) return;
   const turn = Symbol("read");
-  state.askView.set(key, { ...state.askView.get(key), turn, note, error: null, action: null, signature: AnswerCard.signature(w) });
+  state.askView.set(key, { ...state.askView.get(key), turn, note, error: null, signature: AnswerCard.signature(w) });
   renderAsks();
   const result = await bridgeAnswers("read", askTarget(w));
   if (state.askView.get(key)?.turn !== turn) return;
@@ -613,25 +605,11 @@ function toggleAsk(key) {
   state.askOpen.add(key);
   void readAsk(key);
 }
-const PASSKEY_CANCELLED = new Set(["NotAllowedError", "AbortError"]);
-const passkeyError = (error) => PASSKEY_CANCELLED.has(error.name) ? "没有确认，什么都没有提交。" : "Windows Hello 没有完成：" + error.message;
 async function submitAsk(key, request, answer) {
   const w = askRow(key), view = state.askView.get(key);
   if (!w || !request || !answer || view?.busy) return;
-  let proof;
-  askView(key, { busy: true, note: "", action: null });
-  if (request.proof || w.node) {
-    if (!AnswerCard.passkey.supported()) return askView(key, { busy: false, note: "这个控制台窗口用不了 Windows Hello，请在应用里处理，或改用新版控制台程序。" });
-    const known = await bridgeAnswers("approvers");
-    if (known.error) return askView(key, { busy: false, note: AnswerCard.errorText(known.error) });
-    const own = known.approvers.filter((item) => item.local && item.rpId === location.hostname);
-    if (!own.length) return askView(key, { busy: false, action: "enroll", note: "批准和跨机器回答要先登记这台电脑的 Windows Hello，只需一次。" });
-    askView(key, { note: "请在 Windows Hello 窗口里确认…" });
-    try { proof = await AnswerCard.passkey.sign(AnswerCard.answerStatement(w, request, answer), own.map((item) => item.credentialId)); }
-    catch (error) { return askView(key, { busy: false, note: passkeyError(error) }); }
-  }
-  askView(key, { note: "正在提交…" });
-  const result = await bridgeAnswers("answer", { ...askTarget(w), requestId: request.requestId, digest: request.digest, answer, proof });
+  askView(key, { busy: true, note: "正在提交…" });
+  const result = await bridgeAnswers("answer", { ...askTarget(w), requestId: request.requestId, digest: request.digest, answer });
   if (!result.error) {
     state.askDraft.delete(AnswerCard.draftKey(w, request));
     state.askView.delete(key);
@@ -645,42 +623,9 @@ async function submitAsk(key, request, answer) {
     return void loadWaiting();
   }
   if (["WAITING_GONE", "WAITING_CHANGED"].includes(result.error.code)) { askView(key, { busy: false }); return void readAsk(key, AnswerCard.errorText(result.error)); }
-  if (result.error.code === "PROOF_UNTRUSTED" && w.node) return askView(key, { busy: false, action: "offer", note: "那台机器还不信任这台电脑的 Windows Hello。发出请求后，要在那台机器的控制台上同意一次。" });
   // After an unknown outcome the buttons stay locked until the owner reads the chat again.
   if (result.error.code === "ANSWER_UNKNOWN") return askView(key, { busy: false, requests: null, error: result.error });
   askView(key, { busy: false, note: AnswerCard.errorText(result.error) });
-}
-async function enrollPasskey() {
-  if (!AnswerCard.passkey.supported()) return "这个控制台窗口用不了 Windows Hello。";
-  const known = await bridgeAnswers("approvers");
-  if (known.error) return AnswerCard.errorText(known.error);
-  const own = known.approvers.filter((item) => item.local && item.rpId === location.hostname).map((item) => item.credentialId);
-  if (own.length) return "这台电脑已经登记过了。";
-  if (known.approvers.length) return "列表里有别的 Windows Hello，但没有这台电脑的。请先到设置里移除它们，再登记。";
-  try {
-    const result = await bridgeAnswers("enroll", { approver: await AnswerCard.passkey.register(known.machine, own) });
-    return result.error ? AnswerCard.errorText(result.error) : "登记好了，现在可以批准了。";
-  } catch (error) { return passkeyError(error); }
-}
-async function settleOffer(button) {
-  const { node: nodeId, credential: credentialId, offer: action } = button.dataset, row = state.waiting.find((w) => w.item === "approver-offer" && w.nodeId === nodeId && w.approver.credentialId === credentialId);
-  if (!row) return;
-  let proof;
-  if (action === "accept") {
-    if (!AnswerCard.passkey.supported()) return toast("这个控制台窗口用不了 Windows Hello。");
-    const known = await bridgeAnswers("approvers"), own = (known.approvers ?? []).filter((item) => item.local && item.rpId === location.hostname);
-    if (!own.length) return toast("先在设置里登记这台电脑的 Windows Hello，再同意。");
-    try { proof = await AnswerCard.passkey.sign(AnswerCard.approverStatement(row.approver), own.map((item) => item.credentialId)); } catch (error) { return toast(passkeyError(error)); }
-  }
-  const result = await bridgeAnswers(action, { nodeId, credentialId, proof });
-  toast(result.error ? AnswerCard.errorText(result.error) : action === "accept" ? "已信任。" : "已忽略。");
-  void loadPasskeys(); void loadWaiting();
-}
-async function loadPasskeys() {
-  const known = await bridgeAnswers("approvers"), rows = known.approvers ?? [];
-  $("passkey-enroll").disabled = rows.some((item) => item.local && item.rpId === location.hostname);
-  $("passkeys").innerHTML = known.error ? '<p class="detail-error">' + esc(AnswerCard.errorText(known.error)) + "</p>" : !rows.length ? '<p class="muted">还没有登记。</p>'
-    : rows.map((item) => '<div class="row-setting"><span><strong>' + esc(item.name) + "</strong><small>" + (item.local ? "这台电脑" : "另一台机器") + (item.addedAt ? " · " + esc(ago(item.addedAt)) + "登记" : "") + '</small></span><button class="secondary" data-passkey-remove="' + esc(item.credentialId) + '">移除</button></div>').join("");
 }
 // Draft answers live in state: the list is drawn again whenever anything on the page changes.
 // What is on screen can be older than the state (see drawAsks): an answer counts only for the
@@ -1450,7 +1395,6 @@ function page(name, options = {}) {
   render();
   if (name === "setup" && !state.setupLoading) void loadSetup();
   if (name === "relay") void loadRelay();
-  if (name === "settings") void loadPasskeys();
 }
 
 /* ---------- Events ---------- */
@@ -1521,13 +1465,6 @@ document.addEventListener("click", (e) => {
   const open = pick("[data-open-thread]");
   if (open) return void window.bridge.threads("open", open.dataset.openApp, open.dataset.openThread).catch((err) => toast(err.message));
   const ask = pick("[data-ask]")?.dataset.ask;
-  if (pick("[data-passkey-enroll]")) return void enrollPasskey().then((note) => { if (ask) askView(ask, { note, action: null }); });
-  const offerTo = pick("[data-passkey-offer]");
-  if (offerTo) return void bridgeAnswers("offer", { node: offerTo.dataset.passkeyOffer }).then((r) => askView(ask, { action: null, note: r.error ? AnswerCard.errorText(r.error) : r.status === "trusted" ? "那台机器已经信任了，请再提交一次。" : "已发出。到那台机器的控制台同意后，再回来提交。" }));
-  const offer = pick("[data-offer]");
-  if (offer) return void settleOffer(offer);
-  const forget = pick("[data-passkey-remove]");
-  if (forget) return void bridgeAnswers("remove", { credentialId: forget.dataset.passkeyRemove }).then((r) => { if (r.error) toast(AnswerCard.errorText(r.error)); void loadPasskeys(); });
   if (ask) {
     if (pick("[data-ask-toggle]")) return toggleAsk(ask);
     if (pick("[data-ask-reload]")) return void readAsk(ask);
@@ -1831,7 +1768,6 @@ function schemeChanged() {
   // Codex ships a light and a dark mark.
   render();
 }
-$("passkey-enroll").addEventListener("click", () => void enrollPasskey().then((note) => { toast(note); void loadPasskeys(); }));
 $("theme-toggle").addEventListener("click", () => void applyTheme(darkScheme() ? "light" : "dark"));
 if (typeof matchMedia === "function") matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", schemeChanged);
 

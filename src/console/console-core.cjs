@@ -572,14 +572,10 @@ function remoteRows(states, self, now = Date.now()) {
   }
   return rows;
 }
-const answers = require("./answers.cjs").createAnswers({ root,
+const answers = require("./answers.cjs").createAnswers({
   router: (route, body, timeoutMs) => localPost("runtime/router/connection.json", route, body, timeoutMs),
-  writeJson: async (file, value) => (await compatModule("compatibility.mjs")).atomicJson(file, value),
-  confirm: (title, detail) => ui.confirm(title, detail),
   onAnswered: ({ app, threadId, node }) => { if (!node) waiting = { ...waiting, at: 0, value: waiting.value.filter((row) => row.app !== app || row.threadId !== threadId) }; } });
 handlers["answers"] = (action, input) => answers.call(action, input);
-// Another machine asks this one to trust its passkey.
-const approverOffers = async () => (await answers.offers()).map((offer) => ({ item: "approver-offer", ...offer }));
 // Opens the chat in its own app, which comes to the front. The address is built here from a checked
 // ID, never taken from a page. Claude sends claude://code/<session> with no other parameter to its
 // entry window when that is on, and otherwise only focuses. Its needs-input link looks the session up
@@ -614,10 +610,10 @@ function openSession(app, threadId) {
 handlers["threads"] = async (what, app, threadId) => {
   if (what === "open") return openSession(app, threadId);
   if (what === "waiting") {
-    const remote = remoteWaiting().catch(() => []), decisions = localDecisions(), offers = approverOffers().catch(() => []);
+    const remote = remoteWaiting().catch(() => []), decisions = localDecisions();
     if (Date.now() - waiting.at >= 15 * 1000) waiting.loading ??= loadWaiting();
     const local = waiting.loading ?? waiting.value;
-    return [...await offers, ...await local, ...await decisions, ...await remote];
+    return [...await local, ...await decisions, ...await remote];
   }
   if (Date.now() - titles.at < 3 * 60 * 1000) return titles.value;
   titles.loading ??= loadTitles();

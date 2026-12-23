@@ -24,7 +24,7 @@ function questionAnswer(questions, answer) {
 }
 const gone = () => lib.fail('WAITING_GONE', 'This request is no longer waiting: it was answered or withdrawn', 409);
 
-export function deepseekWaiting(ctx, { gate, log = () => {} }) {
+export function deepseekWaiting(ctx, { log = () => {} } = {}) {
   const open = new Map();
   const sessionOf = request => request.agent?.session?.id;
 
@@ -111,12 +111,12 @@ export function deepseekWaiting(ctx, { gate, log = () => {} }) {
       const late = await continued(threadId).catch(error => { log(error); return []; });
       return { requests: [...[...open.values()].filter(entry => entry.threadId === threadId), ...late].map(describe) };
     },
-    answer: async ({ threadId, requestId, digest, answer, proof, requireProof }) => {
+    answer: async ({ threadId, requestId, digest, answer }) => {
       // Nothing is awaited between this look and the submission: the window may answer at any time.
       const late = typeof requestId === 'string' && requestId.startsWith('late:')
         ? (await continued(threadId).catch(error => { throw Object.assign(error, { dispatchNotStarted: true }); })).find(item => item.id === requestId) : null;
       const held = open.get(requestId), entry = late ?? (held?.threadId === threadId ? held : undefined);
-      gate.authorize({ app: 'deepseek', threadId, requestId, current: entry?.current, digest, answer, proof, needsProof: requireProof === true || !entry || kindOf(entry.current) !== 'input' });
+      lib.checkSeen(entry?.current, digest);
       if (!describe(entry).answerable) throw lib.fail('ANSWER_UNSUPPORTED', 'Answer this request in DeepSeek Harness itself', 501);
       entry.submit(answer);
       return { status: 'answered' };

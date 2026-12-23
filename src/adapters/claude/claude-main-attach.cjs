@@ -15,11 +15,11 @@ function install(config) {
   const token = JSON.parse(fs.readFileSync(config.connectionFile, 'utf8')).token;
   const records = new Map();
   let stopped = false;
-  // Answers go through their own operation, never the method list below: whether a request needs
-  // the owner's passkey is decided and checked here, beside the native call.
+  // Answers go through their own operation, never the method list below: the request is read again
+  // and compared with what the owner was shown here, beside the native call.
   const answering = config.adapterRoot && config.binding ? (() => {
     const path = requireMain('node:path'), lib = requireMain(path.join(config.adapterRoot, 'answer-gate.cjs'));
-    return { gate: lib.createGate(path.join(config.binding.root, 'runtime', 'approvals', 'approvers.json')), claude: requireMain(path.join(config.adapterRoot, 'claude-answer.cjs'))(lib) };
+    return { claude: requireMain(path.join(config.adapterRoot, 'claude-answer.cjs'))(lib) };
   })() : null;
   const eligible = contents => !contents.isDestroyed() && /^(?:app:\/\/localhost|https:\/\/claude\.ai)\/epitaxy(?:[/?#]|$)/.test(contents.getURL());
   async function attach(contents, force = false) {
@@ -86,7 +86,7 @@ function install(config) {
           const target = webContents.getAllWebContents().find(eligible);
           if (!target) throw new Error('Claude app page unavailable');
           const call = async (method, args) => JSON.parse(await target.executeJavaScript(`(async()=>{const api=window['claude.web']?.LocalSessions;if(!api)throw new Error('Claude LocalSessions API unavailable');return JSON.stringify({result:await api[${JSON.stringify(method)}](...${JSON.stringify(args)})});})()`, true)).result;
-          socket.end(JSON.stringify({result: await answering.claude.answer({call, gate: answering.gate}, request.answer ?? {})}) + '\n');
+          socket.end(JSON.stringify({result: await answering.claude.answer({call}, request.answer ?? {})}) + '\n');
         }
         else if (request.method === 'peer') {
           // Native cross-session delivery, only on builds whose profile validated it.

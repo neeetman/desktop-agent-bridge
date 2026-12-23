@@ -301,13 +301,13 @@ DeepSeek 不在本次范围内。
 
 ### 7.5 作答（2026-12-23 起）
 
-控制台不再只读：可以展开看完整的问题和选项，并直接作答；审批要用通行密钥逐条签名。规则见 `docs/multi-node-relay.md` 第 11.7 节。各应用使用的接口：
+控制台不再只读：可以展开看完整的问题和选项，并直接作答；点击就提交，审批只有允许一次和拒绝。规则见 `docs/multi-node-relay.md` 第 11.7 节。各应用使用的接口：
 
 | 应用 | 读取 | 提交 |
 |---|---|---|
 | Claude 19.56994 | `getSession().pendingToolPermissions`；结尾的提问取 `answerBox` | `LocalSessions.respondToToolPermission(requestId, "once" \| "deny", updatedInput)`，`AskUserQuestion` 的答案写进 `updatedInput.answers[问题]`；结尾的提问用 `sendMessage` |
 | Codex 26.1215 | 会话管理器的 `getConversation().requests` | `replyWithUserInputResponse`、`replyWithCommandExecutionApprovalDecision`、`replyWithFileChangeApprovalDecision`、`replyWithPermissionsRequestApprovalResponse` |
-| Antigravity | `GetCascadeTrajectorySteps` 里等待中的步骤 | `HandleCascadeUserInteraction` |
+| Antigravity | `GetCascadeTrajectorySteps` 里等待中的步骤 | `HandleCascadeUserInteraction {cascadeId, interaction}`；敏感操作确认、浏览器操作和“一次允许覆盖整个任务”的权限留给应用自己的卡片 |
 | DeepSeek Harness | 宿主事件 `user-questions/request`、`approval/request` | 同一事件的返回值；已转入后台的提问用 `userQuestions.answer` |
 
 Codex 的 `item/tool/requestOptionPicker`、MCP elicitation，以及 Claude 宿主自己的对话框（信任文件夹等）没有核实过参数形状，仍然只能在应用里处理。

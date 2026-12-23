@@ -9,7 +9,7 @@ const actionNames = new Map([
   ['release', '发版'], ['promotion', '晋升'], ['acceptance-exception', '验收例外'],
   ['shared-runtime-release', '共享 runtime 发布'], ['worker-pr-merge', 'worker PR 合并'],
   // Grantable only by name, row by row. Spending and tool permission approval are never delegated:
-  // a permission prompt is answered by the person, in the app or from a passkey-verified controller.
+  // a permission prompt is answered by the person, in the app or in a console.
   ['delete-data', '删除数据'], ['external-message', '对外发消息'], ['account-security', '修改账号或安全设置'],
 ]);
 const NEVER_DELEGATED = ['delete-data', 'external-message', 'account-security'];

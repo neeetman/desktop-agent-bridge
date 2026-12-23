@@ -26,14 +26,14 @@ module.exports = lib => {
       unsupported: asks(item) ? 'unknown_shape' : undefined });
   }
   // call(method, args) runs one LocalSessions method. Runs in Claude's main process.
-  async function answer({ call, gate, wait }, { threadId, requestId, digest, answer: given, proof, requireProof }) {
+  async function answer({ call, wait }, { threadId, requestId, digest, answer: given }) {
     const find = async () => {
       const session = await call('getSession', [threadId]);
       if (!session) throw lib.fail('THREAD_NOT_FOUND', 'Claude session not found', 404);
       return pending(session).find(item => item.requestId === requestId);
     };
     const item = await find(), list = questions(item);
-    gate.authorize({ app: 'claude', threadId, requestId, current: item && current(item), digest, answer: given, proof, needsProof: requireProof === true || !list });
+    lib.checkSeen(item && current(item), digest);
     if (!describe(item).answerable) throw lib.fail('ANSWER_UNSUPPORTED', 'Answer this request in Claude itself', 501);
     let args;
     if (list) {

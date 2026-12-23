@@ -293,6 +293,9 @@ export function antigravityAwaiting(steps) {
 
 // Interactions whose answer is one confirm flag. The rest are answered in Antigravity itself.
 const CONFIRMED = new Set(['runCommand', 'openBrowserUrl', 'readUrlContent', 'executeBrowserJavascript', 'executeBrowserJavaScript', 'mcp']);
+// Antigravity's own quick approval leaves these to its full card: actions on the computer or in
+// the browser, and a permission whose "once" covers the whole task.
+const cardOnly = spec => spec?.onceCoversTask === true || (spec?.resource?.action === 'custom' && /^(?:computer_confirm:|computer\.control_app:|computer_fg:|browser_action:)/.test(spec.resource.target ?? ''));
 const waitingStep = steps => [...(Array.isArray(steps) ? steps : [])].reverse()
   .find(item => item?.status === 'CORTEX_STEP_STATUS_WAITING' && item.requestedInteraction && typeof item.requestedInteraction === 'object') ?? null;
 // The waiting step as the console shows it, and how its answer is written.
@@ -315,7 +318,7 @@ export function antigravityRequest(steps) {
       interaction: answer => ({askQuestion: {responses: answerLib.checkAnswers(questions, answer).map((row, index) => ({question: list[index].question, options: list[index].options ?? [], isMultiSelect: list[index].isMultiSelect === true,
         selectedOptionIds: row.selected.map(label => list[index].options.find(option => option.text === label).id), ...(row.text ? {writeInResponse: row.text} : {})}))}})};
   }
-  const answerable = located && (kind === 'permission' || CONFIRMED.has(kind)), line = detail?.proposedCommandLine ?? detail?.commandLine;
+  const answerable = located && ((kind === 'permission' && !cardOnly(spec)) || CONFIRMED.has(kind)), line = detail?.proposedCommandLine ?? detail?.commandLine;
   // Without the command, or anything that says what is asked, the person would confirm it unseen.
   const shown = kind === 'runCommand' ? typeof line === 'string' && !!line : !!(Object.keys(spec ?? {}).length || Object.keys(detail ?? {}).length);
   const view = answerLib.describe({requestId, current, kind: kind === 'elicitation' ? 'input' : 'approval', title: spec?.actionDescription ?? spec?.reason ?? kind ?? null,
@@ -340,7 +343,7 @@ export class AntigravityNative {
     return hub;
   }
   // The hub's own RPC, the one Antigravity's window uses (Connect, JSON). The one caller that
-  // writes is answerWaiting, behind its gate.
+  // writes is answerWaiting, for the request the owner was shown.
   async rpc(method, body, {hub, timeoutMs = 5000} = {}) {
     hub ??= await this.liveHub();
     const response = await this.fetchImpl(`http://localhost:${hub.httpPort}/exa.language_server_pb.LanguageServerService/${method}`, {
@@ -427,14 +430,14 @@ export class AntigravityTools {
   callerThread = 'antigravity-desktop-agentapi';
   effortValues = [];
   async readWaiting(threadId) { const request = await this.native.waiting(threadId); return {requests: request ? [request.view] : []}; }
-  async answerWaiting(threadId, {requestId, digest, answer, proof, requireProof}) {
+  async answerWaiting(threadId, {requestId, digest, answer}) {
     const find = async () => { const request = await this.native.waiting(threadId); return request?.requestId === requestId ? request : null; };
     const request = await find();
-    this.gate.authorize({app: 'antigravity', threadId, requestId, current: request?.current, digest, answer, proof, needsProof: requireProof === true || request?.kind !== 'input'});
+    answerLib.checkSeen(request?.current, digest);
     if (!request.view.answerable) throw answerLib.fail('ANSWER_UNSUPPORTED', 'Answer this request in Antigravity itself', 501);
     const interaction = {trajectoryId: request.current.trajectoryId, stepIndex: request.current.stepIndex, ...request.interaction(answer)};
     const hub = await this.native.liveHub();
-    try { await this.native.rpc('HandleCascadeUserInteraction', {conversationId: threadId, interaction}, {hub, timeoutMs: 20000}); }
+    try { await this.native.rpc('HandleCascadeUserInteraction', {cascadeId: threadId, interaction}, {hub, timeoutMs: 20000}); }
     catch (error) { throw answerLib.unknown(error); }
     return answerLib.confirmGone(async () => !(await find()));
   }
@@ -449,7 +452,6 @@ export class AntigravityTools {
   }
   constructor(options = {}) {
     this.native = options.native ?? new AntigravityNative(options);
-    this.gate = options.gate ?? answerLib.createGate(fileURLToPath(projectURL('runtime/approvals/approvers.json')));
     this.spillDirectory = options.spillDirectory ?? null;
     this.log = options.log ?? (entry => console.warn(JSON.stringify({at: new Date().toISOString(), ...entry})));
     this.awaitingFailures = new Map();

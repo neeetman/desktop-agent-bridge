@@ -474,15 +474,15 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
           return json(res,200,await tools.setPermissions(threadId,input));
         }
         // What the chat waits on, and the owner's answer (docs/multi-node-relay.md §11.7). The adapter
-        // re-reads the request and checks the passkey itself; nothing here vouches for a caller.
+        // re-reads the request and submits only if it still is the one the owner was shown.
         if (session[2] === 'waiting') {
           if (!tools.readWaiting || !tools.answerWaiting) throw fail(501, 'This backend cannot answer waiting requests');
           if (req.method === 'GET') return json(res, 200, await tools.readWaiting(threadId));
           if (req.method === 'POST') {
-            const { requestId, digest, answer, proof, requireProof } = await body(req);
+            const { requestId, digest, answer } = await body(req);
             nonempty(requestId, 'requestId'); nonempty(digest, 'digest');
             if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw fail(400, 'answer must be an object');
-            return json(res, 200, await tools.answerWaiting(threadId, { requestId, digest, answer, proof, requireProof: requireProof === true }));
+            return json(res, 200, await tools.answerWaiting(threadId, { requestId, digest, answer }));
           }
         }
         if (req.method === 'GET' && session[2] === 'settings') {

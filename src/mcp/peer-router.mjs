@@ -921,9 +921,6 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
         // The owner's console only; no MCP tool reaches these (docs/multi-node-relay.md §11.7).
         case '/v1/waiting/read': return reply(200, await router.answers.read(data));
         case '/v1/waiting/answer': return reply(200, await router.answers.answer(data));
-        case '/v1/approvers/offer': return reply(200, await router.answers.offer(data));
-        case '/v1/approvers/offers': return reply(200, router.answers.offers());
-        case '/v1/approvers/settle': return reply(200, router.answers.settleOffer(data));
         case '/v1/relay/thread': return reply(200, await router.remote.readThread(data));
         case '/v1/relay/threads': {
           if (data.app !== undefined && !['codex','claude','deepseek','antigravity'].includes(data.app)) throw bad(400, 'Unknown app');

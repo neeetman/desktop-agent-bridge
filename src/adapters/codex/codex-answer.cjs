@@ -47,10 +47,10 @@ module.exports = lib => {
     const conversation = await manager.getConversation(threadId);
     return { requests: waiting(conversation).map(request => describe(conversation, request)), loaded: !!conversation };
   }
-  async function answer({ manager, gate, wait }, { threadId, requestId, digest, answer: given, proof, requireProof }) {
+  async function answer({ manager, wait }, { threadId, requestId, digest, answer: given }) {
     const find = async () => { const conversation = await manager.getConversation(threadId); return { conversation, request: waiting(conversation).find(row => key(row.id) === requestId) }; };
     const { conversation, request } = await find(), list = request && questions(request);
-    gate.authorize({ app: 'codex', threadId, requestId, current: request && current(conversation, request), digest, answer: given, proof, needsProof: requireProof === true || !list });
+    lib.checkSeen(request && current(conversation, request), digest);
     if (!describe(conversation, request).answerable) throw lib.fail('ANSWER_UNSUPPORTED', 'Answer this request in Codex itself', 501);
     let method, response;
     if (list) {
