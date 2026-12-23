@@ -75,12 +75,16 @@ test('a remote command that does not mention restrictNodes keeps the restriction
 test('a machine says which of its apps are open, and the other machines keep that', async () => {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const { RemotePeers } = await import('../../src/mcp/remote-peers.mjs');
-  const { openApps } = await import('../../src/mcp/open-apps.mjs');
+  const { openApps, readSupervisor } = await import('../../src/mcp/open-apps.mjs');
   const now = Date.now(), supervisor = (lastTickAt) => () => ({ lastTickAt, apps: { codex: { pid: null }, claude: { pid: 7 } } });
   assert.deepEqual(await openApps({ now, supervisor: supervisor(now - 2000), hub: async () => ({ hub: null }) }), { codex: false, claude: true, antigravity: false });
   assert.deepEqual(await openApps({ now, supervisor: supervisor(now - 600000), hub: async () => { throw Error('x'); } }), {}, 'a stopped supervisor says nothing');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-open-')), B = 'n_' + 'b'.repeat(26);
   try {
+    assert.doesNotThrow(() => readSupervisor(), 'the real location can be read, or is absent');
+    fs.mkdirSync(path.join(directory, 'runtime/supervisor'), { recursive: true });
+    fs.writeFileSync(path.join(directory, 'runtime/supervisor/state.json'), JSON.stringify(supervisor(now)()));
+    assert.deepEqual(await openApps({ now, supervisor: () => readSupervisor(directory), hub: async () => ({ hub: null }) }), { codex: false, claude: true, antigravity: false });
     const router = { directory, state: { health: { codex: { ok: true }, claude: { ok: true }, deepseek: { ok: true } }, messages: {}, decisions: {}, jobs: {} }, save() {}, commitQueue() {} };
     const peers = new RemotePeers(router, { relayDirectory: directory });
     const summary = peers.stateSummary({ level: 'peer', open: { codex: false, claude: true } });
