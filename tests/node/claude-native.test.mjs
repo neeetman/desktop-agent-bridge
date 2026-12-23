@@ -83,9 +83,15 @@ test('Claude thread lists carry the server id of a chat that has one, for links 
     { sessionId: 'local_a', cwd: 'D:/w', title: 'with', lastActivityAt: 2, bridgeSessionId: 'session_01A3wQJM8KznnUFvLyZeuakV' },
     { sessionId: 'local_b', cwd: 'D:/w', title: 'without', lastActivityAt: 1 },
     { sessionId: 'local_c', cwd: 'D:/w', title: 'odd', lastActivityAt: 0, bridgeSessionId: 'https://claude.ai/code/x' },
+    // Remote Control was turned off: only the list is left, newest last.
+    { sessionId: 'local_d', cwd: 'D:/w', title: 'kept', lastActivityAt: -1, bridgeSessionIds: ['session_older1', 'cse_01NewerNewer'] },
+    { sessionId: 'local_e', cwd: 'D:/w', title: 'both', lastActivityAt: -2, bridgeSessionId: 'session_current', bridgeSessionIds: ['session_current', 'session_other1'] },
+    { sessionId: 'local_f', cwd: 'D:/w', title: 'empty', lastActivityAt: -3, bridgeSessionIds: [] },
+    { sessionId: 'local_g', cwd: 'D:/w', title: 'odd list', lastActivityAt: -4, bridgeSessionIds: [null] },
   ] });
   const { threads } = await tools.call('list_threads', { limit: 10 });
-  assert.deepEqual(threads.map(t => [t.id, t.linkId]), [['local_a', 'session_01A3wQJM8KznnUFvLyZeuakV'], ['local_b', undefined], ['local_c', undefined]]);
+  assert.deepEqual(threads.map(t => [t.id, t.linkId]), [['local_a', 'session_01A3wQJM8KznnUFvLyZeuakV'], ['local_b', undefined], ['local_c', undefined],
+    ['local_d', 'session_01NewerNewer'], ['local_e', 'session_current'], ['local_f', undefined], ['local_g', undefined]]);
 });
 
 test('an idle Claude chat whose last turn ends on a plain-text question waits for its person', async () => {

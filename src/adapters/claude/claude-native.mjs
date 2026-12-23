@@ -38,6 +38,10 @@ export function claudeAwaiting(session) {
 }
 
 const SERVER_SESSION = /^session_\w{6,120}$/;
+// The server id of a chat. One whose Remote Control was turned off only keeps it in the list, newest
+// last. The app finds the chat by either field and treats the prefixes cse_ and session_ as the same.
+const serverSession = x => [x.bridgeSessionId, Array.isArray(x.bridgeSessionIds) ? x.bridgeSessionIds.at(-1) : undefined]
+  .map(id => typeof id === 'string' ? id.replace(/^cse_/, 'session_') : '').find(id => SERVER_SESSION.test(id));
 
 // A turn that ends on a question in plain text, with no buttons, leaves no answer box: Claude files
 // it as review_ready. Its last line is the question when it ends with a question mark.
@@ -244,7 +248,7 @@ export class ClaudeTools {
         const awaiting = x => claudeAwaiting(x) ?? (questions.has(x.sessionId) ? { kind: 'input', question: questions.get(x.sessionId) } : null);
         return { defaultKind: 'claude', pinnedThreads: [], threads: listed.map(x => ({ id: x.sessionId, kind: 'claude', hostId: 'local', projectId: path.resolve(x.originCwd ?? x.cwd).toLowerCase(), cwd: x.cwd, title: x.title, status: x.turnRunning || x.isRunning ? 'active' : 'idle', model: x.model, effort: x.effort ?? null, updatedAt: x.lastActivityAt, ...(awaiting(x) ? { awaiting: awaiting(x) } : {}),
           // The server id of a chat that has one: Claude's own links find the local chat from it.
-          ...(typeof x.bridgeSessionId === 'string' && SERVER_SESSION.test(x.bridgeSessionId) ? { linkId: x.bridgeSessionId } : {}) })) };
+          ...(serverSession(x) ? { linkId: serverSession(x) } : {}) })) };
       }
       case 'read_thread': {
         const session = await this.native.request('getSession', [args.threadId]);
