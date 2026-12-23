@@ -119,6 +119,18 @@ test('a build with no package anywhere is attached for reading only, after a liv
     assert.equal(requiredCapability(able,'execution'),'answer');assert.equal(limitedExecution(able),true);
     for(const method of ['waiting','answer'])checkExecutionOperation(able.capabilities,method,{});
     for(const method of ['create','set_permissions','prepare'])assert.throws(()=>checkExecutionOperation(able.capabilities,method,{sandboxMode:'read-only',approvalPolicy:'on-request'}),/outside the validated profile/);
+    // MCP reload needs every app server request, archiving only its tool; each is granted by itself.
+    const {CODEX_MCP_REQUESTS:requests,INTERFACE_RULES,outdatedCheck}=await import('../../src/compat/capability-checks.mjs');
+    const archive=tool('set_thread_archived',['source','threadId','hostId','archived'],['archived']);
+    const serving=(appServer,tools)=>readFallback('codex',{service,lock,open:async()=>({call:async()=>({connected:true,appServer}),close:()=>{}}),discoverBuild:async()=>candidate(),check:async()=>{},toolSchemas:async()=>tools});
+    assert.deepEqual((await serving({mcpStatus:true,requests},[read,write,archive])).capabilities,['read','send','mcp','archive']);
+    const checked=JSON.parse(fs.readFileSync(path.join(folder,'profile.json'),'utf8'));validateProfile(checked);
+    assert.equal(outdatedCheck(checked),false);assert.equal(outdatedCheck({...checked,evidence:{...checked.evidence,rules:undefined}}),true);
+    assert.equal(checked.evidence.rules,INTERFACE_RULES.codex);
+    for(const less of [{mcpStatus:false,requests},{mcpStatus:true,requests:requests.filter(r=>r!=='config/mcpServer/reload')},undefined])
+      assert.deepEqual((await serving(less,[read,write])).capabilities,['read','send']);
+    // The in-app probe looks for exactly these requests.
+    assert.deepEqual(JSON.parse(/wanted = (\[.*?\])/.exec(fs.readFileSync(new URL('../../src/compat/canary-native.cjs',import.meta.url),'utf8'))[1]),requests);
     // Capabilities must follow from the recorded probe.
     assert.throws(()=>validateProfile({...full,capabilities:['read','send','execution']}),/does not cover/);
     assert.throws(()=>validateProfile({...full,evidence:{...full.evidence,probe:{...full.evidence.probe,tools:[read]}}}),/does not cover/);
@@ -202,6 +214,16 @@ test('a bridge update that changes the adapter gets the build checked once more'
   // Restarted before the check: the old package no longer matches, so it is checked at once.
   row={code:'BUILD_UNSUPPORTED',runningBuild:{hashes},seedAdapter:'three'};
   await fetchUnknownBuilds(prefs,deps);assert.equal(probes,2);assert.equal(activations.at(-1),'claude-new-2');
+});
+
+test('a bridge update that extends the check gets a Codex build checked once more',async()=>{
+  let now=1e12,probes=0;const hashes={asarSha256:'a'.repeat(64)},key='codex:'+'a'.repeat(16);
+  const row={runningBuild:{hashes},profileId:'codex-old',capabilities:['read','send'],evidenceStage:'interface-verified',outdatedCheck:true,seedAdapter:'one'};
+  const deps={doctor:async()=>({apps:{codex:row}}),fetchShared:async()=>({status:'missing'}),fallback:async()=>{probes++;throw Error('probe failed');},
+    activate:async()=>{},notify:()=>{},save:()=>{},now:()=>now,certifying:false};
+  const prefs={fetches:{[key]:{nextAt:now+20*60000,notified:true,fallback:{interfaces:true,adapter:'one',status:'attached',profileId:'codex-old'}}}};
+  await fetchUnknownBuilds(prefs,deps);assert.equal(probes,1);
+  now+=31*60000;await fetchUnknownBuilds(prefs,deps);assert.equal(probes,1);
 });
 
 test('a build stuck at reading is probed again once, and a deferred switch is retried without a new probe',async()=>{

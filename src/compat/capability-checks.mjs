@@ -60,6 +60,13 @@ export const CLAUDE_EXTRA_METHODS = ["mcpRetryConnection", "archive", "unarchive
 // What answering a waiting Codex chat calls on its conversation manager.
 export const CODEX_ANSWER_METHODS = ["getConversation", "replyWithUserInputResponse", "replyWithCommandExecutionApprovalDecision",
   "replyWithFileChangeApprovalDecision", "replyWithPermissionsRequestApprovalResponse"];
+// What the Codex MCP helper asks of the app server.
+export const CODEX_MCP_REQUESTS = ["thread/loaded/list", "thread/read", "mcpServerStatus/list", "config/mcpServer/reload", "mcpServer/tool/call"];
+// Raised when a check can grant something it could not before, so a build that passed the older
+// one is checked once more. Evidence without a number is from rules 1.
+export const INTERFACE_RULES = Object.freeze({ codex: 2, claude: 1 });
+export const outdatedCheck = (profile) => profile?.evidence?.stage === "interface-verified" &&
+  (profile.evidence.rules ?? 1) < INTERFACE_RULES[profile.app];
 export function interfaceCapabilities(app, probe) {
   if (probe?.connected !== true) return [];
   if (app === "claude") {
@@ -76,8 +83,11 @@ export function interfaceCapabilities(app, probe) {
     return schema?.type === "object" && passed.every((key) => schema.properties?.[key]) &&
       (schema.required ?? []).every((key) => passed.includes(key));
   };
-  return accepts("read_thread", ["threadId", "hostId", "turnLimit"]) && accepts("send_message_to_thread", ["threadId", "hostId", "prompt"])
-    ? ["read", "send", ...(CODEX_ANSWER_METHODS.every((name) => probe.managerMethods?.includes(name)) ? ["answer"] : [])] : ["read"];
+  if (!accepts("read_thread", ["threadId", "hostId", "turnLimit"]) || !accepts("send_message_to_thread", ["threadId", "hostId", "prompt"])) return ["read"];
+  return ["read", "send",
+    ...(CODEX_ANSWER_METHODS.every((name) => probe.managerMethods?.includes(name)) ? ["answer"] : []),
+    ...(probe.appServer?.mcpStatus === true && CODEX_MCP_REQUESTS.every((name) => probe.appServer.requests?.includes(name)) ? ["mcp"] : []),
+    ...(accepts("set_thread_archived", ["source", "threadId", "hostId", "archived"]) ? ["archive"] : [])];
 }
 // The capability a profile needs for one use. Codex answers waiting chats through its execution
 // helper; a build known by its interfaces alone gets that helper for reading and answering only.

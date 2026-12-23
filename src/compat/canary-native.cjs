@@ -33,6 +33,19 @@ function attach(config, operations) {
     write({ token: config.token, pid: desktopPid, helperPid: process.pid }),
   );
   let buffer = "";
+  // Read only. The app server answers an unknown request by naming every request it knows, so
+  // the reload the bridge needs is found without sending it.
+  async function appServerRequests(connection) {
+    const wanted = ["thread/loaded/list", "thread/read", "mcpServerStatus/list", "config/mcpServer/reload", "mcpServer/tool/call"];
+    try {
+      const status = await connection.sendAppServerRequest("mcpServerStatus/list", { detail: "toolsAndAuthOnly", limit: 1 });
+      let known = "";
+      try { await connection.sendAppServerRequest("desktopBridge/listRequests", {}); } catch (error) { known = String(error?.message ?? error); }
+      return { mcpStatus: Array.isArray(status?.data), requests: wanted.filter((name) => known.includes("`" + name + "`")) };
+    } catch (error) {
+      return { mcpStatus: false, requests: [], error: String(error?.message ?? error).slice(0, 200) };
+    }
+  }
   async function call({ method, text }) {
     if (method === "createdIds") return advanced.createdIds();
     if (config.app === "codex") {
@@ -41,7 +54,7 @@ function attach(config, operations) {
       const connection = await runtime.resolveConnection(manifest);
       const manager = await runtime.resolveManager(manifest, connection);
       advanced.bound(connection, manager);
-      return { connected: true, helperPid: process.pid, transport: manager.kind };
+      return { connected: true, helperPid: process.pid, transport: manager.kind, appServer: await appServerRequests(connection) };
     }
     const page = webContents
       .getAllWebContents()

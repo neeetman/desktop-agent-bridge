@@ -2,7 +2,7 @@ import {projectURL,sourcePath} from "../lib/paths.mjs";
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {generated,certifiedCapabilities,interfaceCapabilities,requiredCapability} from './capability-checks.mjs';
+import {generated,certifiedCapabilities,interfaceCapabilities,outdatedCheck,requiredCapability} from './capability-checks.mjs';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
@@ -39,7 +39,7 @@ export function validateProfile(profile){
   if(!Array.isArray(profile.adapterFiles)||!profile.adapterFiles.length||!Array.isArray(profile.capabilities)||!profile.capabilities.length||!profile.manifests||!profile.evidence?.baseline)throw compatError('INVALID_PROFILE','Profile lacks adapter, capabilities, manifests or evidence');
   if(!/^[a-f0-9]{64}$/.test(profile.adapterDigest??''))throw compatError('INVALID_PROFILE','Invalid adapter digest');
   for(const key of profile.app==='codex'?['executableSha256','chromeSha256','asarSha256']:['executableSha256','asarSha256'])if(!/^[a-f0-9]{64}$/.test(profile.hashes?.[key]??''))throw compatError('INVALID_PROFILE','Invalid desktop hash');
-  const allowed=expanded?['read','send','create','permissions','fullAccess','mcp','peerSend','archive','answer']:profile.app==='codex'?profile.evidence?.stage==='interface-verified'?['read','send','answer']:['read','send','settings','execution','mcp']:profile.evidence?.stage==='interface-verified'?['read','send','identity','mcp','archive','answer']:['read','send','identity'];
+  const allowed=expanded?['read','send','create','permissions','fullAccess','mcp','peerSend','archive','answer']:profile.app==='codex'?profile.evidence?.stage==='interface-verified'?['read','send','answer','mcp','archive']:['read','send','settings','execution','mcp']:profile.evidence?.stage==='interface-verified'?['read','send','identity','mcp','archive','answer']:['read','send','identity'];
   if(profile.capabilities.some(item=>!allowed.includes(item))||new Set(profile.capabilities).size!==profile.capabilities.length)throw compatError('INVALID_PROFILE','Unknown or duplicate capability');
   for(const file of profile.adapterFiles)safeFile(ROOT,file);
   for(const manifest of Object.values(profile.manifests))for(const [key,value] of Object.entries(profile.hashes))if(manifest[key]!==value)throw compatError('INVALID_PROFILE','Manifest/profile desktop hashes disagree');
@@ -310,7 +310,7 @@ export class Compatibility {
       try {
         const row=this.evaluate(name,inventory,state),previous=state.apps[name];
         const current=previous?.generation===row.generation&&previous.profileDigest===row.profileDigest?previous:null;
-        apps[name]={runningBuild:row.runningBuild,installedBuild:row.installedBuild,profileId:row.profile.id,profileDigest:row.profileDigest,adapterDigest:row.profile.adapterDigest,capabilities:this.effectiveCapabilities(row),evidenceStage:row.profile.evidence?.stage??null,...row.outdated?{outdatedAdapter:true}:{},fullerProfile:this.fuller(name,row),seedAdapter:this.seedAdapter(name),phase:current?.phase??'notAttached',probe:current?.probe??null,circuits:current?.circuits??{},transition:current?.transition??null};
+        apps[name]={runningBuild:row.runningBuild,installedBuild:row.installedBuild,profileId:row.profile.id,profileDigest:row.profileDigest,adapterDigest:row.profile.adapterDigest,capabilities:this.effectiveCapabilities(row),evidenceStage:row.profile.evidence?.stage??null,...row.outdated?{outdatedAdapter:true}:{},...outdatedCheck(row.profile)?{outdatedCheck:true}:{},fullerProfile:this.fuller(name,row),seedAdapter:this.seedAdapter(name),phase:current?.phase??'notAttached',probe:current?.probe??null,circuits:current?.circuits??{},transition:current?.transition??null};
       } catch(error) {
         apps[name]={phase:'blocked',installedBuild:inventory.installed.find(row=>row.app===name)??null,runningBuild:error.runningBuild??null,code:error.code??'DIAGNOSTIC_ERROR',error:error.message};
         try{apps[name].seedAdapter=this.seedAdapter(name);}catch{}

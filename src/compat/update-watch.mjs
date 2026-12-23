@@ -1,6 +1,7 @@
 // Automatic follow-up after desktop updates. The console owns the timer and the
 // notification surface; everything here is injected so it can run against fakes.
 import { needsInterfaceCheck, provisional, unknownPair } from "./canary-watch.mjs";
+import { INTERFACE_RULES } from "./capability-checks.mjs";
 
 export const WATCH_POLICY = Object.freeze({
   retryAfterMs: 30 * 60000,
@@ -166,9 +167,9 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
       if (local.status !== "failed") { results.push({ app, status: local.status }); continue; }
     }
     // A record left by the older probe has never had its interfaces checked: do that now, not at its next look.
-    // The same goes for one made with adapter files that a bridge update has since replaced.
+    // The same goes for one made with adapter files that a bridge update has since replaced, or checked for less.
     const due = (made) => needsInterfaceCheck(row) && deps.fallback &&
-      (!made?.interfaces || (row.seedAdapter && made.adapter !== row.seedAdapter));
+      (!made?.interfaces || (row.seedAdapter && made.adapter !== row.seedAdapter) || (row.outdatedCheck && made.rules !== INTERFACE_RULES[app]));
     const unchecked = previous && due(previous.fallback);
     if ((previous?.done && !unchecked) || (previous && !unchecked && now < (previous.nextAt ?? 0))) continue;
     const name = app === "codex" ? "Codex" : app === "claude" ? "Claude" : app;
@@ -191,7 +192,7 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
       // One probe per build and adapter; a failed probe is not repeated on its own. Records without
       // "interfaces" are from the older probe, which could only ever allow reading.
       if (due(entry.fallback)) {
-        entry.fallback = { interfaces: true, at: record.at, ...(row.seedAdapter ? { adapter: row.seedAdapter } : {}) };
+        entry.fallback = { interfaces: true, rules: INTERFACE_RULES[app], at: record.at, ...(row.seedAdapter ? { adapter: row.seedAdapter } : {}) };
         try {
           const made = await deps.fallback(app);
           Object.assign(entry.fallback, { status: "made", profileId: made.profileId, sends: made.capabilities?.includes("send") === true });

@@ -4,9 +4,10 @@ export function readOnly(row) {
 }
 
 // The live interface check is for a build without a usable package: none at all, one that
-// only reads, or one made from adapter files that a bridge update has since replaced.
+// only reads, one made from adapter files that a bridge update has since replaced, or one whose
+// check a bridge update has since extended.
 export function needsInterfaceCheck(row) {
-  return row?.code === "BUILD_UNSUPPORTED" || readOnly(row) || (!row?.code && row?.outdatedAdapter === true);
+  return row?.code === "BUILD_UNSUPPORTED" || readOnly(row) || (!row?.code && (row?.outdatedAdapter === true || row?.outdatedCheck === true));
 }
 
 // Attached through a borrowed or replaced adapter: a fuller package for this build is still welcome.

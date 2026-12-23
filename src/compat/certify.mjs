@@ -10,7 +10,7 @@ import {
   adapterDigest,
 } from "./compatibility.mjs";
 import { discover } from "./discover.mjs";
-import {certifiedCapabilities,probeCapabilities,interfaceCapabilities} from "./capability-checks.mjs";
+import {certifiedCapabilities,probeCapabilities,interfaceCapabilities,INTERFACE_RULES} from "./capability-checks.mjs";
 import { openChannel } from "./canary-channel.mjs";
 import { DesktopTools, PipeRpc, discoverToolPipe } from "../adapters/codex/native.mjs";
 import { ensureWindow } from "../adapters/codex/codex-window.mjs";
@@ -721,7 +721,8 @@ export async function certify(app, threads = {}) {
 // Codex connection and conversation manager. The package it yields carries "read"
 // alone, unless the probe also finds every interface the bridge calls: all Claude session
 // methods, or Codex tool schemas that accept what the bridge passes. Then it carries "send"
-// too. A Codex manager class with every reply method adds "answer". Only names
+// too. A Codex manager class with every reply method adds "answer", an app server that
+// knows every MCP request "mcp", and its archive tool "archive". Only names
 // and schemas are checked and no message is sent, so Codex managed creation
 // and permission changes still need a real validation or a package from GitHub.
 const READ_PROBE_MS = 2 * 60 * 1000;
@@ -729,7 +730,7 @@ async function codexToolSchemas() {
   const rpc = new PipeRpc(await discoverToolPipe());
   try {
     const { tools } = await rpc.request("tools/list", { threadStartKind: "all" }, 15000);
-    return (tools ?? []).filter((tool) => ["read_thread", "send_message_to_thread"].includes(tool.name))
+    return (tools ?? []).filter((tool) => ["read_thread", "send_message_to_thread", "set_thread_archived"].includes(tool.name))
       .map(({ name, inputSchema }) => ({ name, inputSchema: { type: inputSchema?.type, required: inputSchema?.required ?? [],
         properties: Object.fromEntries(Object.keys(inputSchema?.properties ?? {}).map((key) => [key, true])) } }));
   } finally { rpc.close(); }
@@ -755,6 +756,7 @@ export async function readFallback(app, { service = coordinator, discoverBuild =
     if (app === "claude") Object.assign(evidence, { methods: probe.methods ?? [], sessionMap: probe.sessionMap === true });
     else {
       if (candidate.interfaces?.managerMethods) evidence.managerMethods = candidate.interfaces.managerMethods;
+      if (probe.appServer) evidence.appServer = probe.appServer;
       // Without readable schemas the build still gets its reads.
       try { evidence.tools = await toolSchemas(); } catch (error) { evidence.toolsError = String(error.message).slice(0, 200); }
     }
@@ -773,6 +775,7 @@ export async function readFallback(app, { service = coordinator, discoverBuild =
       stage: full ? "interface-verified" : "read-verified",
       runId,
       seed: p.evidence.seed,
+      rules: INTERFACE_RULES[app],
       probe: evidence,
     };
     atomicJson(path.join(candidate.folder, "profile.json"), p);
