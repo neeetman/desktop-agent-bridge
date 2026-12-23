@@ -34,6 +34,13 @@ Windows 上的 Codex、Claude Code、DeepSeek Harness 和 Antigravity：它们�
 Claude 请 Codex 审查，Codex 审完回报，原来的会话接着做。<br>
 每条消息都有回执，重启不丢，结果不明时不会擅自重发。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chats-dark.zh-CN.webp">
+  <img src="docs/assets/chats-light.zh-CN.webp" alt="五个会话窗口：Claude 请 Codex、Antigravity 和 DeepSeek Harness 的会话帮忙，它们回报后 Claude 接着做" width="900">
+</picture>
+
+<sub>示意图，会话内容是示例</sub>
+
 ### 等你决定的事都在一处
 
 各个应用、各台机器上的提问和权限审批，连同全部选项列在一起，在控制台直接作答。

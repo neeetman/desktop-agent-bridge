@@ -34,6 +34,13 @@ Codex, Claude Code, DeepSeek Harness and Antigravity on Windows: their chats sen
 Claude asks Codex for a review, Codex reports back, and the chat that asked goes on.<br>
 Every message has a receipt, survives a restart, and is never sent twice on a guess.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chats-dark.webp">
+  <img src="docs/assets/chats-light.webp" alt="Five chat windows: Claude asks chats in Codex, Antigravity and DeepSeek Harness for help, they reply, and Claude goes on" width="900">
+</picture>
+
+<sub>Illustration with example chats.</sub>
+
 ### One place for everything that waits for you
 
 Questions and permission prompts from every app and machine, with all their options. Answer them from the console.

@@ -1,4 +1,5 @@
-// Draws the README pictures: the real console page with invented data, in a headless browser.
+// Draws the README pictures in a headless browser: the real console page with invented data, and
+// an illustration of chats in the apps (readme-chats.mjs).
 // One set per language: console-hero-light.webp is English, console-hero-light.zh-CN.webp Chinese.
 // It contacts no service and shows nothing of this machine. Needs Edge or Chrome, and Python with Pillow.
 //   node scripts/dev/readme-shots.mjs [output folder]      (default docs/assets)
@@ -10,12 +11,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { chatsPage } from "./readme-chats.mjs";
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("../..", import.meta.url)), page = path.join(root, "src", "console");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 // name: scene, window size.
-const SHOTS = { hero: { scene: "board", w: 1440, h: 900 }, answer: { scene: "answer", w: 760, h: 720 } };
+const SHOTS = { hero: { scene: "board", w: 1440, h: 900 }, answer: { scene: "answer", w: 760, h: 720 }, chats: { page: "chats.html", w: 1590, h: 660 } };
 
 // Runs in the page before its own scripts: the same window.bridge a shell provides, with invented answers.
 function demo() {
@@ -88,6 +90,11 @@ const FRAME = 'html[data-shot=answer] .titlebar,html[data-shot=answer] .stage>:n
 const server = http.createServer((request, response) => {
   const name = path.basename(new URL(request.url, "http://x").pathname) || "index.html";
   if (name === "demo.js" || name === "demo.css") { response.setHeader("Content-Type", TYPES[path.extname(name)]); return response.end(name === "demo.js" ? "(" + demo + ")();" : FRAME); }
+  if (name === "chats.html") {
+    const query = new URL(request.url, "http://x").searchParams;
+    response.setHeader("Content-Type", "text/html; charset=utf-8");
+    return response.end(chatsPage(query.get("theme") === "dark" ? "dark" : "light", query.get("language") === "zh"));
+  }
   const file = path.join(page, name);
   if (!TYPES[path.extname(name)] || !fs.existsSync(file)) { response.statusCode = 404; return response.end(); }
   response.setHeader("Content-Type", TYPES[path.extname(name)] + "; charset=utf-8");
@@ -96,7 +103,7 @@ const server = http.createServer((request, response) => {
   response.end(body);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const address = (shot, theme, language) => "http://127.0.0.1:" + server.address().port + "/index.html?scene=" + SHOTS[shot].scene + "&theme=" + theme + "&language=" + language;
+const address = (shot, theme, language) => "http://127.0.0.1:" + server.address().port + "/" + (SHOTS[shot].page ?? "index.html") + "?scene=" + SHOTS[shot].scene + "&theme=" + theme + "&language=" + language;
 
 if (process.argv[2] === "--serve") {
   for (const shot of Object.keys(SHOTS)) for (const language of ["en", "zh"]) console.log(shot, address(shot, "light", language));
@@ -108,7 +115,7 @@ if (process.argv[2] === "--serve") {
   fs.mkdirSync(output, { recursive: true });
   try {
     await Promise.all(Object.keys(SHOTS).flatMap((shot) => ["light", "dark"].flatMap((theme) => ["en", "zh"].map(async (language) => {
-      const name = "console-" + shot + "-" + theme + (language === "zh" ? ".zh-CN" : ""), png = path.join(work, name + ".png"), { w, h } = SHOTS[shot];
+      const name = (shot === "chats" ? "" : "console-") + shot + "-" + theme + (language === "zh" ? ".zh-CN" : ""), png = path.join(work, name + ".png"), { w, h } = SHOTS[shot];
       await run(browser, ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--user-data-dir=" + path.join(work, name), "--force-device-scale-factor=2",
         "--window-size=" + w + "," + h, "--virtual-time-budget=4000", "--screenshot=" + png, address(shot, theme, language)], { timeout: 60000, windowsHide: true });
       const file = path.join(output, name + ".webp");
