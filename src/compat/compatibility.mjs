@@ -2,7 +2,7 @@ import {projectURL,sourcePath} from "../lib/paths.mjs";
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {generated,certifiedCapabilities,interfaceCapabilities} from './capability-checks.mjs';
+import {generated,certifiedCapabilities,interfaceCapabilities,requiredCapability} from './capability-checks.mjs';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
@@ -39,7 +39,7 @@ export function validateProfile(profile){
   if(!Array.isArray(profile.adapterFiles)||!profile.adapterFiles.length||!Array.isArray(profile.capabilities)||!profile.capabilities.length||!profile.manifests||!profile.evidence?.baseline)throw compatError('INVALID_PROFILE','Profile lacks adapter, capabilities, manifests or evidence');
   if(!/^[a-f0-9]{64}$/.test(profile.adapterDigest??''))throw compatError('INVALID_PROFILE','Invalid adapter digest');
   for(const key of profile.app==='codex'?['executableSha256','chromeSha256','asarSha256']:['executableSha256','asarSha256'])if(!/^[a-f0-9]{64}$/.test(profile.hashes?.[key]??''))throw compatError('INVALID_PROFILE','Invalid desktop hash');
-  const allowed=expanded?['read','send','create','permissions','fullAccess','mcp','peerSend','archive','answer']:profile.app==='codex'?['read','send','settings','execution','mcp']:profile.evidence?.stage==='interface-verified'?['read','send','identity','mcp','archive','answer']:['read','send','identity'];
+  const allowed=expanded?['read','send','create','permissions','fullAccess','mcp','peerSend','archive','answer']:profile.app==='codex'?profile.evidence?.stage==='interface-verified'?['read','send','answer']:['read','send','settings','execution','mcp']:profile.evidence?.stage==='interface-verified'?['read','send','identity','mcp','archive','answer']:['read','send','identity'];
   if(profile.capabilities.some(item=>!allowed.includes(item))||new Set(profile.capabilities).size!==profile.capabilities.length)throw compatError('INVALID_PROFILE','Unknown or duplicate capability');
   for(const file of profile.adapterFiles)safeFile(ROOT,file);
   for(const manifest of Object.values(profile.manifests))for(const [key,value] of Object.entries(profile.hashes))if(manifest[key]!==value)throw compatError('INVALID_PROFILE','Manifest/profile desktop hashes disagree');
@@ -195,7 +195,7 @@ export class Compatibility {
     const old=state.apps[app];
     if(!old||old.phase==='blocked'||old.transition||old.profileId!==selected.profile.id||old.generation!==selected.generation||old.profileDigest!==selected.profileDigest||old.fileStamp!==selected.fileStamp)return null;
     if(pid&&selected.runningBuild.pid!==pid)return null;
-    const required=selected.profile.coreApiVersion===2&&app==='codex'&&capability==='execution'?'create':capability;
+    const required=requiredCapability(selected.profile,capability);
     if(!selected.profile.capabilities.includes(required))return null;
     const circuit=old.circuits?.[capability];
     if(circuit&&circuit.generation===selected.generation&&circuit.profileDigest===selected.profileDigest)return null;
@@ -254,7 +254,7 @@ export class Compatibility {
       try{selected=this.evaluate(app,inventory,state);}catch(error){const old=state.apps[app]??{};state.apps[app]={...old,...error.runningBuild?{runningBuild:error.runningBuild,fileStamp:error.fileStamp,generation:error.generation}:{},phase:'blocked',blockedReason:error.code,lastError:error.message};this.save(state);throw error;}
       const old=state.apps[app]??{};
       if(pid&&selected.runningBuild.pid!==pid)throw compatError('IDENTITY_MISMATCH','Requested PID is not the selected desktop main process');
-      const required=selected.profile.coreApiVersion===2&&app==='codex'&&capability==='execution'?'create':capability;
+      const required=requiredCapability(selected.profile,capability);
       if(!selected.profile.capabilities.includes(required))throw compatError('CAPABILITY_UNSUPPORTED',`${capability} is not validated for this build`);
       const circuit=old.circuits?.[capability];
       const blocked=circuit&&circuit.generation===selected.generation&&circuit.profileDigest===selected.profileDigest;

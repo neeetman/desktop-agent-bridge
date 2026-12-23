@@ -12,7 +12,7 @@ import answerLib from '../../core/answer-gate.cjs';
 import {registeredLocation} from '../../core/worktree-location.mjs';
 import {ensureExecution,executionRpc} from './codex-execution.mjs';
 import {withCapability,compatError} from '../../compat/compatibility.mjs';
-import {checkExecutionOperation} from '../../compat/capability-checks.mjs';
+import {checkExecutionOperation,limitedExecution} from '../../compat/capability-checks.mjs';
 import {ensureWindow} from './codex-window.mjs';
 
 const run = promisify(execFile);
@@ -250,7 +250,7 @@ export class DesktopTools {
     if(execution.model)execution.model=resolveSelection(await this.listModels(),execution.model,execution.effort);
     execution.executionPolicy=executionPolicy;
     await this.guardRuntime('codex','execution',async selection=>{
-      if(selection.profile?.coreApiVersion===2)checkExecutionOperation(selection.effectiveCapabilities??selection.profile.capabilities,'create',executionPolicy,executionPolicy?.sandboxMode==='danger-full-access'&&policy.readSettings().allowFullAccess===true);
+      if(limitedExecution(selection.profile))checkExecutionOperation(selection.effectiveCapabilities??selection.profile.capabilities,'create',executionPolicy,executionPolicy?.sandboxMode==='danger-full-access'&&policy.readSettings().allowFullAccess===true);
     });
     // Resolve compatibility before bridge.mjs reserves an idempotency record.
     await this.checkExecutionReady();

@@ -57,6 +57,9 @@ export const CLAUDE_READ_METHODS = ["getSessionList", "getSession", "getTranscri
 export const CLAUDE_WRITE_METHODS = ["sendMessage", "start", "setModel", "setEffort"];
 // Optional: a build without them still sends.
 export const CLAUDE_EXTRA_METHODS = ["mcpRetryConnection", "archive", "unarchive", "respondToToolPermission"];
+// What answering a waiting Codex chat calls on its conversation manager.
+export const CODEX_ANSWER_METHODS = ["getConversation", "replyWithUserInputResponse", "replyWithCommandExecutionApprovalDecision",
+  "replyWithFileChangeApprovalDecision", "replyWithPermissionsRequestApprovalResponse"];
 export function interfaceCapabilities(app, probe) {
   if (probe?.connected !== true) return [];
   if (app === "claude") {
@@ -74,16 +77,23 @@ export function interfaceCapabilities(app, probe) {
       (schema.required ?? []).every((key) => passed.includes(key));
   };
   return accepts("read_thread", ["threadId", "hostId", "turnLimit"]) && accepts("send_message_to_thread", ["threadId", "hostId", "prompt"])
-    ? ["read", "send"] : ["read"];
+    ? ["read", "send", ...(CODEX_ANSWER_METHODS.every((name) => probe.managerMethods?.includes(name)) ? ["answer"] : [])] : ["read"];
 }
+// The capability a profile needs for one use. Codex answers waiting chats through its execution
+// helper; a build known by its interfaces alone gets that helper for reading and answering only.
+export function requiredCapability(profile, capability) {
+  if (profile.app !== "codex" || capability !== "execution") return capability;
+  return profile.coreApiVersion === 2 ? "create" : profile.evidence?.stage === "interface-verified" ? "answer" : capability;
+}
+// Everything the execution helper does beyond that is checked against the capabilities.
+export const limitedExecution = (profile) => profile?.coreApiVersion === 2 || profile?.evidence?.stage === "interface-verified";
 export function generated(profile) {
   return ["messaging-verified", "capability-verified", "read-verified", "interface-verified"].includes(
     profile?.evidence?.stage,
   );
 }
 export function checkExecutionOperation(caps, method, input, allowFullAccess = false) {
-  // Answering starts no work and sets no policy: the helper checks each request, and approvals
-  // need the owner's passkey there.
+  // Answering starts no work and sets no policy: the helper submits only what the owner was shown.
   if (["read", "waiting", "answer"].includes(method)) return;
   const permitted =
     method === "set_permissions"

@@ -110,6 +110,15 @@ test('a build with no package anywhere is attached for reading only, after a liv
     const api=await run([read,write]);assert.match(api.profileId,/-api-[a-f0-9]{8}$/);
     const full=JSON.parse(fs.readFileSync(path.join(folder,'profile.json'),'utf8'));
     assert.deepEqual(full.capabilities,['read','send']);assert.equal(full.evidence.stage,'interface-verified');validateProfile(full);
+    // A manager with every reply method also answers waiting chats, and nothing more than that.
+    const {CODEX_ANSWER_METHODS:replies,checkExecutionOperation,requiredCapability,limitedExecution}=await import('../../src/compat/capability-checks.mjs');
+    const answering=methods=>readFallback('codex',{service,lock,open,discoverBuild:async()=>({...candidate(),interfaces:{managerMethods:methods}}),check:async()=>{},toolSchemas:async()=>[read,write]});
+    assert.deepEqual((await answering(replies.slice(1))).capabilities,['read','send']);
+    assert.deepEqual((await answering(replies)).capabilities,['read','send','answer']);
+    const able=JSON.parse(fs.readFileSync(path.join(folder,'profile.json'),'utf8'));validateProfile(able);
+    assert.equal(requiredCapability(able,'execution'),'answer');assert.equal(limitedExecution(able),true);
+    for(const method of ['waiting','answer'])checkExecutionOperation(able.capabilities,method,{});
+    for(const method of ['create','set_permissions','prepare'])assert.throws(()=>checkExecutionOperation(able.capabilities,method,{sandboxMode:'read-only',approvalPolicy:'on-request'}),/outside the validated profile/);
     // Capabilities must follow from the recorded probe.
     assert.throws(()=>validateProfile({...full,capabilities:['read','send','execution']}),/does not cover/);
     assert.throws(()=>validateProfile({...full,evidence:{...full.evidence,probe:{...full.evidence.probe,tools:[read]}}}),/does not cover/);

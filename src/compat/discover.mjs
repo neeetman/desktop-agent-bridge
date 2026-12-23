@@ -10,7 +10,7 @@ import {
   coordinator,
   ROOT,
 } from "./compatibility.mjs";
-import { generated } from "./capability-checks.mjs";
+import { generated, CODEX_ANSWER_METHODS } from "./capability-checks.mjs";
 
 const PEER_HELPER = "claude-peer-send.cjs";
 
@@ -208,7 +208,9 @@ export function locatePeer(files) {
 const memberName = (m) =>
   m.key?.type === "PrivateIdentifier" ? null : (m.key?.name ?? m.key?.value);
 
-export function locate(app, files) {
+// found.managerMethods: what answering needs, when one Codex class has all of it. The live manager
+// client is an RPC proxy that claims every name, so only the bundle can tell.
+export function locate(app, files, found = {}) {
   const hits = { connection: [], manager: [], session: [], proxy: [], registry: [] };
   const sources = new Map();
   for (const [file, source] of files) {
@@ -258,6 +260,7 @@ export function locate(app, files) {
               p.value.type === "FunctionExpression",
           );
           if (!module) return;
+          if (CODEX_ANSWER_METHODS.every((k) => members.has(k))) found.managerMethods = [...CODEX_ANSWER_METHODS];
           const row = { file, id: module.key.value, name: n.id?.name };
           if (
             [
@@ -376,7 +379,8 @@ export async function discover(
       : build.executable;
   verifyV8Exports(v8Binary);
   const asar = path.join(path.dirname(build.executable), "resources/app.asar");
-  const contract = locate(app, chunks(asar));
+  const interfaces = {},
+    contract = locate(app, chunks(asar), interfaces);
   const p = structuredClone(seed.profile);
   p.packageVersion = version;
   p.hashes = build.hashes;
@@ -436,5 +440,5 @@ export async function discover(
   }
   p.adapterDigest = adapterDigest(adapterRoot, p.adapterFiles);
   atomicJson(path.join(folder, "candidate.json"), p);
-  return { folder, profile: p, adapterRoot, build, contract };
+  return { folder, profile: p, adapterRoot, build, contract, interfaces };
 }

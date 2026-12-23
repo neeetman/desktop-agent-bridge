@@ -721,7 +721,8 @@ export async function certify(app, threads = {}) {
 // Codex connection and conversation manager. The package it yields carries "read"
 // alone, unless the probe also finds every interface the bridge calls: all Claude session
 // methods, or Codex tool schemas that accept what the bridge passes. Then it carries "send"
-// too. Only names and schemas are checked and no message is sent, so Codex managed creation
+// too. A Codex manager class with every reply method adds "answer". Only names
+// and schemas are checked and no message is sent, so Codex managed creation
 // and permission changes still need a real validation or a package from GitHub.
 const READ_PROBE_MS = 2 * 60 * 1000;
 async function codexToolSchemas() {
@@ -752,8 +753,11 @@ export async function readFallback(app, { service = coordinator, discoverBuild =
     if (!probe?.connected) throw Error(app + " read probe failed");
     const evidence = { connected: true, at: new Date().toISOString(), ...(probe.version ? { version: probe.version } : {}), ...(probe.transport ? { transport: probe.transport } : {}) };
     if (app === "claude") Object.assign(evidence, { methods: probe.methods ?? [], sessionMap: probe.sessionMap === true });
-    // Without readable schemas the build still gets its reads.
-    else try { evidence.tools = await toolSchemas(); } catch (error) { evidence.toolsError = String(error.message).slice(0, 200); }
+    else {
+      if (candidate.interfaces?.managerMethods) evidence.managerMethods = candidate.interfaces.managerMethods;
+      // Without readable schemas the build still gets its reads.
+      try { evidence.tools = await toolSchemas(); } catch (error) { evidence.toolsError = String(error.message).slice(0, 200); }
+    }
     await check(candidate);
     const p = candidate.profile;
     if (adapterDigest(candidate.adapterRoot, p.adapterFiles) !== p.adapterDigest)

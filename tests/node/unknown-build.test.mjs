@@ -82,6 +82,11 @@ test("Codex 26.1117 layout: helpers target main's connection proxy and manager r
       registryClass: "DE",
     },
   );
+  const found = {}, replies = ["UserInputResponse", "CommandExecutionApprovalDecision", "FileChangeApprovalDecision", "PermissionsRequestApprovalResponse"];
+  locate("codex", [[main, mainSource], [host, hosted]], found);
+  assert.equal(found.managerMethods, undefined);
+  locate("codex", [[main, mainSource], [host, hosted.replace("getConversationOrThrow(){}", replies.map((n) => `get replyWith${n}(){}`).join(" ") + " getConversationOrThrow(){}")]], found);
+  assert.equal(found.managerMethods.length, 5);
   assert.throws(
     () =>
       locate("codex", [
