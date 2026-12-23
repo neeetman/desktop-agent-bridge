@@ -3,28 +3,29 @@ const NAMES = { codex: "Codex", claude: "Claude", deepseek: "DeepSeek", antigrav
 // Short per-app line for the tray: the full diagnosis lives in the console overview.
 // Health samples older than 15 minutes are history (probes run only on bridge_health).
 const fresh = (at) => !!at && Date.now() - new Date(at).getTime() < 15 * 60 * 1000;
-const RELAY = { not_enrolled: ["idle", "等待入网"], link_stopped: ["bad", "链路未运行"], link_starting: ["warn", "链路启动中"], offline: ["warn", "中继离线"], connected: ["remote", "已连接"] };
+const RELAY = { not_enrolled: ["idle", tr("等待入网")], link_stopped: ["bad", tr("链路未运行")], link_starting: ["warn", tr("链路启动中")], offline: ["warn", tr("中继离线")], connected: ["remote", tr("已连接")] };
 function summary(row) {
-  if (row.service !== undefined) return !row.service ? ["bad", "服务离线"] : row.desktop ? ["ok", "服务在线"] : ["idle", "服务在线 · 桌面未打开"];
-  if (row.running === false) return ["idle", "未运行"];
-  if (row.phase === "blocked") return ["bad", "未知构建"];
-  if (row.phase === "not_installed") return ["idle", "未安装"];
-  if (row.phase === "contract_mismatch") return ["bad", "接口契约不符"];
-  if (row.phase === "app_not_running") return ["idle", "未运行"];
-  if (row.bridgeService === false) return ["warn", "桥接服务未就绪"];
-  if (row.bridgeService === true && row.phase === "ready") return ["ok", "已连接"];
-  if (["incompatible", "attachment_error"].includes(row.monitor)) return ["warn", "已匹配 · 未附着"];
-  if (["waiting_for_native_callback", "awaiting_native_callback"].includes(row.monitor)) return ["warn", "等待附着重试"];
-  if (row.monitor === "attaching") return ["info", "正在附着"];
-  if (fresh(row.healthAt) && row.health === "unhealthy") return ["bad", "探测失败"];
-  if (fresh(row.healthAt) && row.health === "degraded") return ["warn", "健康降级"];
-  if (["attached", "ready"].includes(row.phase) || row.monitor === "installed") return ["ok", "已附着"];
-  if (row.phase === "selected") return ["warn", "已匹配 · 未附着"];
-  return ["idle", "未附着"];
+  if (row.service !== undefined) return !row.service ? ["bad", tr("服务离线")] : row.desktop ? ["ok", tr("服务在线")] : ["idle", tr("服务在线 · 桌面未打开")];
+  if (row.running === false) return ["idle", tr("未运行")];
+  if (row.phase === "blocked") return ["bad", tr("未知构建")];
+  if (row.phase === "not_installed") return ["idle", tr("未安装")];
+  if (row.phase === "contract_mismatch") return ["bad", tr("接口契约不符")];
+  if (row.phase === "app_not_running") return ["idle", tr("未运行")];
+  if (row.bridgeService === false) return ["warn", tr("桥接服务未就绪")];
+  if (row.bridgeService === true && row.phase === "ready") return ["ok", tr("已连接")];
+  if (["incompatible", "attachment_error"].includes(row.monitor)) return ["warn", tr("已匹配 · 未附着")];
+  if (["waiting_for_native_callback", "awaiting_native_callback"].includes(row.monitor)) return ["warn", tr("等待附着重试")];
+  if (row.monitor === "attaching") return ["info", tr("正在附着")];
+  if (fresh(row.healthAt) && row.health === "unhealthy") return ["bad", tr("探测失败")];
+  if (fresh(row.healthAt) && row.health === "degraded") return ["warn", tr("健康降级")];
+  if (["attached", "ready"].includes(row.phase) || row.monitor === "installed") return ["ok", tr("已附着")];
+  if (row.phase === "selected") return ["warn", tr("已匹配 · 未附着")];
+  return ["idle", tr("未附着")];
 }
 window.addEventListener("DOMContentLoaded", () => {
   const material = new URLSearchParams(location.search).get("material");
   if (material) document.documentElement.dataset.material = material;
+  window.addEventListener("storage", (event) => { if (event.key === "language") location.reload(); });
   const shell = window.trayBridge;
   if (!shell) return;
   for (const id of ["open", "quit"])
@@ -55,8 +56,8 @@ window.addEventListener("DOMContentLoaded", () => {
       const [tone, text] = RELAY[r.phase] ?? ["idle", r.phase];
       const item = document.createElement("li"), name = document.createElement("span"), note = document.createElement("small");
       item.className = tone;
-      name.textContent = "多机中继";
-      note.textContent = r.phase === "connected" ? r.online + " / " + r.total + " 台在线" : text;
+      name.textContent = tr("多机中继");
+      note.textContent = r.phase === "connected" ? tr("{0} / {1} 台在线", r.online, r.total) : text;
       item.append(document.createElement("i"), name, note);
       relay.replaceChildren(item);
     }

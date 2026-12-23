@@ -3,7 +3,7 @@
 // there is nothing for a web page to reach.
 //   shell -> host   {"id": 1, "method": "queue", "args": []}
 //   host  -> shell  {"id": 1, "result": ...} or {"id": 1, "error": "..."}
-//   host  -> shell  {"ask": 2, "op": "confirm" | "pickFolder", ...}   (owner decisions)
+//   host  -> shell  {"ask": 2, "op": "confirm" | "pickFolder", "title", "detail", "ok", "cancel"}   (owner decisions)
 //   shell -> host   {"answer": 2, "value": ...}
 //   host  -> shell  {"op": "notify", "title": "...", "body": "..."}
 const readline = require("node:readline");
@@ -19,7 +19,7 @@ function createHost(input, output, methods) {
     send({ ask: n, op, ...payload });
   });
   const shell = {
-    confirm: (title, detail) => ask("confirm", { title, detail }).then((value) => value === true),
+    confirm: (title, detail, labels) => ask("confirm", { title, detail, ...labels }).then((value) => value === true),
     pickFolder: (title) => ask("pickFolder", { title }).then((value) => (typeof value === "string" && value ? value : null)),
     notify: (title, body) => send({ op: "notify", title, body }),
   };

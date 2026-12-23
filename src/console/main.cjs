@@ -24,10 +24,10 @@ app.setPath(
   ),
 );
 core.attach({
-  async confirm(title, detail) {
+  async confirm(title, detail, { ok, cancel }) {
     const result = await dialog.showMessageBox(window, {
       type: "question", title, message: title, detail,
-      buttons: ["取消", "确认"], defaultId: 0, cancelId: 0,
+      buttons: [cancel, ok], defaultId: 0, cancelId: 0,
     });
     return result.response === 1;
   },

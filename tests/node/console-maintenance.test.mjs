@@ -65,7 +65,7 @@ test('background maintenance is visible and disables conflicting console control
       queue:async()=>({messages:[]}),desktops:async()=>({apps:{codex:{phase:'blocked',code:'BUILD_UNSUPPORTED',runningBuild:{pid:1}}},profiles:[]}),
       canaryWatch:async()=>({enabled:true,attempts:{}}),maintenance:async()=>operation,
     }}};
-  vm.runInNewContext(fs.readFileSync(new URL('renderer.js',consoleRoot),'utf8')+
+  vm.runInNewContext(['i18n.js','renderer.js'].map(file=>fs.readFileSync(new URL(file,consoleRoot),'utf8')).join('\n')+
     '\nglobalThis.api={maintenanceStatus};',context);
   await new Promise(setImmediate);
   assert.match(element('maintenance-status').textContent,/自动验收未知构建/);
@@ -102,7 +102,7 @@ test('console renders V8 retry state, Antigravity service name, and stale health
       }),
       canaryWatch:async()=>({enabled:false,attempts:{}}),maintenance:async()=>null,
     }}};
-  vm.runInNewContext(fs.readFileSync(new URL('renderer.js',consoleRoot),'utf8'),context);
+  vm.runInNewContext(['i18n.js','renderer.js'].map(file=>fs.readFileSync(new URL(file,consoleRoot),'utf8')).join('\n'),context);
   await new Promise(setImmediate);
   assert.match(element('app-grid').innerHTML,/等待附着重试/);
   assert.doesNotMatch(element('app-grid').innerHTML,/唤醒回调/);
@@ -124,7 +124,7 @@ test('a service that waits for a closed app is no fault; the same state with the
           supervisor:{startedAt:new Date().toISOString(),lastTickAt:Date.now(),recoveries:0,apps:{codex:{pid:codexPid}},services:{router:{pid:1,state:'healthy'},
             'codex-mcp':{pid:2,state:'incompatible',lastError:'Exactly one codex desktop main process is required'},...extra}}}),
         canaryWatch:async()=>({enabled:false,attempts:{}}),maintenance:async()=>null}}};
-    vm.runInNewContext(fs.readFileSync(new URL('renderer.js',consoleRoot),'utf8'),context);
+    vm.runInNewContext(['i18n.js','renderer.js'].map(file=>fs.readFileSync(new URL(file,consoleRoot),'utf8')).join('\n'),context);
     for(let i=0;i<4;i++)await new Promise(setImmediate);
     return id=>element(id).innerHTML;
   };

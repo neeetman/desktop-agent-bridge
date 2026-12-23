@@ -84,7 +84,7 @@ test('read is an exposure action: kept from the form, ordered and described', ()
 test('the renderer offers exactly the exposure actions validateExposure accepts', () => {
   const source = fs.readFileSync(path.join(consoleDir, 'renderer.js'), 'utf8');
   const block = /const EXPOSURE_ACTIONS = \[([\s\S]*?)\n\];/.exec(source)[1];
-  const actions = [...block.matchAll(/\["(\w+)", "([^"]+)", "([^"]+)"\]/g)].map(([, key, label, note]) => ({key, label, note}));
+  const actions = [...block.matchAll(/\["(\w+)", tr\("([^"]+)"\), tr\("([^"]+)"\)\]/g)].map(([, key, label, note]) => ({key, label, note}));
   assert.deepEqual(actions.map(action => action.key), view.ACTION_ORDER);
   for (const {key} of actions) assert.doesNotThrow(() => validateExposure({version: 1, rules: [{peers: ['*'], app: 'codex', allow: [key], threads: ['t1']}]}), key);
   assert.deepEqual(actions.find(action => action.key === 'read'), {key: 'read', label: '读取', note: '对方可读取该会话最近最多 20 轮'});

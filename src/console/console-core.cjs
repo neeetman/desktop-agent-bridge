@@ -10,6 +10,7 @@ const { pathToFileURL } = require("node:url");
 const { execFile } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const root = process.env.DESKTOP_BRIDGE_ROOT || path.resolve(__dirname, "../..");
+const I18n = require("./i18n.js");
 let ui = { confirm: async () => false, pickFolder: async () => null, notify() {} };
 function attach(shell) { ui = { ...ui, ...shell }; }
 const logFile = path.join(root, "runtime/console/console.log");
@@ -22,7 +23,7 @@ function logLine(...parts) {
 const compatModule = (file) => import(pathToFileURL(path.join(root, "src/compat", file)).href);
 let updating = null;
 function maintenanceMessage() {
-  return `正在${updating.label}（开始于 ${new Date(updating.startedAt).toLocaleTimeString("zh-CN", {hour12:false})}），请等待完成后再操作。`;
+  return `正在${updating.label}（开始于 ${new Date(updating.startedAt).toLocaleTimeString(I18n.locale, {hourCycle:"h23"})}），请等待完成后再操作。`;
 }
 function beginMaintenance(label) {
   if (updating) throw Error(maintenanceMessage());
@@ -325,7 +326,7 @@ async function checkUnknown() {
 }
 function notify(title,body){
   logLine("Notification:",title,body);
-  try{ui.notify("桌面桥接："+title,body);}catch(e){logLine("Notification failed:",e.message);}
+  try{ui.notify(I18n.text("桌面桥接："+title),I18n.text(body));}catch(e){logLine("Notification failed:",e.message);}
 }
 const stalledFile=path.join(root,"runtime/candidates/stalled-alerts.json");
 async function checkStalled() {
@@ -354,7 +355,7 @@ async function checkDeepseek() {
   if(["passed","failed"].includes(result.action))atomicJson(deepseekFile,state);
 }
 function confirm(title, detail) {
-  return ui.confirm(title, detail);
+  return ui.confirm(I18n.text(title), I18n.text(detail), { ok: I18n.tr("确认"), cancel: I18n.tr("取消") });
 }
 async function update(action, value) {
   const desktop = checkedApp(value);
@@ -727,10 +728,28 @@ async function trayStatus() {
     running:row.contract?undefined:!!(row.runningBuild?.pid||lastSnapshot.supervisor?.apps?.[app]?.pid)}));
   if(lastSnapshot)apps.push({app:"deepseek",service:lastSnapshot.deepseek===true,desktop:!!lastSnapshot.supervisor?.apps?.deepseek?.pid});
   const relay=lastRelay&&lastRelay.phase!=="not_initialized"?{phase:lastRelay.phase,online:lastRelay.online,total:lastRelay.nodes.length}:null;
-  return {label:"路由在线",apps,relay,pending:messages.filter(m=>relayView.PENDING_STAGES.includes(m.stage)).length,
+  return {label:I18n.tr("路由在线"),apps,relay,pending:messages.filter(m=>relayView.PENDING_STAGES.includes(m.stage)).length,
     read:messages.filter(m=>["acknowledged","replied"].includes(m.stage)).length,
     issues:messages.filter(m=>["unknown","failed","interrupted"].includes(m.stage)&&!m.review).length};
 }
+// The page chooses the language; it is kept so that notifications before the next start speak it too.
+const languageFile = path.join(root, "runtime/console/language.json");
+try { I18n.set(JSON.parse(require("node:fs").readFileSync(languageFile, "utf8")).language); } catch {}
+// These answers carry texts written here; the rest (queue, titles, previews, answers) is the owner's content.
+for (const name of ["update", "certify", "setup", "canary-watch", "maintenance", "desktops", "relay", "relay-exposure", "relay-rename", "delete-message", "review-message"]) {
+  const handler = handlers[name];
+  handlers[name] = async (...args) => {
+    try { return I18n.deep(await handler(...args)); } catch (error) { throw Object.assign(Error(I18n.text(error.message)), { code: error.code }); }
+  };
+}
+handlers["language"] = async (value) => {
+  if (value !== undefined && value !== I18n.language) {
+    I18n.set(value);
+    await fs.mkdir(path.dirname(languageFile), { recursive: true });
+    await fs.writeFile(languageFile, JSON.stringify({ language: value }) + "\n");
+  }
+  return I18n.language;
+};
 function startWatch() {
   const watchTick=()=>{
     checkUnknown().catch(e=>logLine("Automatic compatibility check:",e.message));

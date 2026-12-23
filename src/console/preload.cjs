@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("bridge", {
   update: (action, app, profile) =>
     ipcRenderer.invoke("bridge:update", action, app, profile),
   setup: (action, planId) => ipcRenderer.invoke("bridge:setup", action, planId),
+  language: (value) => ipcRenderer.invoke("bridge:language", value),
   theme: (value) => ipcRenderer.invoke("bridge:theme", value),
   system: () => ipcRenderer.invoke("bridge:system"),
   onSystem: (update) => ipcRenderer.on("bridge:system", (_, info) => update(info)),

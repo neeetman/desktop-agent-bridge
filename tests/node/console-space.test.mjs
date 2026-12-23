@@ -81,7 +81,7 @@ function rendererFixture(bridge) {
       loginStartup: async () => false, onMaximized() {}, windowAction: async () => false, theme: async () => ({}),
       canaryWatch: async () => ({enabled: false, attempts: {}}), maintenance: async () => null, ...bridge}}};
   vm.createContext(context);
-  for (const file of ['hive-model.js', 'hive-view.js', 'answer-card.js', 'renderer.js'])
+  for (const file of ['i18n.js', 'hive-model.js', 'hive-view.js', 'answer-card.js', 'renderer.js'])
     vm.runInContext(fs.readFileSync(new URL(file, consoleRoot), 'utf8') + (file === 'renderer.js' ? '\nglobalThis.api={select,page,state,toggleAsk};' : ''), context);
   return {element, api: () => context.api};
 }

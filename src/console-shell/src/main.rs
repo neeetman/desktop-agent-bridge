@@ -143,6 +143,7 @@ fn from_sidecar(app: &AppHandle, message: Value) {
         Some(op @ ("confirm" | "pickFolder")) => {
             let Some(ask) = message.get("ask").and_then(Value::as_u64) else { return };
             let (app, op, title, detail) = (app.clone(), op.to_owned(), text("title"), text("detail"));
+            let (ok, cancel) = (text("ok"), text("cancel"));
             // Dialogs block: keep them off the reader thread so other replies still arrive.
             std::thread::spawn(move || {
                 let parent = app.get_webview_window(MAIN);
@@ -152,7 +153,7 @@ fn from_sidecar(app: &AppHandle, message: Value) {
                         .message(detail)
                         .title(title)
                         .kind(MessageDialogKind::Info)
-                        .buttons(MessageDialogButtons::OkCancelCustom("确认".into(), "取消".into()));
+                        .buttons(MessageDialogButtons::OkCancelCustom(ok, cancel));
                     if let Some(window) = &parent {
                         dialog = dialog.parent(window);
                     }
@@ -203,7 +204,7 @@ fn only(window: &WebviewWindow, label: &str) -> Result<(), String> {
 const METHODS: &[&str] = &[
     "queue", "delete-message", "maintenance", "desktops", "relay", "relay-exposure", "relay-rename",
     "message-detail", "update", "certify", "setup", "canary-watch", "review-message",
-    "threads", "previews", "icons", "answers",
+    "threads", "previews", "icons", "answers", "language",
 ];
 
 #[tauri::command]
@@ -410,7 +411,7 @@ fn show_tray_panel(app: &AppHandle, cursor: PhysicalPosition<f64>) {
     let materials = has_materials();
     let page = if materials { "tray.html?material=acrylic" } else { "tray.html" };
     let builder = WebviewWindowBuilder::new(app, TRAY, WebviewUrl::App(page.into()))
-        .title("Bridge 状态")
+        .title("Desktop Agent Bridge")
         .inner_size(344.0, 312.0)
         .decorations(false)
         .resizable(false)
@@ -487,7 +488,7 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             let mut tray = TrayIconBuilder::with_id("bridge")
-                .tooltip("Desktop Agent Bridge · 右键查看状态")
+                .tooltip("Desktop Agent Bridge")
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| match event {
                     TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {

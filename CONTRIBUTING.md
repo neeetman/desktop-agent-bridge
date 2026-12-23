@@ -65,6 +65,8 @@ Keep credentials, runtime state, extracted application bundles, and real chat tr
 
 ## Documentation and releases
 
+Console texts are written in Chinese inside `tr("…")` on the page, or plainly in the console's services, and translated in `src/console/locale-en.js` with the Chinese text as the key. `tests/node/console-i18n.test.mjs` fails on a missing, unused or untranslated text. After a visible change, redraw the README pictures of both languages with `node scripts/dev/readme-shots.mjs`.
+
 The default README is English; maintain the Chinese translation in `README.zh-CN.md`. Label documentation that is available only in another language.
 
 Review `npm pack --dry-run` before a release. The public package must contain the CLI, production sources, installation helpers, profiles, license, and documentation, while excluding tests, developer state, credentials, and extracted application files. Publishing requires the maintainer's npm authentication and any required 2FA verification.

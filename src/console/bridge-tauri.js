@@ -5,7 +5,7 @@
   const tauri = window.__TAURI__;
   if (window.bridge || window.trayBridge || !tauri) return;
   const invoke = (command, args) => tauri.core.invoke(command, args).catch((error) => {
-    throw Error(typeof error === "string" ? error : error?.message || String(error));
+    throw Error(window.I18n.text(typeof error === "string" ? error : error?.message || String(error)));
   });
   // Trailing undefined arguments mean "read, do not change": JSON would turn them into null.
   const call = (method, ...args) => {
@@ -34,6 +34,7 @@
     canaryWatch: (enabled) => call("canary-watch", enabled),
     update: (action, app, profile) => call("update", action, app, profile),
     setup: (action, planId) => call("setup", action, planId),
+    language: (value) => call("language", value),
     theme: (value) => invoke("theme", { value: value ?? null }),
     system: () => invoke("system_look"),
     onSystem: (update) => tauri.event.listen("bridge:system", (event) => update(event.payload)),

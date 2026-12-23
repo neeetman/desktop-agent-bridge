@@ -1,6 +1,7 @@
 // Draws the hive board as SVG markup from a HiveModel layout and a camera. No DOM, so it
 // runs under test; the renderer only sets innerHTML and handles the pointer.
 (function (root, factory) {
+  if (typeof module === "object" && module.exports) root.tr ??= require("./i18n.js").tr;
   const api = factory(root.HiveModel ?? (typeof require === "function" ? require("./hive-model.js") : null));
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.HiveView = api;
@@ -69,12 +70,12 @@
 
     if (level === "far") {
       for (const m of model.machines) {
-        const fs = 15 * ls, fs2 = 12.5 * ls, rad = R * 1.9, open = m.cells.filter((key) => !key.endsWith("|")).length, stat = open ? open + " 个应用 · " + m.busy + " 个在忙" : "没有打开的应用";
-        out.push('<g class="hub' + (m.online ? "" : " off") + (lit(m.cells[0]) || !keep ? "" : " dim") + '" data-machine="' + esc(m.id) + '" role="button" tabindex="0" aria-label="' + esc(m.name + "，" + stat) + '">' +
+        const fs = 15 * ls, fs2 = 12.5 * ls, rad = R * 1.9, open = m.cells.filter((key) => !key.endsWith("|")).length, stat = open ? tr("{0} 个应用 · {1} 个在忙", open, m.busy) : tr("没有打开的应用");
+        out.push('<g class="hub' + (m.online ? "" : " off") + (lit(m.cells[0]) || !keep ? "" : " dim") + '" data-machine="' + esc(m.id) + '" role="button" tabindex="0" aria-label="' + esc(tr("{0}，{1}", m.name, stat)) + '">' +
           '<path class="shadow" d="' + Hive.hexPath({ x: m.x, y: m.y + 8 }, rad - 4) + '"/><path class="body" d="' + Hive.hexPath(m, rad) + '"/>' +
           '<text x="' + m.x + '" y="' + r1(m.y - fs * 0.4) + '" text-anchor="middle" class="name" font-size="' + r1(fs) + '">' + esc(m.name) + '</text>' +
           '<text x="' + m.x + '" y="' + r1(m.y + fs2 * 1.2) + '" text-anchor="middle" class="sub" font-size="' + r1(fs2) + '">' + esc(stat) + '</text>' +
-          (m.issue ? '<text x="' + m.x + '" y="' + r1(m.y + fs2 * 2.7) + '" text-anchor="middle" class="ask" font-size="' + r1(fs2) + '">' + m.issue + ' 条需检查</text>' : "") + '</g>');
+          (m.issue ? '<text x="' + m.x + '" y="' + r1(m.y + fs2 * 2.7) + '" text-anchor="middle" class="ask" font-size="' + r1(fs2) + '">' + tr("{0} 条需检查", m.issue) + "</text>" : "") + '</g>');
       }
       return { markup: out.join(""), level };
     }
@@ -118,9 +119,9 @@
       for (const a of model.arcs) { const p = model.pairs.find((x) => x.id === a.pair); if (pairLit(p)) out.push(pill(a.mx, a.my, String(p.today || p.total), p.issue ? "bad" : "wire")); }
     }
     for (const m of model.machines) {
-      const fs = 13 * ls, busy = m.busy ? " · " + m.busy + " 个在忙" : m.online ? " · 空闲" : " · 离线";
+      const fs = 13 * ls, busy = m.busy ? " " + tr("· {0} 个在忙", m.busy) : m.online ? " " + tr("· 空闲") : " " + tr("· 离线");
       const tw = textW(m.name, fs) * 1.04 + textW(busy, fs) + 34 * ls, th = 26 * ls, y = m.bottom + 18 * ls, x0 = m.x - tw / 2;
-      out.push('<g class="tag' + (m.online ? "" : " off") + '" data-machine="' + esc(m.id) + '" role="button" tabindex="0" aria-label="' + esc(m.name + busy + "，点一下聚焦这台机器") + '">' +
+      out.push('<g class="tag' + (m.online ? "" : " off") + '" data-machine="' + esc(m.id) + '" role="button" tabindex="0" aria-label="' + esc(tr("{0}，点一下聚焦这台机器", m.name + busy)) + '">' +
         '<rect x="' + r1(x0) + '" y="' + r1(y - th / 2) + '" width="' + r1(tw) + '" height="' + r1(th) + '" rx="' + r1(th / 2) + '" stroke-width="' + r1(ls) + '"/>' +
         '<circle cx="' + r1(x0 + 13 * ls) + '" cy="' + r1(y) + '" r="' + r1(3.5 * ls) + '" class="' + (m.online ? "on" : "off") + '"/>' +
         '<text x="' + r1(x0 + 23 * ls) + '" y="' + r1(y + fs * 0.36) + '" font-size="' + r1(fs) + '"><tspan class="name">' + esc(m.name) + '</tspan><tspan class="' + (m.busy ? "busy" : "idle") + '">' + esc(busy) + "</tspan></text></g>");

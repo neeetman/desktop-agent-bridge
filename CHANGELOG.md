@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Show the console in English or Chinese: pages, tray panel, notifications, confirmation dialogs and what maintenance reports. It follows the language of Windows (English for any but Chinese) unless one is chosen in Settings. Chat titles and messages are never translated.
+- Draw the README pictures in the language of the README.
+
 ## 0.9.0 — 2026-12-23
 
 - Name chats of other machines on the board by their titles. The console asks each machine for its titles, asks for archived and older chats one by one, and keeps the titles it has seen in `runtime/console/titles.json`, so they also stay when an app is closed or a machine is offline.

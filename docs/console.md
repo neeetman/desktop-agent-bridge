@@ -1,6 +1,6 @@
 # Console
 
-The console is a Windows app that shows what the bridge does and lets the owner step in. Its interface is in Chinese.
+The console is a Windows app that shows what the bridge does and lets the owner step in. Its interface comes in English and Chinese: it follows the language of Windows, or the choice under Settings → Appearance → Language, which notifications and the tray panel use too.
 
 ```powershell
 npm run build:console                        # once: Rust (stable-msvc) and the Visual Studio C++ build tools

@@ -36,21 +36,21 @@ const meta = (id) => APP_META[id] ?? { name: id.charAt(0).toUpperCase() + id.sli
 const appName = (id) => meta(id).name;
 
 const CAPS = [
-  ["read", "读取"], ["send", "发送"], ["create", "创建会话"], ["permissions", "权限切换"], ["fullAccess", "完全访问"], ["mcp", "MCP"], ["archive", "归档"], ["answer", "作答"],
+  ["read", tr("读取")], ["send", tr("发送")], ["create", tr("创建会话")], ["permissions", tr("权限切换")], ["fullAccess", tr("完全访问")], ["mcp", "MCP"], ["archive", tr("归档")], ["answer", tr("作答")],
 ];
 const CODEX_ONLY = ["permissions", "fullAccess"];
 const capLabel = (name) => CAPS.find(([key]) => key === name)?.[1] ?? name;
-const CHECK_STATUS = { passed: "已通过", deferred: "已推迟", unsupported: "不支持", failed: "未通过" };
-const CHECK_VERB = { deferred: "推迟了", unsupported: "判定不支持", failed: "未通过" };
+const CHECK_STATUS = { passed: tr("已通过"), deferred: tr("已推迟"), unsupported: tr("不支持"), failed: tr("未通过") };
+const CHECK_VERB = { deferred: tr("推迟了"), unsupported: tr("判定不支持"), failed: tr("未通过") };
 // Probes run only when a session calls bridge_health; older samples are history, not current state.
 const STALE_MS = 15 * 60 * 1000;
 const fresh = (h) => !!h?.checkedAt && Date.now() - new Date(h.checkedAt).getTime() < STALE_MS;
 const healthStep = (h) => (!h || !fresh(h) ? "off" : h.status === "healthy" ? "done" : h.status === "unhealthy" ? "fail" : "wait");
 const REASONS = [
-  [/protected desktop chat/i, "存在受保护会话，全局 MCP 重载测试被跳过"],
-  [/requires Connect/i, "需要在 Claude 界面中手动连接 desktop-bridge 服务器"],
-  [/busy|not idle/i, "有会话正在运行，重载测试被推迟"],
-  [/managed Codex chat/i, "该能力只适用于桥接托管的 Codex 会话"],
+  [/protected desktop chat/i, tr("存在受保护会话，全局 MCP 重载测试被跳过")],
+  [/requires Connect/i, tr("需要在 Claude 界面中手动连接 desktop-bridge 服务器")],
+  [/busy|not idle/i, tr("有会话正在运行，重载测试被推迟")],
+  [/managed Codex chat/i, tr("该能力只适用于桥接托管的 Codex 会话")],
 ];
 const reasonZh = (reason) => {
   if (!reason) return "";
@@ -58,60 +58,60 @@ const reasonZh = (reason) => {
   return hit ? hit[1] : reason.replace(/^DEFERRED:\s*/, "");
 };
 const CODES = {
-  CAPABILITY_UNSUPPORTED: "当前适配包没有验证这项能力",
-  BUILD_UNSUPPORTED: "没有与正在运行的桌面字节匹配的已验证适配包",
-  CODEX_WINDOW_CLOSED: "Codex 窗口已关闭（只在托盘运行），读取会话暂停；投递消息时会自动打开窗口",
-  IDENTITY_MISMATCH: "运行中的桌面与适配包身份不一致，桌面可能刚刚更新",
-  CONTRACT_MISMATCH: "原生接口与适配包契约不符",
-  REFRESH_DEFERRED_BUSY: "桌面正忙，附着推迟到空闲时",
-  ADAPTER_STALE: "附着中的适配包已过期，需要重新获取适配包或重启桌面",
-  ATTACHMENT_ERROR: "附着过程出错",
-  ENOENT: "原生管道不存在，桌面可能未运行或尚未附着",
-  ECONNREFUSED: "后端服务拒绝连接",
-  TIMEOUT: "探测超时",
+  CAPABILITY_UNSUPPORTED: tr("当前适配包没有验证这项能力"),
+  BUILD_UNSUPPORTED: tr("没有与正在运行的桌面字节匹配的已验证适配包"),
+  CODEX_WINDOW_CLOSED: tr("Codex 窗口已关闭（只在托盘运行），读取会话暂停；投递消息时会自动打开窗口"),
+  IDENTITY_MISMATCH: tr("运行中的桌面与适配包身份不一致，桌面可能刚刚更新"),
+  CONTRACT_MISMATCH: tr("原生接口与适配包契约不符"),
+  REFRESH_DEFERRED_BUSY: tr("桌面正忙，附着推迟到空闲时"),
+  ADAPTER_STALE: tr("附着中的适配包已过期，需要重新获取适配包或重启桌面"),
+  ATTACHMENT_ERROR: tr("附着过程出错"),
+  ENOENT: tr("原生管道不存在，桌面可能未运行或尚未附着"),
+  ECONNREFUSED: tr("后端服务拒绝连接"),
+  TIMEOUT: tr("探测超时"),
   // Cross-machine delivery (docs/multi-node-relay.md §8–10)
-  RECIPIENT_NOT_EXPOSED: "对方机器没有共享这个会话（受保护、那边限制了共享、版本较旧），或会话不存在，消息被拒收",
-  RELAY_NOT_CONFIGURED: "这台机器还没有加入多机线路",
-  UNKNOWN_NODE: "名册里没有这个节点",
-  NATIVE_CHANNEL_AVAILABLE: "同一应用可以直接用原生会话消息送达，不经过中继",
-  NODE_NO_ANSWER: "对方节点没有及时回应（离线，或没有向本机共享任何会话）",
-  BAD_ADDRESS: "对方节点认为收件地址无效",
-  BAD_MESSAGE: "对方节点认为消息内容无效",
-  REMOTE_KIND_UNSUPPORTED: "这种消息类型暂时不能跨机发送",
-  REMOTE_TASK_UNSUPPORTED: "暂不支持在另一台机器上创建会话",
-  THREAD_NOT_EXPOSED: "对方节点没有允许读取这个会话（或会话不存在）",
+  RECIPIENT_NOT_EXPOSED: tr("对方机器没有共享这个会话（受保护、那边限制了共享、版本较旧），或会话不存在，消息被拒收"),
+  RELAY_NOT_CONFIGURED: tr("这台机器还没有加入多机线路"),
+  UNKNOWN_NODE: tr("名册里没有这个节点"),
+  NATIVE_CHANNEL_AVAILABLE: tr("同一应用可以直接用原生会话消息送达，不经过中继"),
+  NODE_NO_ANSWER: tr("对方节点没有及时回应（离线，或没有向本机共享任何会话）"),
+  BAD_ADDRESS: tr("对方节点认为收件地址无效"),
+  BAD_MESSAGE: tr("对方节点认为消息内容无效"),
+  REMOTE_KIND_UNSUPPORTED: tr("这种消息类型暂时不能跨机发送"),
+  REMOTE_TASK_UNSUPPORTED: tr("暂不支持在另一台机器上创建会话"),
+  THREAD_NOT_EXPOSED: tr("对方节点没有允许读取这个会话（或会话不存在）"),
 };
 const SERVICES = {
-  router: "消息路由", codex: "Codex 后端", "codex-mcp": "Codex MCP 附着", claude: "Claude 后端",
-  "claude-relay": "Claude 中继", "claude-attach": "Claude 附着", deepseek: "DeepSeek 后端", antigravity: "Antigravity 后端",
-  "relay-link": "多机中继链路",
+  router: tr("消息路由"), codex: tr("Codex 后端"), "codex-mcp": tr("Codex MCP 附着"), claude: tr("Claude 后端"),
+  "claude-relay": tr("Claude 中继"), "claude-attach": tr("Claude 附着"), deepseek: tr("DeepSeek 后端"), antigravity: tr("Antigravity 后端"),
+  "relay-link": tr("多机中继链路"),
 };
 const SERVICE_STATES = {
-  healthy: ["运行正常", "ok"], starting: ["启动中", "info"], recovering: ["恢复中", "info"], waiting: ["等待", "idle"], waiting_for_native: ["等待桌面", "idle"],
-  incompatible: ["版本不兼容", "warn"], attachment_error: ["附着失败", "bad"], awaiting_native_callback: ["等待附着重试", "warn"],
-  waiting_for_native_callback: ["等待附着重试", "warn"], closed_by_user: ["用户已关闭", "idle"], running: ["运行中", "ok"],
-  stopping: ["停止中", "info"], port_busy: ["端口被占用", "warn"], not_joined: ["未入网", "idle"], app_closed: ["应用未打开", "idle"],
+  healthy: [tr("运行正常"), "ok"], starting: [tr("启动中"), "info"], recovering: [tr("恢复中"), "info"], waiting: [tr("等待"), "idle"], waiting_for_native: [tr("等待桌面"), "idle"],
+  incompatible: [tr("版本不兼容"), "warn"], attachment_error: [tr("附着失败"), "bad"], awaiting_native_callback: [tr("等待附着重试"), "warn"],
+  waiting_for_native_callback: [tr("等待附着重试"), "warn"], closed_by_user: [tr("用户已关闭"), "idle"], running: [tr("运行中"), "ok"],
+  stopping: [tr("停止中"), "info"], port_busy: [tr("端口被占用"), "warn"], not_joined: [tr("未入网"), "idle"], app_closed: [tr("应用未打开"), "idle"],
 };
 // The desktop app a service attaches to or serves. While that app is closed the service has nothing to do.
 const SERVICE_APP = { codex: "codex", "codex-mcp": "codex", claude: "claude", "claude-attach": "claude", deepseek: "deepseek", antigravity: "antigravity" };
 const WAITS_FOR_APP = ["waiting", "waiting_for_native", "incompatible", "attachment_error", "awaiting_native_callback", "waiting_for_native_callback"];
-const STEP_NAMES = { service_http: "服务 HTTP", native_threads: "原生会话查询" };
+const STEP_NAMES = { service_http: tr("服务 HTTP"), native_threads: tr("原生会话查询") };
 const stages = {
-  queued: "已入队", waiting_for_adapter: "等待版本适配", waiting_for_contract: "接口验证待恢复", waiting_for_connection: "等待连接恢复",
-  dispatching: "投递中", delivered: "已投递", acknowledged: "已读", replied: "已回复", unknown: "结果未知", failed: "失败",
-  expired: "已过期", interrupted: "已中断", completed: "已完成", awaiting_ack: "等待确认",
-  relayed: "已交给中继", accepted: "对方已接收",
+  queued: tr("已入队"), waiting_for_adapter: tr("等待版本适配"), waiting_for_contract: tr("接口验证待恢复"), waiting_for_connection: tr("等待连接恢复"),
+  dispatching: tr("投递中"), delivered: tr("已投递"), acknowledged: tr("已读"), replied: tr("已回复"), unknown: tr("结果未知"), failed: tr("失败"),
+  expired: tr("已过期"), interrupted: tr("已中断"), completed: tr("已完成"), awaiting_ack: tr("等待确认"),
+  relayed: tr("已交给中继"), accepted: tr("对方已接收"),
 };
-const kinds = { message: "消息", reply: "回复", health: "健康通知", decision_answer: "决策答复", decision_request: "决策请求" };
+const kinds = { message: tr("消息"), reply: tr("回复"), health: tr("健康通知"), decision_answer: tr("决策答复"), decision_request: tr("决策请求") };
 const PENDING = ["queued", "waiting_for_adapter", "waiting_for_contract", "waiting_for_connection", "dispatching", "awaiting_ack", "relayed", "accepted"];
-const FILTERS = [["", "全部"], ["pending", "待处理"], ["delivered", "已投递"], ["read", "已读 / 已回复"], ["issue", "需检查"], ["reviewed", "已复核"]];
+const FILTERS = [["", tr("全部")], ["pending", tr("待处理")], ["delivered", tr("已投递")], ["read", tr("已读 / 已回复")], ["issue", tr("需检查")], ["reviewed", tr("已复核")]];
 const PAGES = {
-  messages: ["消息台账", "全部投递记录：筛选、复核记录与删除"],
-  relay: ["多机", "经公网中继连接的其他机器与会话共享"],
-  compat: ["适配", "桌面构建与适配包：从 GitHub 获取或验收"],
-  health: ["健康", "应用诊断、健康探测与后台服务"],
-  setup: ["接入", "各应用的 MCP 配置与 desktop-bridge skill"],
-  settings: ["设置", "外观与启动偏好"],
+  messages: [tr("消息台账"), tr("全部投递记录：筛选、复核记录与删除")],
+  relay: [tr("多机"), tr("经公网中继连接的其他机器与会话共享")],
+  compat: [tr("适配"), tr("桌面构建与适配包：从 GitHub 获取或验收")],
+  health: [tr("健康"), tr("应用诊断、健康探测与后台服务")],
+  setup: [tr("接入"), tr("各应用的 MCP 配置与 desktop-bridge skill")],
+  settings: [tr("设置"), tr("外观与启动偏好")],
 };
 
 const state = {
@@ -131,14 +131,14 @@ const NAV_ACTIONS = ["certify", "health"];
 
 /* ---------- Formatting helpers ---------- */
 const time = (value) => value
-  ? new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })
+  ? new Date(value).toLocaleString(I18n.locale, { month: I18n.language === "zh" ? "2-digit" : "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
   : "—";
 function ago(value) {
   if (!value) return "—";
   const seconds = Math.max(0, (Date.now() - new Date(value).getTime()) / 1000);
-  if (seconds < 60) return "刚刚";
-  if (seconds < 3600) return Math.round(seconds / 60) + " 分钟前";
-  if (seconds < 86400) return Math.round(seconds / 3600) + " 小时前";
+  if (seconds < 60) return tr("刚刚");
+  if (seconds < 3600) return tr("{0} 分钟前", Math.round(seconds / 60));
+  if (seconds < 86400) return tr("{0} 小时前", Math.round(seconds / 3600));
   return time(value);
 }
 const badge = (tone, text) => '<span class="badge ' + esc(tone) + '">' + esc(text) + "</span>";
@@ -155,7 +155,7 @@ function group(stage) {
 const queueGroup = (row) => (row.review ? "reviewed" : group(row.stage));
 const STAGE_TONE = { issue: "bad", pending: "info", read: "ok", delivered: "ok", reviewed: "idle" };
 const stageTone = (stage) => (["relayed", "accepted"].includes(stage) ? "remote" : STAGE_TONE[group(stage)] ?? "idle");
-const stagePill = (row) => badge(row.review ? "idle" : stageTone(row.stage), row.review ? "已复核" : stages[row.stage] ?? row.stage);
+const stagePill = (row) => badge(row.review ? "idle" : stageTone(row.stage), row.review ? tr("已复核") : stages[row.stage] ?? row.stage);
 
 /* ---------- Diagnosis: one clear state per app ---------- */
 function appIds() {
@@ -177,7 +177,7 @@ function serviceStates(sup) {
     WAITS_FOR_APP.includes(s.state) && SERVICE_APP[name] && appRunning(SERVICE_APP[name]) === false ? [name, { ...s, state: "app_closed", lastError: null }] : [name, s]);
   const count = (test) => rows.filter(([, s]) => test(s.state)).length;
   const idle = count((x) => x === "app_closed"), healthy = count((x) => x === "healthy"), due = rows.length - idle;
-  return { rows, idle, healthy, due, unhealthy: due - healthy, text: healthy + " / " + due + " 正常" };
+  return { rows, idle, healthy, due, unhealthy: due - healthy, text: tr("{0} / {1} 正常", healthy, due) };
 }
 function capabilityStates(id) {
   const snap = state.snapshot ?? {}, row = snap.apps?.[id] ?? {}, cert = snap.certifications?.[id];
@@ -188,10 +188,10 @@ function capabilityStates(id) {
   const names = [...new Set([...CAPS.map(([key]) => key), ...granted, ...Object.keys(cert?.checks ?? {})])].filter(applies);
   return names.map((name) => {
     const check = cert?.checks?.[name];
-    if (tripped.includes(name)) return { name, status: "tripped", note: "契约不符，已熔断" };
-    if (granted.has(name)) return { name, status: "ok", note: "已验证" };
-    if (check) return { name, status: check.status === "passed" ? "none" : check.status, note: (CHECK_STATUS[check.status] ?? check.status) + (check.reason ? "：" + reasonZh(check.reason) : "") };
-    return { name, status: "none", note: "未验证" };
+    if (tripped.includes(name)) return { name, status: "tripped", note: tr("契约不符，已熔断") };
+    if (granted.has(name)) return { name, status: "ok", note: tr("已验证") };
+    if (check) return { name, status: check.status === "passed" ? "none" : check.status, note: (CHECK_STATUS[check.status] ?? check.status) + (check.reason ? tr("：{0}", reasonZh(check.reason)) : "") };
+    return { name, status: "none", note: tr("未验证") };
   });
 }
 // Apps gated by live contract probes (Antigravity) report `contract` instead of a compatibility profile.
@@ -199,7 +199,7 @@ const probeGated = (id) => !!state.snapshot?.apps?.[id]?.contract;
 function diagnose(id) {
   const snap = state.snapshot;
   const m = meta(id);
-  if (!snap) return { tone: "idle", label: "检查中", steps: [], issue: null };
+  if (!snap) return { tone: "idle", label: tr("检查中"), steps: [], issue: null };
   if (m.kind === "service" || (!snap.apps?.[id] && id === "deepseek")) return diagnoseService(id, snap);
   if (probeGated(id)) return diagnoseProbe(id, snap);
   const row = snap.apps?.[id] ?? null, sup = snap.supervisor?.apps?.[id], mon = snap.monitors?.[id];
@@ -211,31 +211,31 @@ function diagnose(id) {
   const monitorWaiting = mon && ["attaching", "waiting_for_native_callback", "awaiting_native_callback"].includes(mon.state);
   const attached = matched && !monitorBlocked && !monitorWaiting && (attachedPhase || mon?.state === "installed");
   const steps = [
-    { label: "运行", s: running ? "done" : sup?.state === "closed_by_user" ? "off" : "fail" },
-    { label: "匹配适配包", s: !running ? "off" : matched ? "done" : "fail" },
-    { label: "附着", s: !matched ? "off" : attached ? "done" : monitorBlocked ? "fail" : "wait" },
-    { label: "健康探测", s: healthStep(health) },
+    { label: tr("运行"), s: running ? "done" : sup?.state === "closed_by_user" ? "off" : "fail" },
+    { label: tr("匹配适配包"), s: !running ? "off" : matched ? "done" : "fail" },
+    { label: tr("附着"), s: !matched ? "off" : attached ? "done" : monitorBlocked ? "fail" : "wait" },
+    { label: tr("健康探测"), s: healthStep(health) },
   ];
-  const goCertify = { label: "重新验收", kind: "certify", primary: true };
-  const probe = { label: "检查连接", kind: "probe" };
+  const goCertify = { label: tr("重新验收"), kind: "certify", primary: true };
+  const probe = { label: tr("检查连接"), kind: "probe" };
 
   if (!running) {
     const byUser = sup?.state === "closed_by_user" || sup?.closedByUser;
-    return { tone: "idle", label: byUser ? "已关闭" : "未运行", steps, issue: {
-      tone: "idle", title: m.name + (byUser ? " 已由用户关闭" : " 没有在运行"),
-      lines: [byUser ? "监督器不会自动重新打开它。需要投递消息时，请手动打开桌面应用。" : "启动桌面应用后，控制台会自动匹配适配包并附着。"] } };
+    return { tone: "idle", label: byUser ? tr("已关闭") : tr("未运行"), steps, issue: {
+      tone: "idle", title: m.name + (byUser ? " " + tr("已由用户关闭") : " " + tr("没有在运行")),
+      lines: [byUser ? tr("监督器不会自动重新打开它。需要投递消息时，请手动打开桌面应用。") : tr("启动桌面应用后，控制台会自动匹配适配包并附着。")] } };
   }
   if (!matched) {
     const code = row?.code ?? "BUILD_UNSUPPORTED";
-    return { tone: "bad", label: "未知构建", steps, issue: {
-      tone: "bad", title: "未知构建：版本 " + version(row) + " 没有可用的适配包", raw: true,
+    return { tone: "bad", label: tr("未知构建"), steps, issue: {
+      tone: "bad", title: tr("未知构建：版本 {0} 没有可用的适配包", version(row)), raw: true,
       lines: [esc(CODES[code] ?? row?.error ?? code), "<code>" + esc(code) + "</code>" + (row?.error ? " " + esc(row.error) : "")],
-      next: "控制台每 30 分钟会从 GitHub 查找这个版本的适配包；GitHub 上没有时，运行验收。",
-      actions: [{ label: "从 GitHub 获取", kind: "fetch" }, { ...goCertify, label: "开始验收" }] } };
+      next: tr("控制台每 30 分钟会从 GitHub 查找这个版本的适配包；GitHub 上没有时，运行验收。"),
+      actions: [{ label: tr("从 GitHub 获取"), kind: "fetch" }, { ...goCertify, label: tr("开始验收") }] } };
   }
   if (row?.transition) {
-    return { tone: "info", label: "切换适配包中", steps, issue: { tone: "info", title: "正在切换到 " + (row.transition.to ?? "新适配包"),
-      lines: ["阶段：" + (row.transition.phase === "waitingIdle" ? "等待所有会话空闲" : row.transition.phase) + (row.transition.error ? "（" + row.transition.error + "）" : "")] } };
+    return { tone: "info", label: tr("切换适配包中"), steps, issue: { tone: "info", title: tr("正在切换到 {0}", row.transition.to ?? tr("新适配包")),
+      lines: [tr("阶段：{0}{1}", row.transition.phase === "waitingIdle" ? tr("等待所有会话空闲") : row.transition.phase, row.transition.error ? tr("（{0}）", row.transition.error) : "")] } };
   }
   if (monitorBlocked) {
     const code = mon.code ?? "ATTACHMENT_ERROR";
@@ -244,110 +244,110 @@ function diagnose(id) {
       const check = cert?.checks?.[capName];
       const granted = (row.capabilities ?? []).map(capLabel).join(" · ");
       const lines = [];
-      if (check) lines.push("验收 <code>" + esc((cert.runId ?? "").slice(0, 8)) + "</code> " + esc(CHECK_VERB[check.status] ?? check.status) + " " + esc(capLabel(capName)) + " 检查：" + esc(reasonZh(check.reason) || "未给出原因") + "。");
-      else lines.push("当前适配包没有包含 " + esc(capLabel(capName)) + " 能力。");
-      lines.push("已验证的能力（" + esc(granted || "无") + "）照常可用；" + esc(m.name) + " 会话暂时不能调用 desktop-bridge MCP 工具。");
+      if (check) lines.push(tr("验收") + " <code>" + esc((cert.runId ?? "").slice(0, 8)) + "</code> " + tr("{0} {1} 检查：{2}。", esc(CHECK_VERB[check.status] ?? check.status), esc(capLabel(capName)), esc(reasonZh(check.reason) || tr("未给出原因"))));
+      else lines.push(tr("当前适配包没有包含 {0} 能力。", esc(capLabel(capName))));
+      lines.push(tr("已验证的能力（{0}）照常可用；{1} 会话暂时不能调用 desktop-bridge MCP 工具。", esc(granted || tr("无")), esc(m.name)));
       lines.push("<code>" + esc(code) + "</code> " + esc(mon.error ?? ""));
-      return { tone: "warn", label: "已匹配 · 未附着", steps, issue: { tone: "warn", raw: true,
-        title: "MCP 未附着：当前适配包未验证 " + capLabel(capName) + " 能力", lines,
+      return { tone: "warn", label: tr("已匹配 · 未附着"), steps, issue: { tone: "warn", raw: true,
+        title: tr("MCP 未附着：当前适配包未验证 {0} 能力", capLabel(capName)), lines,
         next: check?.reason && /protected/i.test(check.reason)
-          ? "让所有 " + m.name + " 会话空闲、解除受保护会话后重新运行验收，通过后会在空闲时自动切换。"
-          : "满足验收条件后重新运行验收，通过后会在空闲时自动切换。",
+          ? tr("让所有 {0} 会话空闲、解除受保护会话后重新运行验收，通过后会在空闲时自动切换。", m.name)
+          : tr("满足验收条件后重新运行验收，通过后会在空闲时自动切换。"),
         actions: [goCertify, probe] } };
     }
-    return { tone: mon.state === "attachment_error" ? "bad" : "warn", label: mon.state === "attachment_error" ? "附着失败" : "已匹配 · 未附着", steps, issue: {
-      tone: mon.state === "attachment_error" ? "bad" : "warn", title: "附着被阻止：" + (CODES[code] ?? code),
+    return { tone: mon.state === "attachment_error" ? "bad" : "warn", label: mon.state === "attachment_error" ? tr("附着失败") : tr("已匹配 · 未附着"), steps, issue: {
+      tone: mon.state === "attachment_error" ? "bad" : "warn", title: tr("附着被阻止：{0}", CODES[code] ?? code),
       lines: ["<code>" + esc(code) + "</code> " + esc(mon.error ?? "")], raw: true,
-      next: code === "IDENTITY_MISMATCH" ? "桌面可能刚更新。从 GitHub 获取适配包或重新验收。" : "空闲时检查连接；仍失败时到「健康」页查看服务状态。",
-      actions: code === "IDENTITY_MISMATCH" ? [goCertify, probe] : [probe, { label: "查看健康", kind: "health" }] } };
+      next: code === "IDENTITY_MISMATCH" ? tr("桌面可能刚更新。从 GitHub 获取适配包或重新验收。") : tr("空闲时检查连接；仍失败时到「健康」页查看服务状态。"),
+      actions: code === "IDENTITY_MISMATCH" ? [goCertify, probe] : [probe, { label: tr("查看健康"), kind: "health" }] } };
   }
   if (monitorWaiting) {
     const waiting = mon.state !== "attaching";
-    return { tone: waiting ? "warn" : "info", label: waiting ? "等待附着重试" : "正在附着", steps, issue: {
-      tone: waiting ? "warn" : "info", title: waiting ? "上次 V8 附着未就绪，等待自动重试" : "正在通过原生 V8 附着到 " + m.name,
-      lines: waiting ? [(mon.error ? mon.error + " " : "") + "后台监视器会自动退避重试，也可立即检查连接。"] : ["原生 V8 引导附着通常在数秒内完成，无需手动切换会话。"],
+    return { tone: waiting ? "warn" : "info", label: waiting ? tr("等待附着重试") : tr("正在附着"), steps, issue: {
+      tone: waiting ? "warn" : "info", title: waiting ? tr("上次 V8 附着未就绪，等待自动重试") : tr("正在通过原生 V8 附着到 {0}", m.name),
+      lines: waiting ? [tr("{0}后台监视器会自动退避重试，也可立即检查连接。", mon.error ? mon.error + " " : "")] : [tr("原生 V8 引导附着通常在数秒内完成，无需手动切换会话。")],
       actions: waiting ? [probe] : [] } };
   }
   const circuits = Object.keys(row.circuits ?? {});
   if (circuits.length) {
-    return { tone: "warn", label: "能力熔断", steps, issue: { tone: "warn", title: "已暂停：" + circuits.map(capLabel).join("、"),
-      lines: ["运行中发现原生契约与适配包不符，相关能力已自动停用。其他能力不受影响。"], next: "重新验收或导入新适配包后恢复。", actions: [goCertify] } };
+    return { tone: "warn", label: tr("能力熔断"), steps, issue: { tone: "warn", title: tr("已暂停：{0}", circuits.map(capLabel).join(tr("、"))),
+      lines: [tr("运行中发现原生契约与适配包不符，相关能力已自动停用。其他能力不受影响。")], next: tr("重新验收或导入新适配包后恢复。"), actions: [goCertify] } };
   }
   if (!attached) {
-    return { tone: "warn", label: "已匹配 · 未附着", steps, issue: { tone: "warn", title: "适配包已匹配，附着进程还没有报告就绪",
-      lines: ["适配包 <code>" + esc(row.profileId) + "</code>"], raw: true, next: "检查连接以确认原生接口是否就绪。", actions: [probe] } };
+    return { tone: "warn", label: tr("已匹配 · 未附着"), steps, issue: { tone: "warn", title: tr("适配包已匹配，附着进程还没有报告就绪"),
+      lines: [tr("适配包") + " <code>" + esc(row.profileId) + "</code>"], raw: true, next: tr("检查连接以确认原生接口是否就绪。"), actions: [probe] } };
   }
   if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
   // Attached through the closest validated adapter: only reads were checked.
   if ((row.capabilities ?? []).length === 1 && row.capabilities[0] === "read") {
     const check = snap.interfaceChecks?.[id];
     const [title, next] = !check?.status
-      ? ["正在使用只读适配包，还没检查这个版本的接口", "控制台会自动检查运行中的接口，全部可用就开放收发。"]
+      ? [tr("正在使用只读适配包，还没检查这个版本的接口"), tr("控制台会自动检查运行中的接口，全部可用就开放收发。")]
       : check.sends && check.status !== "failed"
-      ? ["接口检查已通过，等待切换到可收发", "受保护或正在忙的会话会推迟切换，控制台每 30 分钟重试；重启 " + m.name + " 后会直接使用新的适配包。"]
+      ? [tr("接口检查已通过，等待切换到可收发"), tr("受保护或正在忙的会话会推迟切换，控制台每 30 分钟重试；重启 {0} 后会直接使用新的适配包。", m.name)]
       : check.sends
-      ? ["接口检查已通过，但切换失败", check.error || "重启 " + m.name + " 后会重新选择适配包。"]
+      ? [tr("接口检查已通过，但切换失败"), check.error || tr("重启 {0} 后会重新选择适配包。", m.name)]
       : check.status === "failed"
-      ? ["接口检查没有完成，只开了读取", check.error || "可以现在验收。"]
-      : ["这个版本缺少部分接口，只开了读取", "控制台每 30 分钟从 GitHub 查找适配包。也可以现在验收。"];
-    return { tone: "warn", label: "只读附着", steps, issue: { tone: "warn", title,
-      lines: ["目前只能读取。发送、创建会话和权限切换暂停。"],
-      next, actions: [{ label: "从 GitHub 获取", kind: "fetch" }, goCertify] } };
+      ? [tr("接口检查没有完成，只开了读取"), check.error || tr("可以现在验收。")]
+      : [tr("这个版本缺少部分接口，只开了读取"), tr("控制台每 30 分钟从 GitHub 查找适配包。也可以现在验收。")];
+    return { tone: "warn", label: tr("只读附着"), steps, issue: { tone: "warn", title,
+      lines: [tr("目前只能读取。发送、创建会话和权限切换暂停。")],
+      next, actions: [{ label: tr("从 GitHub 获取"), kind: "fetch" }, goCertify] } };
   }
-  return { tone: "ok", label: "已附着", steps, issue: null };
+  return { tone: "ok", label: tr("已附着"), steps, issue: null };
 }
 function healthIssue(id, health, steps) {
-  if (health.status === "paused") return { tone: "idle", label: "窗口已关闭", steps, issue: {
-    tone: "idle", title: meta(id).name + " 窗口已关闭",
+  if (health.status === "paused") return { tone: "idle", label: tr("窗口已关闭"), steps, issue: {
+    tone: "idle", title: tr("{0} 窗口已关闭", meta(id).name),
     lines: [CODES[health.errorCode] ?? health.error ?? ""],
-    next: "打开 " + meta(id).name + " 窗口后即可读取会话；投递消息不受影响。" } };
+    next: tr("打开 {0} 窗口后即可读取会话；投递消息不受影响。", meta(id).name) } };
   const bad = health.status === "unhealthy";
-  return { tone: bad ? "bad" : "warn", label: bad ? "探测失败" : "健康降级", steps, issue: {
-    tone: bad ? "bad" : "warn", title: (bad ? "健康探测已确认失败" : "最近一次健康探测失败") + (health.failedStep ? "：" + (STEP_NAMES[health.failedStep] ?? health.failedStep) : ""),
+  return { tone: bad ? "bad" : "warn", label: bad ? tr("探测失败") : tr("健康降级"), steps, issue: {
+    tone: bad ? "bad" : "warn", title: (bad ? tr("健康探测已确认失败") : tr("最近一次健康探测失败")) + (health.failedStep ? tr("：{0}", STEP_NAMES[health.failedStep] ?? health.failedStep) : ""),
     lines: [(CODES[health.errorCode] ?? "") + (health.errorCode ? " <code>" + esc(health.errorCode) + "</code>" : ""), esc(health.error ?? "")].filter(Boolean), raw: true,
-    next: bad ? "到「健康」页查看各步骤耗时。" : "单次失败不代表断开，等待下一次独立探测。",
-    actions: [{ label: "查看健康", kind: "health" }] } };
+    next: bad ? tr("到「健康」页查看各步骤耗时。") : tr("单次失败不代表断开，等待下一次独立探测。"),
+    actions: [{ label: tr("查看健康"), kind: "health" }] } };
 }
 function diagnoseService(id, snap) {
   const sup = snap.supervisor?.apps?.[id], health = snap.health?.[id];
   const online = id === "deepseek" ? snap.deepseek : health?.ok;
   const desktopClosed = sup && !sup.pid;
   const steps = [
-    { label: "桥接服务", s: online ? "done" : online === false ? "fail" : "off" },
-    { label: "桌面", s: sup ? (sup.pid ? "done" : "off") : "off" },
-    { label: "健康探测", s: healthStep(health) },
+    { label: tr("桥接服务"), s: online ? "done" : online === false ? "fail" : "off" },
+    { label: tr("桌面"), s: sup ? (sup.pid ? "done" : "off") : "off" },
+    { label: tr("健康探测"), s: healthStep(health) },
   ];
-  if (!online) return { tone: "bad", label: "服务离线", steps, issue: { tone: "bad", title: meta(id).name + " 桥接服务没有响应",
-    lines: ["监督器会自动重启后台服务。持续离线时到「健康」页查看服务状态。"], actions: [{ label: "查看健康", kind: "health" }] } };
-  if (desktopClosed) return { tone: "idle", label: "服务在线 · 桌面未打开", steps, issue: { tone: "idle",
-    title: "桥接服务在线，" + (meta(id).name + " " + (meta(id).sub ?? "")).trim() + " 桌面未打开",
-    lines: [sup.closedByUser || sup.state === "closed_by_user" ? "桌面由用户关闭，监督器不会自动重新打开。需要投递消息时请打开它。" : "桌面没有运行。"] } };
+  if (!online) return { tone: "bad", label: tr("服务离线"), steps, issue: { tone: "bad", title: tr("{0} 桥接服务没有响应", meta(id).name),
+    lines: [tr("监督器会自动重启后台服务。持续离线时到「健康」页查看服务状态。")], actions: [{ label: tr("查看健康"), kind: "health" }] } };
+  if (desktopClosed) return { tone: "idle", label: tr("服务在线 · 桌面未打开"), steps, issue: { tone: "idle",
+    title: tr("桥接服务在线，{0} 桌面未打开", (meta(id).name + " " + (meta(id).sub ?? "")).trim()),
+    lines: [sup.closedByUser || sup.state === "closed_by_user" ? tr("桌面由用户关闭，监督器不会自动重新打开。需要投递消息时请打开它。") : tr("桌面没有运行。")] } };
   if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
-  return { tone: "ok", label: "服务在线", steps, issue: null };
+  return { tone: "ok", label: tr("服务在线"), steps, issue: null };
 }
 function diagnoseProbe(id, snap) {
   const row = snap.apps[id], m = meta(id), health = snap.health?.[id];
   const failed = (row.contract?.checks ?? []).filter((check) => !check.ok);
   const steps = [
-    { label: "已安装", s: row.installed ? "done" : "off" },
-    { label: "接口契约", s: !row.installed ? "off" : row.contract?.ok ? "done" : "fail" },
-    { label: "应用运行", s: !row.contract?.ok ? "off" : row.hub ? "done" : "off" },
-    { label: "桥接服务", s: !row.hub ? "off" : row.service?.ok ? "done" : "wait" },
+    { label: tr("已安装"), s: row.installed ? "done" : "off" },
+    { label: tr("接口契约"), s: !row.installed ? "off" : row.contract?.ok ? "done" : "fail" },
+    { label: tr("应用运行"), s: !row.contract?.ok ? "off" : row.hub ? "done" : "off" },
+    { label: tr("桥接服务"), s: !row.hub ? "off" : row.service?.ok ? "done" : "wait" },
   ];
-  if (!row.installed) return { tone: "idle", label: "未安装", steps, issue: { tone: "idle", title: "没有检测到 " + m.name,
-    lines: ["安装后控制台会自动检测。"] } };
-  if (!row.contract?.ok) return { tone: "bad", label: "接口契约不符", steps, issue: { tone: "bad", raw: true,
-    title: m.name + " 的原生接口与适配器不一致",
-    lines: failed.map((check) => "<code>" + esc(check.check) + "</code> " + esc(check.error ?? "未通过")),
-    next: m.name + " 可能已更新。适配器更新前，桥接会拒绝向它投递。" } };
-  if (!row.hub) return { tone: "idle", label: "未运行", steps, issue: { tone: "idle", title: m.name + " 没有在运行",
-    lines: ["打开 " + m.name + " 后，桥接会自动连接到它的 hub。"] } };
-  if (!row.service?.ok) return { tone: "warn", label: "桥接服务未就绪", steps, issue: { tone: "warn", raw: true,
-    title: m.name + " 桥接服务" + ({ initializing: "正在初始化", not_started: "尚未启动", unreachable: "无法连接" }[row.service?.state] ?? "未就绪"),
-    lines: [row.service?.error ? "<code>" + esc(row.service.state ?? "") + "</code> " + esc(row.service.error) : "监督器会自动启动后台服务。"],
-    actions: [{ label: "查看健康", kind: "health" }] } };
+  if (!row.installed) return { tone: "idle", label: tr("未安装"), steps, issue: { tone: "idle", title: tr("没有检测到 {0}", m.name),
+    lines: [tr("安装后控制台会自动检测。")] } };
+  if (!row.contract?.ok) return { tone: "bad", label: tr("接口契约不符"), steps, issue: { tone: "bad", raw: true,
+    title: tr("{0} 的原生接口与适配器不一致", m.name),
+    lines: failed.map((check) => "<code>" + esc(check.check) + "</code> " + esc(check.error ?? tr("未通过"))),
+    next: tr("{0} 可能已更新。适配器更新前，桥接会拒绝向它投递。", m.name) } };
+  if (!row.hub) return { tone: "idle", label: tr("未运行"), steps, issue: { tone: "idle", title: tr("{0} 没有在运行", m.name),
+    lines: [tr("打开 {0} 后，桥接会自动连接到它的 hub。", m.name)] } };
+  if (!row.service?.ok) return { tone: "warn", label: tr("桥接服务未就绪"), steps, issue: { tone: "warn", raw: true,
+    title: tr("{0} 桥接服务{1}", m.name, { initializing: tr("正在初始化"), not_started: tr("尚未启动"), unreachable: tr("无法连接") }[row.service?.state] ?? tr("未就绪")),
+    lines: [row.service?.error ? "<code>" + esc(row.service.state ?? "") + "</code> " + esc(row.service.error) : tr("监督器会自动启动后台服务。")],
+    actions: [{ label: tr("查看健康"), kind: "health" }] } };
   if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
-  return { tone: "ok", label: "已连接", steps, issue: null };
+  return { tone: "ok", label: tr("已连接"), steps, issue: null };
 }
 function version(row) {
   return row?.runningBuild?.packageVersion || row?.installedBuild?.version || "—";
@@ -365,13 +365,13 @@ function issueHtml(id, issue) {
   if (!issue) return "";
   const lines = issue.lines.map((line) => "<p>" + (issue.raw ? line : esc(line)) + "</p>").join("");
   return '<div class="issue ' + esc(issue.tone) + '"><b>' + esc(issue.title) + "</b>" + lines +
-    (issue.next ? '<p class="next">下一步：' + esc(issue.next) + "</p>" : "") +
+    (issue.next ? '<p class="next">' + tr("下一步：{0}", esc(issue.next)) + "</p>" : "") +
     (issue.actions?.length ? '<div class="actions">' + actionButtons(id, issue.actions) + "</div>" : "") + "</div>";
 }
 function capsHtml(id) {
   if (meta(id).kind === "service" || !state.snapshot?.apps?.[id]) return "";
   if (probeGated(id)) return '<div class="caps">' + (state.snapshot.apps[id].contract.checks ?? []).map((check) =>
-    '<span class="cap ' + (check.ok ? "ok" : "failed") + '" title="' + esc(check.error ?? "接口检查通过") + '">' + esc(check.check) + "</span>").join("") + "</div>";
+    '<span class="cap ' + (check.ok ? "ok" : "failed") + '" title="' + esc(check.error ?? tr("接口检查通过")) + '">' + esc(check.check) + "</span>").join("") + "</div>";
   return '<div class="caps">' + capabilityStates(id).map((cap) =>
     '<span class="cap ' + esc(cap.status) + '" title="' + esc(cap.note) + '">' + esc(capLabel(cap.name)) + "</span>").join("") + "</div>";
 }
@@ -395,12 +395,12 @@ function counts() {
 const nodeLabel = (id, name) => name || (id ? id.slice(0, 10) + "…" : "");
 const clip = (value, max) => { const text = String(value ?? ""); return text.length > max ? text.slice(0, max - 1) + "…" : text; };
 const RELAY_PHASES = {
-  not_initialized: { tone: "idle", label: "未入网", sub: "这台机器还没有多机身份" },
-  not_enrolled: { tone: "idle", label: "等待入网", sub: "已生成身份，尚未加入 mesh" },
-  link_stopped: { tone: "bad", label: "链路未运行", sub: "relay-link 没有向路由报告状态" },
-  link_starting: { tone: "warn", label: "链路启动中", sub: "relay-link 正在连接路由" },
-  offline: { tone: "warn", label: "中继离线", sub: "无法连接公网中继，跨机消息停在本机队列" },
-  connected: { tone: "remote", label: "已连接", sub: "经端到端加密中继收发" },
+  not_initialized: { tone: "idle", label: tr("未入网"), sub: tr("这台机器还没有多机身份") },
+  not_enrolled: { tone: "idle", label: tr("等待入网"), sub: tr("已生成身份，尚未加入 mesh") },
+  link_stopped: { tone: "bad", label: tr("链路未运行"), sub: tr("relay-link 没有向路由报告状态") },
+  link_starting: { tone: "warn", label: tr("链路启动中"), sub: tr("relay-link 正在连接路由") },
+  offline: { tone: "warn", label: tr("中继离线"), sub: tr("无法连接公网中继，跨机消息停在本机队列") },
+  connected: { tone: "remote", label: tr("已连接"), sub: tr("经端到端加密中继收发") },
 };
 const relayPhase = () => (state.relay ? RELAY_PHASES[state.relay.phase] ?? { tone: "idle", label: state.relay.phase, sub: "" } : null);
 const joined = () => !!state.relay && !["not_initialized", "not_enrolled"].includes(state.relay.phase);
@@ -409,7 +409,7 @@ const nodeName = (id) => state.relay?.nodes?.find((node) => node.nodeId === id)?
 // A session is "node|app|threadId" (node empty on this machine), the same key the hive uses.
 const sessionKey = (address) => (address?.app && address.app !== "bridge" && address.threadId ? (address.node || "") + "|" + address.app + "|" + address.threadId : "");
 // Ledger scopes by stage, for links into the message ledger.
-const SCOPES = { issue: { label: "需检查", stages: ["unknown", "failed", "interrupted"] }, pending: { label: "在途", stages: PENDING } };
+const SCOPES = { issue: { label: tr("需检查"), stages: ["unknown", "failed", "interrupted"] }, pending: { label: tr("在途"), stages: PENDING } };
 const beltCell = (key) => SCOPES[key];
 const inStage = (row, key) => { const cell = beltCell(key); return !!cell && cell.stages.includes(row.stage) && (key !== "issue" || !row.review); };
 
@@ -419,7 +419,7 @@ const Board = typeof HiveView === "undefined" ? null : HiveView;
 const todayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString(); };
 const dayAgo = () => new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 13);
 const sessionTitle = (address) => (address?.threadId ? state.titles[(address.node ? address.node + "|" : "") + address.app + "|" + address.threadId] ?? "" : "");
-const cellName = (key) => { const [node, app] = String(key).split("|"); return (app ? appName(app) : "这台机器") + (node ? "（" + nodeName(node) + "）" : ""); };
+const cellName = (key) => { const [node, app] = String(key).split("|"); return (app ? appName(app) : tr("这台机器")) + (node ? tr("（{0}）", nodeName(node)) : ""); };
 const rowTitle = (row) => state.previews[row.id] || row.callerId || kinds[row.kind] || row.kind;
 let hiveModel = null, hiveKey = "";
 function hiveSize() {
@@ -443,14 +443,14 @@ function camera(model, size) {
 function cellInfo(model) {
   const info = {};
   for (const cell of model.cells) {
-    if (!cell.app) { info[cell.key] = { on: cell.node ? !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online : true, label: (cell.node ? nodeName(cell.node) : "本机") + "，没有打开的应用" }; continue; }
-    if (cell.node) { info[cell.key] = { on: !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online, label: cellName(cell.key) + "，" + (cell.today || cell.total) + " 条往来" }; continue; }
-    const d = diagnose(cell.app), off = d.tone === "idle" && /未运行|没有运行|未启动/.test(d.label);
-    info[cell.key] = { on: !off, attention: ["warn", "bad"].includes(d.tone), label: appName(cell.app) + "，本机，" + d.label + (cell.issue ? "，" + cell.issue + " 条需检查" : "") };
+    if (!cell.app) { info[cell.key] = { on: cell.node ? !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online : true, label: tr("{0}，没有打开的应用", cell.node ? nodeName(cell.node) : tr("本机")) }; continue; }
+    if (cell.node) { info[cell.key] = { on: !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online, label: tr("{0}，{1} 条往来", cellName(cell.key), cell.today || cell.total) }; continue; }
+    const d = diagnose(cell.app), off = d.tone === "idle" && d.label === tr("未运行");
+    info[cell.key] = { on: !off, attention: ["warn", "bad"].includes(d.tone), label: tr("{0}，本机，{1}{2}", appName(cell.app), d.label, cell.issue ? tr("，{0} 条需检查", cell.issue) : "") };
   }
   return info;
 }
-const linkTitle = (item) => (item.pairs ? item.pairs.map((id) => id.split("~").map(cellName).join(" ⇄ ")).join("；") : item.a ? cellName(item.a) + " ⇄ " + cellName(item.b) : "") + "，今天 " + item.today + " 条";
+const linkTitle = (item) => tr("{0}，今天 {1} 条", item.pairs ? item.pairs.map((id) => id.split("~").map(cellName).join(" ⇄ ")).join(tr("；")) : item.a ? cellName(item.a) + " ⇄ " + cellName(item.b) : "", item.today);
 // The scheme chosen in the console wins over the system's; "system" follows the system.
 const darkScheme = () => (state.scheme ? state.scheme === "dark" : typeof matchMedia !== "function" || matchMedia("(prefers-color-scheme: dark)").matches);
 function boardIcons() {
@@ -475,8 +475,8 @@ function renderHive() {
   svg.innerHTML = out.markup;
   state.level = out.level;
   const waiting = asks().length, busy = model.sessions.filter((s) => s.pending + s.unread > 0).length;
-  $("headline").textContent = state.queueError ? "路由离线，消息暂停流转" : (waiting ? waiting + " 件事等你，" : "") + (busy ? busy + " 个会话在忙" : waiting ? "" : "没有在忙的会话");
-  $("level-hint").textContent = out.level === "far" ? "机器概览 · 放大看应用" : out.level === "near" ? "细节 · 格子里的小六边形是会话" : "滚轮缩放，拖动平移";
+  $("headline").textContent = state.queueError ? tr("路由离线，消息暂停流转") : [waiting && tr("{0} 件事等你", waiting), busy && tr("{0} 个会话在忙", busy)].filter(Boolean).join(tr("，")) || tr("没有在忙的会话");
+  $("level-hint").textContent = out.level === "far" ? tr("机器概览 · 放大看应用") : out.level === "near" ? tr("细节 · 格子里的小六边形是会话") : tr("滚轮缩放，拖动平移");
 }
 const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 function sessionAddress(key) { const [node, app, ...thread] = String(key).split("|"); return { node: node || undefined, app, threadId: thread.join("|") }; }
@@ -544,70 +544,59 @@ function asks() {
   return out;
 }
 function routeText(row) {
-  const side = (address) => { const t = sessionTitle(address); return (address?.app === "bridge" ? "桥接" : appName(address?.app ?? "?")) + (address?.node ? "（" + nodeName(address.node) + "）" : "") + (t ? " · " + t : address?.threadId ? " · " + shortId(address.threadId) : ""); };
+  const side = (address) => { const t = sessionTitle(address); return (address?.app === "bridge" ? tr("桥接") : appName(address?.app ?? "?")) + (address?.node ? tr("（{0}）", nodeName(address.node)) : "") + (t ? " · " + t : address?.threadId ? " · " + shortId(address.threadId) : ""); };
   return side(row.from) + " → " + side(row.to);
 }
 const ASKS_SHOWN = 40;
 function renderAsks() {
   const list = asks();
   $("ask-count").textContent = list.length || "";
-  drawAsks(!list.length ? '<p class="empty">没有等你决定的事。</p>' : list.slice(0, ASKS_SHOWN).map((item) => {
+  drawAsks(!list.length ? '<p class="empty">' + tr("没有等你决定的事。") + "</p>" : list.slice(0, ASKS_SHOWN).map((item) => {
     if (item.type === "check") {
       const r = item.row;
-      return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(rowTitle(r)) + "</b><time>" + esc(ago(r.createdAt)) + "</time></header>" +
-        '<p class="muted small">' + esc(routeText(r)) + " · " + esc(stages[r.stage] ?? r.stage) + "。核对目标会话后记一个结论，不会重发。</p>" +
-        '<div class="ask-actions"><button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_delivered">它已收到</button>' +
-        '<button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_not_delivered">没收到</button>' +
-        '<button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">忽略</button><button class="link" data-id="' + esc(r.id) + '">详情</button></div></article>';
+      return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(rowTitle(r)) + "</b><time>" + esc(ago(r.createdAt)) + '</time></header><p class="muted small">' + tr("{0} · {1}。核对目标会话后记一个结论，不会重发。", esc(routeText(r)), esc(stages[r.stage] ?? r.stage)) + '</p><div class="ask-actions"><button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_delivered">' + tr("它已收到") + '</button><button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_not_delivered">' + tr("没收到") + '</button><button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">' + tr("忽略") + '</button><button class="link" data-id="' + esc(r.id) + '">' + tr("详情") + "</button></div></article>";
     }
     if (item.type === "waiting") return waitingCard(item.w);
     if (item.type === "remote-decision" || item.type === "remote-check") return remoteCard(item);
-    if (item.type === "app") return '<article class="ask"><header><span class="sev ' + item.d.tone + '"></span><b>' + esc(appName(item.id) + "：" + (item.d.issue?.title ?? item.d.label)) + "</b></header>" +
-      '<p class="muted small">' + esc(item.d.issue?.next ?? "") + '</p><div class="ask-actions">' + (item.d.issue?.actions?.[0] ? actionButtons(item.id, [{ ...item.d.issue.actions[0], primary: false }]) : "") +
-      '<button class="link" data-cell="|' + esc(item.id) + '">在蜂巢盘里看</button></div></article>';
-    return '<article class="ask"><header><span class="sev bad"></span><b>消息路由不可用</b></header><p class="muted small">' + esc(state.queueError) + "</p></article>";
-  }).join("") + (list.length > ASKS_SHOWN ? '<p class="muted small">还有 ' + (list.length - ASKS_SHOWN) + " 件，处理完上面的会接着显示。</p>" : ""));
+    if (item.type === "app") return '<article class="ask"><header><span class="sev ' + item.d.tone + '"></span><b>' + esc(tr("{0}：{1}", appName(item.id), item.d.issue?.title ?? item.d.label)) + '</b></header><p class="muted small">' + esc(item.d.issue?.next ?? "") + '</p><div class="ask-actions">' + (item.d.issue?.actions?.[0] ? actionButtons(item.id, [{ ...item.d.issue.actions[0], primary: false }]) : "") + '<button class="link" data-cell="|' + esc(item.id) + '">' + tr("在蜂巢盘里看") + "</button></div></article>";
+    return '<article class="ask"><header><span class="sev bad"></span><b>' + tr("消息路由不可用") + '</b></header><p class="muted small">' + esc(state.queueError) + "</p></article>";
+  }).join("") + (list.length > ASKS_SHOWN ? '<p class="muted small">' + tr("还有 {0} 件，处理完上面的会接着显示。", list.length - ASKS_SHOWN) + "</p>" : ""));
 }
 // A chat that waits for its person: folded, the question; opened, every option and the answer.
-const WAITING_TEXT = { input: "在等你回答", approval: "在等你批准" };
+const WAITING_TEXT = { input: tr("在等你回答"), approval: tr("在等你批准") };
 // Another machine's long-unanswered decision or message to check, from the state it sends. Shown
 // only: the decision is answered by the chat it asks, the message is checked on that machine's console.
 function remoteCard(item) {
-  const r = item.r, where = (r.node?.name || shortId(r.node?.id ?? "")) + " 上";
+  const r = item.r, where = tr("{0} 上", r.node?.name || shortId(r.node?.id ?? ""));
   const side = (address) => (address?.app ? appName(address.app) : "?");
   const route = side(r.from) + " → " + side(r.to);
   const when = r.askedAt ?? r.at;
   const time = when ? "<time>" + esc(ago(when)) + "</time>" : "";
   if (item.type === "remote-decision") {
     const options = r.options?.length ? '<ol class="muted small">' + r.options.map((o) => "<li>" + esc(o) + "</li>").join("") + "</ol>" : "";
-    return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(where + "：" + route + " 的决策久未回答") + "</b>" + time + "</header>" +
-      (r.protected ? '<p class="muted small">受保护的会话，不显示问题。</p>' : r.question ? '<p class="small">' + esc(r.question) + "</p>" : "") + options +
-      '<p class="muted small">这是会话之间的决策，由 ' + esc(side(r.to)) + " 那个会话回答；超过 30 分钟没有回答，看看它是不是卡住了。控制台只显示。</p></article>";
+    return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(tr("{0}：{1} 的决策久未回答", where, route)) + "</b>" + time + "</header>" + (r.protected ? '<p class="muted small">' + tr("受保护的会话，不显示问题。") + "</p>" : r.question ? '<p class="small">' + esc(r.question) + "</p>" : "") + options + '<p class="muted small">' + tr("这是会话之间的决策，由 {0} 那个会话回答；超过 30 分钟没有回答，看看它是不是卡住了。控制台只显示。", esc(side(r.to))) + "</p></article>";
   }
-  return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(where + "：" + route + " · " + (stages[r.stage] ?? r.stage ?? "需检查")) + "</b>" + time + "</header>" +
-    (r.error ? '<p class="muted small">' + esc(r.error) + "</p>" : "") +
-    '<p class="muted small">请在 ' + esc(r.node?.name || "那台机器") + " 的控制台核对并记结论。</p></article>";
+  return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(tr("{0}：{1} · {2}", where, route, stages[r.stage] ?? r.stage ?? tr("需检查"))) + "</b>" + time + "</header>" + (r.error ? '<p class="muted small">' + esc(r.error) + "</p>" : "") + '<p class="muted small">' + tr("请在 {0} 的控制台核对并记结论。", esc(r.node?.name || tr("那台机器"))) + "</p></article>";
 }
 function waitingCard(w) {
   const a = w.awaiting, name = w.title || shortId(w.threadId), key = AnswerCard.keyOf(w), open = state.askOpen.has(key);
-  const what = a.question ?? (a.kind === "approval" ? [a.tool, a.detail].filter(Boolean).join("：") || (a.prompt ? "应用内确认（" + a.prompt + "）" : "") : "");
+  const what = a.question ?? (a.kind === "approval" ? [a.tool, a.detail].filter(Boolean).join(tr("：")) || (a.prompt ? tr("应用内确认（{0}）", a.prompt) : "") : "");
   // w.node: a chat on another machine, from the state that machine sends.
   const machine = w.node ? '<span class="ask-tag">' + esc(w.node.name || shortId(w.node.id)) + "</span>" : "";
   const time = w.updatedAt ? "<time>" + esc(ago(typeof w.updatedAt === "number" ? new Date(w.updatedAt < 1e12 ? w.updatedAt * 1000 : w.updatedAt).toISOString() : w.updatedAt)) + "</time>" : "";
   const src = boardIcons()[w.app];
-  const links = (OPENS_CHAT.has(w.app) && !w.node ? '<button class="ask-chip" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
-    '<button class="ask-chip" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button>';
+  const links = (OPENS_CHAT.has(w.app) && !w.node ? '<button class="ask-chip" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">' + tr("打开这个会话") + "</button>" : "") + '<button class="ask-chip" data-copy-text="' + esc(w.threadId) + '">' + tr("复制会话 ID") + "</button>";
   return '<article class="ask wait' + (open ? " open" : "") + '" data-ask="' + esc(key) + '"><button class="ask-toggle" data-ask-toggle aria-expanded="' + open + '">' +
     '<span class="ask-icon" aria-hidden="true">' + (src ? '<img src="' + esc(src) + '" alt="">' : esc(appName(w.app).slice(0, 1))) + "</span><b>" + esc(appName(w.app)) + "</b>" + machine +
     '<span class="ask-state">' + WAITING_TEXT[a.kind] + '</span><span class="ask-title">' + esc(name) + "</span>" + time + '<i class="chevron" aria-hidden="true"></i></button>' +
     (open ? '<div class="ask-body">' + AnswerCard.body(w, state.askView.get(key), state.askDraft, esc) + "</div>" : what ? '<p class="ask-summary' + (a.kind === "approval" ? " code" : "") + '">' + esc(what) + "</p>" : "") +
-    '<div class="ask-actions ask-foot">' + links + (open ? "" : '<button class="primary soft" data-ask-toggle>' + (a.kind === "approval" ? "查看并批准" : "查看并回答") + "</button>") + "</div></article>";
+    '<div class="ask-actions ask-foot">' + links + (open ? "" : '<button class="primary soft" data-ask-toggle>' + (a.kind === "approval" ? tr("查看并批准") : tr("查看并回答")) + "</button>") + "</div></article>";
 }
 
 /* Answering a waiting chat (docs/multi-node-relay.md §11.7) */
 const askRow = (key) => state.waiting.find((w) => w.awaiting && AnswerCard.keyOf(w) === key);
 const bridgeAnswers = async (action, input) => {
-  if (typeof window.bridge.answers !== "function") return { error: { code: "SHELL_TOO_OLD", message: "控制台程序需要更新" } };
+  if (typeof window.bridge.answers !== "function") return { error: { code: "SHELL_TOO_OLD", message: tr("控制台程序需要更新") } };
   try { return (await window.bridge.answers(action, input)) ?? {}; } catch (error) { return { error: { code: "ERROR", message: error.message } }; }
 };
 const askTarget = (w) => ({ app: w.app, threadId: w.threadId, ...(w.node ? { node: w.node.id } : {}) });
@@ -630,17 +619,17 @@ function toggleAsk(key) {
 async function submitAsk(key, request, answer) {
   const w = askRow(key), view = state.askView.get(key);
   if (!w || !request || !answer || view?.busy) return;
-  askView(key, { busy: true, note: "正在提交…" });
+  askView(key, { busy: true, note: tr("正在提交…") });
   const result = await bridgeAnswers("answer", { ...askTarget(w), requestId: request.requestId, digest: request.digest, answer });
   if (!result.error) {
     state.askDraft.delete(AnswerCard.draftKey(w, request));
     state.askView.delete(key);
     // Several requests can wait in one chat: look again before the card goes.
     const left = request.requestId === "closing" ? {} : await bridgeAnswers("read", askTarget(w));
-    if (left.requests?.length) return askView(key, { requests: left.requests, note: "已提交。这个会话还有下一个要回答的。" });
+    if (left.requests?.length) return askView(key, { requests: left.requests, note: tr("已提交。这个会话还有下一个要回答的。") });
     state.askOpen.delete(key);
     state.askDone.set(key, { signature: AnswerCard.signature(w), until: Date.now() + 30 * 1000 });
-    toast("已提交，会话会继续。");
+    toast(tr("已提交，会话会继续。"));
     render();
     return void loadWaiting();
   }
@@ -705,12 +694,12 @@ function renderDoing() {
   const model = buildHive(), list = (model?.sessions ?? []).filter(active).sort((p, q) => q.last.localeCompare(p.last));
   $("doing-count").textContent = list.length || "";
   const icons = boardIcons();
-  $("doing").innerHTML = !list.length ? '<p class="empty">现在没有在途、未读或需检查的会话。</p>' : list.slice(0, 30).map((s) => {
-    const what = [s.pending && s.pending + " 条在途", s.unread && s.unread + " 条未读", s.issue && s.issue + " 条需检查"].filter(Boolean).join(" · ");
+  $("doing").innerHTML = !list.length ? '<p class="empty">' + tr("现在没有在途、未读或需检查的会话。") + "</p>" : list.slice(0, 30).map((s) => {
+    const what = [s.pending && tr("{0} 条在途", s.pending), s.unread && tr("{0} 条未读", s.unread), s.issue && tr("{0} 条需检查", s.issue)].filter(Boolean).join(" · ");
     const stale = s.pending && Date.now() - Date.parse(s.last) > 10 * 60 * 1000;
     return '<button class="doing' + (s.issue ? " wait" : "") + '" data-session="' + esc(s.key) + '">' + avatar(s.app, icons) +
-      '<span class="doing-text"><b>' + esc(s.title || shortId(s.threadId)) + '</b><small>' + esc(appName(s.app) + (s.node ? "（" + nodeName(s.node) + "）" : "") + " · " + what) + "</small></span>" +
-      '<time class="' + (stale ? "stale" : "") + '">' + esc(stale ? Math.round((Date.now() - Date.parse(s.last)) / 60000) + " 分钟没动静" : ago(s.last)) + "</time></button>";
+      '<span class="doing-text"><b>' + esc(s.title || shortId(s.threadId)) + '</b><small>' + esc(appName(s.app) + (s.node ? tr("（{0}）", nodeName(s.node)) : "") + " · " + what) + "</small></span>" +
+      '<time class="' + (stale ? "stale" : "") + '">' + esc(stale ? tr("{0} 分钟没动静", Math.round((Date.now() - Date.parse(s.last)) / 60000)) : ago(s.last)) + "</time></button>";
   }).join("");
 }
 const active = (s) => s.pending + s.unread + s.issue > 0;
@@ -728,9 +717,9 @@ function feedRows() {
 }
 function renderFeed() {
   const rows = feedRows().slice(0, 40);
-  $("feed-scope").textContent = !state.sel ? "全部" : state.sel.type === "cell" ? "只看 " + cellName(state.sel.key) : state.sel.type === "machine" ? "只看 " + (buildHive()?.machines.find((m) => m.id === state.sel.id)?.name ?? "这台机器")
-    : state.sel.type === "session" ? "只看这个会话" : state.sel.type === "message" ? "全部" : "只看这一对";
-  $("feed").innerHTML = !rows.length ? '<p class="empty">' + (state.queueError ? "队列暂不可用" : "还没有消息") + "</p>" : rows.map((r) => {
+  $("feed-scope").textContent = !state.sel ? tr("全部") : state.sel.type === "cell" ? tr("只看 {0}", cellName(state.sel.key)) : state.sel.type === "machine" ? tr("只看 {0}", buildHive()?.machines.find((m) => m.id === state.sel.id)?.name ?? tr("这台机器"))
+    : state.sel.type === "session" ? tr("只看这个会话") : state.sel.type === "message" ? tr("全部") : tr("只看这一对");
+  $("feed").innerHTML = !rows.length ? '<p class="empty">' + (state.queueError ? tr("队列暂不可用") : tr("还没有消息")) + "</p>" : rows.map((r) => {
     const tone = r.review ? "idle" : stageTone(r.stage);
     return '<button class="feed-item ' + tone + (state.sel?.type === "message" && state.sel.id === r.id ? " sel" : "") + '" data-id="' + esc(r.id) + '"><i class="bar"></i><span class="feed-text"><b>' + esc(rowTitle(r)) + "</b><small>" + esc(routeText(r)) + "</small></span>" +
       '<span class="feed-side">' + stagePill(r) + "<time>" + esc(ago(r.createdAt)) + "</time></span></button>";
@@ -762,27 +751,27 @@ function renderMessages() {
   $("cross-count").textContent = c.cross;
   const q = $("search").value.trim().toLowerCase();
   const scope = state.scope?.stage;
-  $("scope-chips").innerHTML = scope ? '<button class="toggle-chip" data-unscope aria-pressed="true">阶段：' + esc(beltCell(scope)?.label ?? scope) + " ×</button>" : "";
+  $("scope-chips").innerHTML = scope ? '<button class="toggle-chip" data-unscope aria-pressed="true">' + tr("阶段：{0} ×", esc(beltCell(scope)?.label ?? scope)) + "</button>" : "";
   const filtered = state.rows.filter((r) => (!state.filter || queueGroup(r) === state.filter) && (!state.crossOnly || r.crossNode) && (!scope || inStage(r, scope)) && (!q || JSON.stringify(r).toLowerCase().includes(q)));
   const size = 20;
   state.index = Math.min(state.index, Math.max(0, Math.ceil(filtered.length / size) - 1));
   const start = state.index * size;
   $("rows").innerHTML = filtered.slice(start, start + size).map(rowHtml).join("") ||
-    '<tr><td colspan="5" class="empty">' + (state.queueError ? "队列暂不可用" : state.crossOnly && !c.cross ? "还没有跨机消息" : "没有匹配的消息") + "</td></tr>";
-  $("range").textContent = filtered.length ? start + 1 + "–" + Math.min(start + size, filtered.length) + " / " + filtered.length + " 条" : "0 条";
+    '<tr><td colspan="5" class="empty">' + (state.queueError ? tr("队列暂不可用") : state.crossOnly && !c.cross ? tr("还没有跨机消息") : tr("没有匹配的消息")) + "</td></tr>";
+  $("range").textContent = filtered.length ? tr("{0}–{1} / {2} 条", start + 1, Math.min(start + size, filtered.length), filtered.length) : tr("0 条");
   $("prev").disabled = start === 0;
   $("next").disabled = start + size >= filtered.length;
 }
 // quiet: say nothing unless some MCP process runs older code and needs a reload.
 function workerSummary(id, quiet = false) {
   const snap = state.snapshot ?? {}, workers = (snap.workers ?? []).filter((w) => w.app === id);
-  if (snap.unverifiedWorkerApps?.includes(id)) return quiet ? "" : '<div class="workers">暂时无法核验 MCP 进程，请刷新后再查看。</div>';
-  if (!workers.length) return quiet ? "" : '<div class="workers">暂无已核实的 MCP 进程</div>';
+  if (snap.unverifiedWorkerApps?.includes(id)) return quiet ? "" : '<div class="workers">' + tr("暂时无法核验 MCP 进程，请刷新后再查看。") + "</div>";
+  if (!workers.length) return quiet ? "" : '<div class="workers">' + tr("暂无已核实的 MCP 进程") + "</div>";
   const stale = workers.filter((w) => w.revision && w.revision !== snap.installedRevision).length;
   if (quiet && !stale) return "";
-  const rows = workers.map((w) => "<li>" + esc(w.threadId || "进程 " + w.pid) + " · " + (!w.revision ? "版本未知" : w.revision === snap.installedRevision ? "当前版本" : "建议重载") + "</li>");
-  const hint = id === "claude" ? "空闲时可重连指定会话。" : "在空闲且无受保护会话时全局重载。";
-  return '<details class="workers"><summary>MCP 进程 ' + workers.length + " 个，" + stale + " 个建议重载</summary><ul>" + rows.join("") + "</ul>" + hint + "</details>";
+  const rows = workers.map((w) => "<li>" + esc(w.threadId || tr("进程 {0}", w.pid)) + " · " + (!w.revision ? tr("版本未知") : w.revision === snap.installedRevision ? tr("当前版本") : tr("建议重载")) + "</li>");
+  const hint = id === "claude" ? tr("空闲时可重连指定会话。") : tr("在空闲且无受保护会话时全局重载。");
+  return '<details class="workers"><summary>' + tr("MCP 进程 {0} 个，{1} 个建议重载", workers.length, stale) + "</summary><ul>" + rows.join("") + "</ul>" + hint + "</details>";
 }
 function renderCompat() {
   const snap = state.snapshot ?? {}, ids = Object.keys(snap.apps ?? {}).filter((id) => !probeGated(id));
@@ -792,14 +781,13 @@ function renderCompat() {
     const row = snap.apps[id] ?? {}, d = diagnose(id), cert = snap.certifications?.[id];
     const button = (action, title) => '<button data-kind="' + action + '" data-app="' + esc(id) + '" class="secondary"' + (locked() ? " disabled" : "") + ">" + title + "</button>";
     // One line for the package in use; the rest only when something needs doing.
-    const line = row.profileId ? '<p class="package-line"><span>适配包</span><code title="' + esc(row.profileId) + '">' + esc(row.profileId) + "</code>" +
-      "</p>" : "";
+    const line = row.profileId ? '<p class="package-line"><span>' + tr("适配包") + '</span><code title="' + esc(row.profileId) + '">' + esc(row.profileId) + "</code></p>" : "";
     return '<article class="app-card compat-card ' + d.tone + '" data-card="' + esc(id) + '"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + esc(version(row)) + "</small></div>" + badge(d.tone, d.label) + "</div>" +
       line + issueHtml(id, d.issue) + workerSummary(id, true) + capsHtml(id) +
-      (cert?.cleanup?.manualCleanupRequired ? '<p class="workers">最近验收的测试会话未自动归档（' + esc(cert.cleanup.hint || "当前构建未验证归档能力或归档跳过") + "），请手动归档清理：<code>" + esc((cert.cleanup.threadIds ?? []).join(", ")) + "</code></p>" : "") +
+      (cert?.cleanup?.manualCleanupRequired ? '<p class="workers">' + tr("最近验收的测试会话未自动归档（{0}），请手动归档清理：", esc(cert.cleanup.hint || tr("当前构建未验证归档能力或归档跳过"))) + "<code>" + esc((cert.cleanup.threadIds ?? []).join(", ")) + "</code></p>" : "") +
       "</article>";
-  }).join("") + gated.map((id) => appCard(id).replace("</article>", '<p class="workers">' + esc(appName(id)) + " 不使用适配包：每次连接前实时探测原生接口契约，上方列出各项检查。</p></article>")).join("") ||
-    '<p class="empty">没有检测到桌面应用</p>';
+  }).join("") + gated.map((id) => appCard(id).replace("</article>", '<p class="workers">' + tr("{0} 不使用适配包：每次连接前实时探测原生接口契约，上方列出各项检查。", esc(appName(id))) + "</p></article>")).join("") ||
+    '<p class="empty">' + tr("没有检测到桌面应用") + "</p>";
   for (const id of openWorkers) $("packages").querySelector('[data-card="' + id + '"] details.workers')?.setAttribute("open", "");
 }
 function renderHealth() {
@@ -807,36 +795,30 @@ function renderHealth() {
   $("app-grid").innerHTML = appIds().map(appCard).join("");
   const services = serviceStates(sup), unhealthy = services.unhealthy;
   $("supervisor").innerHTML =
-    '<div class="headline ' + (!sup ? "bad" : unhealthy ? "warn" : "ok") + '"><span class="glyph">' + icon(!sup || unhealthy ? "alert" : "check") + "</span><div><b>" +
-    (!sup ? "监督器不可用" : unhealthy ? unhealthy + " 个后台服务不在正常状态" : "后台服务运行正常") + "</b><small>" +
-    (sup ? "监督器启动于 " + time(sup.startedAt) + "，最近巡检 " + ago(sup.lastTickAt) + (sup.paused ? " · 已暂停" : "") + (services.idle ? " · " + services.idle + " 个服务在等应用打开" : "") : "无法读取监督器状态") + "</small></div></div>" +
-    '<div class="kpi"><span>后台服务</span><b>' + services.healthy + "<small> / " + services.due + " 正常</small></b></div>" +
-    '<div class="kpi"><span>累计自动恢复</span><b>' + (sup?.recoveries ?? "—") + "</b></div>" +
-    '<div class="kpi"><span>消息路由</span><b>' + (state.queueError ? "离线" : "在线") + "</b></div>";
+    '<div class="headline ' + (!sup ? "bad" : unhealthy ? "warn" : "ok") + '"><span class="glyph">' + icon(!sup || unhealthy ? "alert" : "check") + "</span><div><b>" + (!sup ? tr("监督器不可用") : unhealthy ? tr("{0} 个后台服务不在正常状态", unhealthy) : tr("后台服务运行正常")) + "</b><small>" + (sup ? tr("监督器启动于 {0}，最近巡检 {1}{2}{3}", time(sup.startedAt), ago(sup.lastTickAt), sup.paused ? " " + tr("· 已暂停") : "", services.idle ? " " + tr("· {0} 个服务在等应用打开", services.idle) : "") : tr("无法读取监督器状态")) + '</small></div></div><div class="kpi"><span>' + tr("后台服务") + "</span><b>" + services.healthy + "<small> " + tr("/ {0} 正常", services.due) + '</small></b></div><div class="kpi"><span>' + tr("累计自动恢复") + "</span><b>" + (sup?.recoveries ?? "—") + '</b></div><div class="kpi"><span>' + tr("消息路由") + "</span><b>" + (state.queueError ? tr("离线") : tr("在线")) + "</b></div>";
   $("services").innerHTML = services.rows.map(([name, s]) => {
-    const [label, tone] = SERVICE_STATES[s.state] ?? [s.state ?? "未知", "idle"];
+    const [label, tone] = SERVICE_STATES[s.state] ?? [s.state ?? tr("未知"), "idle"];
     return "<tr><td><b>" + esc(SERVICES[name] ?? name) + '</b> <span class="uid">' + esc(name) + "</span></td><td>" + badge(tone, label) + '</td><td class="mono">' + esc(s.pid ?? "—") + "</td><td>" + esc(s.restarts ?? 0) + '</td><td class="err">' + esc(s.lastError ?? "") + "</td></tr>";
-  }).join("") || '<tr><td colspan="5" class="empty">没有服务数据</td></tr>';
+  }).join("") || '<tr><td colspan="5" class="empty">' + tr("没有服务数据") + "</td></tr>";
   const ids = appIds().filter((id) => snap.health?.[id] || ORDER.includes(id));
   $("probes").innerHTML = ids.map((id) => {
     const h = snap.health?.[id];
-    if (!h) return '<article class="app-card idle"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>尚无探测记录</small></div>" + badge("idle", "无数据") + "</div></article>";
+    if (!h) return '<article class="app-card idle"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + tr("尚无探测记录") + "</small></div>" + badge("idle", tr("无数据")) + "</div></article>";
     const stale = !fresh(h) || h.status === "stale";
     const tone = stale ? "idle" : { healthy: "ok", degraded: "warn", unhealthy: "bad", paused: "idle" }[h.status] ?? "info";
-    const statusText = { healthy: "健康", degraded: "降级", unhealthy: "故障", checking: "检查中", stale: "待刷新", paused: "窗口已关闭" }[h.status] ?? h.status;
-    const label = stale && h.status !== "stale" ? "过期 · " + statusText : statusText;
+    const statusText = { healthy: tr("正常"), degraded: tr("降级"), unhealthy: tr("故障"), checking: tr("检查中"), stale: tr("待刷新"), paused: tr("窗口已关闭") }[h.status] ?? h.status;
+    const label = stale && h.status !== "stale" ? tr("过期 · {0}", statusText) : statusText;
     const stepRows = (h.steps ?? []).map((step) => {
       const pct = step.timeoutMs ? Math.min(100, (step.elapsedMs / step.timeoutMs) * 100) : 0;
       return '<div class="probe-step"><span>' + esc(STEP_NAMES[step.step] ?? step.step) + '</span><span class="bar' + (step.ok ? "" : " bad") + '"><i data-w="' + pct.toFixed(1) + '"></i></span><span>' + esc(step.elapsedMs) + " ms" + (step.ok ? "" : " ✕") + "</span></div>";
     }).join("");
     const issue = h.status === "healthy" ? null
-      : h.status === "stale" && !h.failedStep ? { tone: "idle", title: "探测样本已超过 15 分钟",
-          lines: [esc(h.repair || "探测只在会话调用 bridge_health 时按需运行，旧样本不代表当前故障。")] }
-      : { tone: stale ? "idle" : tone, title: (stale ? "上次结果：" : "") + (STEP_NAMES[h.failedStep] ?? h.failedStep ?? "探测") + " 失败" + (h.consecutiveFailures ? "（连续 " + h.consecutiveFailures + " 次）" : ""),
+      : h.status === "stale" && !h.failedStep ? { tone: "idle", title: tr("探测样本已超过 15 分钟"),
+          lines: [esc(h.repair || tr("探测只在会话调用 bridge_health 时按需运行，旧样本不代表当前故障。"))] }
+      : { tone: stale ? "idle" : tone, title: tr("{0} 失败{1}", (stale ? tr("上次结果：") : "") + (STEP_NAMES[h.failedStep] ?? h.failedStep ?? tr("探测")), h.consecutiveFailures ? tr("（连续 {0} 次）", h.consecutiveFailures) : ""),
           lines: [(h.errorCode ? "<code>" + esc(h.errorCode) + "</code> " : "") + esc(h.error ?? ""), h.repair ? esc(h.repair) : "",
-            stale ? "这是 " + esc(ago(h.checkedAt)) + "的结果，不代表当前状态。探测只在会话调用 bridge_health 时运行。" : ""].filter(Boolean), raw: true };
-    return '<article class="app-card ' + tone + '"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + esc(ago(h.checkedAt)) + " · 共 " + esc(h.elapsedMs ?? "—") + " ms</small></div>" + badge(tone, label) + "</div>" +
-      '<div class="probe-steps">' + stepRows + "</div>" + issueHtml(id, issue) + "</article>";
+            stale ? tr("这是 {0}的结果，不代表当前状态。探测只在会话调用 bridge_health 时运行。", esc(ago(h.checkedAt))) : ""].filter(Boolean), raw: true };
+    return '<article class="app-card ' + tone + '"><div class="app-head">' + monogram(id) + '<div class="names"><b>' + esc(appName(id)) + "</b><small>" + tr("{0} · 共 {1} ms", esc(ago(h.checkedAt)), esc(h.elapsedMs ?? "—")) + "</small></div>" + badge(tone, label) + '</div><div class="probe-steps">' + stepRows + "</div>" + issueHtml(id, issue) + "</article>";
   }).join("");
 }
 /* ---------- MCP + skill setup ---------- */
@@ -848,29 +830,29 @@ const tilde = (file) => {
 };
 const pathCode = (file) => '<code title="' + esc(file) + '">' + esc(tilde(file)) + "</code>";
 const MCP_STATES = {
-  current: ["已是当前版本", "ok"], outdated: ["需要更新", "warn"], missing: ["未配置", "warn"], unreadable: ["无法读取", "bad"],
-  "not-installed": ["插件未安装", "idle"], "not-applicable": ["不适用", "idle"],
+  current: [tr("已是当前版本"), "ok"], outdated: [tr("需要更新"), "warn"], missing: [tr("未配置"), "warn"], unreadable: [tr("无法读取"), "bad"],
+  "not-installed": [tr("插件未安装"), "idle"], "not-applicable": [tr("不适用"), "idle"],
 };
 const SKILL_STATES = {
-  current: ["已是当前版本", "ok"], outdated: ["需要更新", "warn"], missing: ["未安装", "warn"], modified: ["被改动", "warn"], unmanaged: ["同名 skill 非本项目", "bad"],
+  current: [tr("已是当前版本"), "ok"], outdated: [tr("需要更新"), "warn"], missing: [tr("未安装"), "warn"], modified: [tr("被改动"), "warn"], unmanaged: [tr("同名 skill 非本项目"), "bad"],
 };
-const SKILL_TARGETS = { claude: "~/.claude/skills", agents: "~/.agents/skills（Codex 与 DeepSeek 共用）", antigravity: "Antigravity 插件 skills/" };
+const SKILL_TARGETS = { claude: "~/.claude/skills", agents: tr("~/.agents/skills（Codex 与 DeepSeek 共用）"), antigravity: tr("Antigravity 插件 skills/") };
 const CHANGE_TITLES = {
-  "mcp-config": (c) => appName(c.app) + " MCP 配置",
-  "cc-switch": () => "cc-switch 登记",
-  "antigravity-plugin": () => "Antigravity 插件（MCP 与 skill）",
-  "deepseek-plugin": () => "DeepSeek Harness 插件（桥接工具）",
+  "mcp-config": (c) => tr("{0} MCP 配置", appName(c.app)),
+  "cc-switch": () => tr("cc-switch 登记"),
+  "antigravity-plugin": () => tr("Antigravity 插件（MCP 与 skill）"),
+  "deepseek-plugin": () => tr("DeepSeek Harness 插件（桥接工具）"),
   skill: (c) => "desktop-bridge skill · " + (SKILL_TARGETS[c.target] ?? c.target),
 };
 function setupPending(plan) {
   return (plan?.changes ?? []).length;
 }
 function versionCell(states, row, configured, current) {
-  const [label, tone] = states[row?.state] ?? [row?.state ?? "未知", "idle"];
-  const pending = row?.pending && row.state === "current" ? badge("warn", "路径待更新") : "";
+  const [label, tone] = states[row?.state] ?? [row?.state ?? tr("未知"), "idle"];
+  const pending = row?.pending && row.state === "current" ? badge("warn", tr("路径待更新")) : "";
   const versions = configured || row?.state === "outdated" || row?.state === "current"
     ? '<div class="setup-versions"><code>' + esc(short(configured)) + "</code> → <code>" + esc(short(current)) + "</code></div>" : "";
-  return badge(tone, label) + pending + (row?.ccSwitchPending ? badge("warn", "cc-switch 待同步") : "") + versions +
+  return badge(tone, label) + pending + (row?.ccSwitchPending ? badge("warn", tr("cc-switch 待同步")) : "") + versions +
     (row?.error ? '<div class="err">' + esc(row.error) + "</div>" : "") + (row?.note ? '<div class="muted small">' + esc(row.note) + "</div>" : "");
 }
 function diffHtml(diff) {
@@ -884,7 +866,7 @@ function changeHtml(change) {
   const title = (CHANGE_TITLES[change.kind] ?? (() => change.kind))(change);
   let body = "";
   if (change.kind === "skill") {
-    body = '<p class="muted small">' + esc({ create: "新建", "backup-and-replace": "备份后替换" }[change.action] ?? change.action) + " · " +
+    body = '<p class="muted small">' + esc({ create: tr("新建"), "backup-and-replace": tr("备份后替换") }[change.action] ?? change.action) + " · " +
       esc(SKILL_STATES[change.state]?.[0] ?? change.state) + " · <code>" + esc(short(change.installedRevision)) + "</code> → <code>" + esc(short(change.revision)) + "</code><br>" + pathCode(change.path) + "</p>";
   } else {
     body = (change.summary ? '<p class="muted small">' + esc(change.summary) + "</p>" : "") + diffHtml(change.diff);
@@ -895,18 +877,13 @@ function renderSetup() {
   const plan = state.setup;
   const pending = setupPending(plan), errorsList = plan?.errors ?? [];
   const tone = state.setupError || errorsList.length ? "bad" : !plan ? "idle" : pending ? "warn" : "ok";
-  const title = state.setupError ? "无法检查接入配置" : !plan ? (state.setupLoading ? "正在检查接入配置…" : "尚未检查") :
-    errorsList.length ? "有配置无法自动处理" : pending ? pending + " 项待安装或更新" : "MCP 配置与 skill 均为当前版本";
+  const title = state.setupError ? tr("无法检查接入配置") : !plan ? (state.setupLoading ? tr("正在检查接入配置…") : tr("尚未检查")) :
+    errorsList.length ? tr("有配置无法自动处理") : pending ? tr("{0} 项待安装或更新", pending) : tr("MCP 配置与 skill 均为当前版本");
   const apps = plan ? Object.values(plan.apps) : [];
   const mcpCurrent = apps.filter((a) => a.mcp.state === "current" && !a.mcp.pending).length, mcpTotal = apps.filter((a) => !["not-applicable", "not-installed"].includes(a.mcp.state)).length;
   const skillCurrent = apps.filter((a) => a.skill.state === "current").length;
   $("setup-summary").innerHTML =
-    '<div class="headline ' + tone + '"><span class="glyph">' + icon(tone === "ok" ? "check" : tone === "idle" ? "minus" : "alert") + "</span><div><b>" + esc(title) + "</b><small>" +
-    esc(state.setupError || (plan ? "检查于 " + time(plan.checkedAt) : "打开本页时检查")) + "</small></div></div>" +
-    '<div class="kpi"><span>当前客户端版本</span><b class="mono">' + esc(short(plan?.clientRevision)) + "</b></div>" +
-    '<div class="kpi"><span>当前 skill 版本</span><b class="mono">' + esc(short(plan?.skillRevision)) + "</b></div>" +
-    '<div class="kpi' + (plan && (mcpCurrent < mcpTotal || skillCurrent < apps.length) ? " warn" : "") + '"><span>已是当前版本</span><b>' +
-    (plan ? mcpCurrent + "<small> / " + mcpTotal + " MCP</small> · " + skillCurrent + "<small> / " + apps.length + " skill</small>" : "—") + "</b></div>";
+    '<div class="headline ' + tone + '"><span class="glyph">' + icon(tone === "ok" ? "check" : tone === "idle" ? "minus" : "alert") + "</span><div><b>" + esc(title) + "</b><small>" + esc(state.setupError || (plan ? tr("检查于 {0}", time(plan.checkedAt)) : tr("打开本页时检查"))) + '</small></div></div><div class="kpi"><span>' + tr("当前客户端版本") + '</span><b class="mono">' + esc(short(plan?.clientRevision)) + '</b></div><div class="kpi"><span>' + tr("当前 skill 版本") + '</span><b class="mono">' + esc(short(plan?.skillRevision)) + '</b></div><div class="kpi' + (plan && (mcpCurrent < mcpTotal || skillCurrent < apps.length) ? " warn" : "") + '"><span>' + tr("已是当前版本") + "</span><b>" + (plan ? mcpCurrent + "<small> / " + mcpTotal + " MCP</small> · " + skillCurrent + "<small> / " + apps.length + " skill</small>" : "—") + "</b></div>";
   const order = ORDER.filter((id) => plan?.apps?.[id]);
   $("setup-rows").innerHTML = order.map((id) => {
     const row = plan.apps[id];
@@ -915,11 +892,11 @@ function renderSetup() {
     return "<tr><td>" + monogram(id) + " <b>" + esc(appName(id)) + "</b></td><td>" + versionCell(MCP_STATES, row.mcp, row.mcp.configuredRevision, row.mcp.currentRevision) +
       "</td><td>" + versionCell(SKILL_STATES, skillVersions, row.skill.installedRevision, row.skill.revision) +
       (row.skill.action === "skip" ? '<div class="muted small">' + esc(row.skill.reason ?? "") + "</div>" : "") + '</td><td class="setup-where">' + where + "</td></tr>";
-  }).join("") || '<tr><td colspan="4" class="empty">' + (state.setupLoading ? "正在检查…" : "没有数据") + "</td></tr>";
+  }).join("") || '<tr><td colspan="4" class="empty">' + (state.setupLoading ? tr("正在检查…") : tr("没有数据")) + "</td></tr>";
   $("setup-changes").innerHTML = errorsList.map((e) => '<p class="detail-error">' + esc(e) + "</p>").join("") +
-    ((plan?.changes ?? []).map(changeHtml).join("") || (plan ? '<p class="empty">没有需要改动的内容。</p>' : ""));
+    ((plan?.changes ?? []).map(changeHtml).join("") || (plan ? '<p class="empty">' + tr("没有需要改动的内容。") + "</p>" : ""));
   $("setup-apply").disabled = locked() || state.setupLoading || !pending || errorsList.length > 0;
-  $("setup-apply").textContent = pending ? "全部安装 / 更新（" + pending + " 项）" : "全部安装 / 更新";
+  $("setup-apply").textContent = pending ? tr("全部安装 / 更新（{0} 项）", pending) : tr("全部安装 / 更新");
   $("setup-reload-codex").disabled = locked();
   $("setup-check").disabled = state.setupLoading || locked();
 }
@@ -944,13 +921,12 @@ $("setup-apply").onclick = async () => {
   state.busy = true;
   syncMaintenanceControls();
   render();
-  $("setup-result").textContent = "正在写入配置与 skill…";
+  $("setup-result").textContent = tr("正在写入配置与 skill…");
   try {
     const result = await window.bridge.setup("apply", state.setup.planId);
     state.setup = { ...result.status, checkedAt: new Date().toISOString() };
     const backups = [result.results?.mcp?.backupDirectory, result.results?.antigravity?.backupDirectory].filter(Boolean);
-    $("setup-result").textContent = "已应用 " + result.applied + " 项改动。" + (backups.length ? "备份：" + backups.map(tilde).join("、") + "。" : "") +
-      (result.status.changes.length ? "仍有 " + result.status.changes.length + " 项未完成，请检查。" : "下一步：让已运行的会话加载新配置。");
+    $("setup-result").textContent = tr("已应用 {0} 项改动。{1}{2}", result.applied, backups.length ? tr("备份：{0}。", backups.map(tilde).join(tr("、"))) : "", result.status.changes.length ? tr("仍有 {0} 项未完成，请检查。", result.status.changes.length) : tr("下一步：让已运行的会话加载新配置。"));
     if (result.results?.mcp) $("setup-reload").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) {
     $("setup-result").textContent = e.message;
@@ -967,12 +943,12 @@ $("setup-reload-codex").onclick = async () => {
   state.busy = true;
   syncMaintenanceControls();
   render();
-  $("setup-reload-result").textContent = "正在请求 Codex 全局重载 MCP…";
+  $("setup-reload-result").textContent = tr("正在请求 Codex 全局重载 MCP…");
   try {
     const result = await window.bridge.setup("reload-codex");
-    $("setup-reload-result").textContent = "Codex 已重新加载 MCP" + (result?.reloads ? "（第 " + result.reloads + " 次）" : "") + "。各会话下一次调用 bridge_self 时可核验新的客户端版本。";
+    $("setup-reload-result").textContent = tr("Codex 已重新加载 MCP{0}。各会话下一次调用 bridge_self 时可核验新的客户端版本。", result?.reloads ? tr("（第 {0} 次）", result.reloads) : "");
   } catch (e) {
-    $("setup-reload-result").textContent = "未能重载：" + e.message + "。有会话运行中、待审批或存在受保护会话时会推迟，空闲后再试。";
+    $("setup-reload-result").textContent = tr("未能重载：{0}。有会话运行中、待审批或存在受保护会话时会推迟，空闲后再试。", e.message);
   } finally {
     state.busy = false;
     syncMaintenanceControls();
@@ -983,25 +959,22 @@ $("setup-reload-codex").onclick = async () => {
 /* ---------- Multi-machine view ---------- */
 // Exposure actions (src/relay/exposure.mjs §10), in display order.
 const EXPOSURE_ACTIONS = [
-  ["list", "列出", "出现在对方的会话列表里"],
-  ["read", "读取", "对方可读取该会话最近最多 20 轮"],
-  ["message", "投递", "对方可向该会话发送消息"],
+  ["list", tr("列出"), tr("出现在对方的会话列表里")],
+  ["read", tr("读取"), tr("对方可读取该会话最近最多 20 轮")],
+  ["message", tr("投递"), tr("对方可向该会话发送消息")],
 ];
 function command(text) {
-  return '<div class="command"><code>' + esc(text) + '</code><button class="icon-button" data-copy-text="' + esc(text) + '" title="复制命令" aria-label="复制命令">' + icon("copy") + "</button></div>";
+  return '<div class="command"><code>' + esc(text) + '</code><button class="icon-button" data-copy-text="' + esc(text) + '" title="' + tr("复制命令") + '" aria-label="' + tr("复制命令") + '">' + icon("copy") + "</button></div>";
 }
 function renderMesh() {
   const relay = state.relay, phase = relayPhase();
   if (!relay) {
-    $("mesh").innerHTML = '<div class="lead ' + (state.relayError ? "bad" : "idle") + '"><span>多机线路</span><b>' + (state.relayError ? "无法读取" : "正在读取") + "</b><small>" + esc(state.relayError) + "</small></div><div></div><div></div><div></div>";
+    $("mesh").innerHTML = '<div class="lead ' + (state.relayError ? "bad" : "idle") + '"><span>' + tr("多机线路") + "</span><b>" + (state.relayError ? tr("无法读取") : tr("正在读取")) + "</b><small>" + esc(state.relayError) + "</small></div><div></div><div></div><div></div>";
     return;
   }
-  const status = relay.statusAt ? "状态更新于 " + ago(relay.statusAt) : relay.heartbeatAgeMs != null ? "链路心跳 " + Math.round(relay.heartbeatAgeMs / 1000) + " 秒前" : "尚无链路状态";
+  const status = relay.statusAt ? tr("状态更新于 {0}", ago(relay.statusAt)) : relay.heartbeatAgeMs != null ? tr("链路心跳 {0} 秒前", Math.round(relay.heartbeatAgeMs / 1000)) : tr("尚无链路状态");
   $("mesh").innerHTML =
-    '<div class="lead ' + esc(phase.tone === "remote" ? "" : phase.tone) + '"><span>多机线路</span><b>' + esc(phase.label) + "</b><small>" + esc(phase.sub) + "</small></div>" +
-    "<div><span>本机节点</span><b>" + esc(relay.self?.name ?? "尚未创建") + '</b><small class="mono" title="' + esc(relay.self?.nodeId ?? "") + '">' + esc(relay.self?.nodeId ?? "运行 relay init 后生成") + "</small></div>" +
-    "<div><span>中继</span><b>" + esc(relay.relayHost ?? "未配置") + "</b><small>" + esc(relay.rosterVersion != null ? "名册第 " + relay.rosterVersion + " 版" : relay.meshId ? "已入网" : "尚未入网") + "</small></div>" +
-    "<div><span>其他机器在线</span><b class=\"num\">" + (joined() ? relay.online + " / " + relay.nodes.length : "—") + "</b><small>" + esc(status) + "</small></div>";
+    '<div class="lead ' + esc(phase.tone === "remote" ? "" : phase.tone) + '"><span>' + tr("多机线路") + "</span><b>" + esc(phase.label) + "</b><small>" + esc(phase.sub) + "</small></div><div><span>" + tr("本机节点") + "</span><b>" + esc(relay.self?.name ?? tr("尚未创建")) + '</b><small class="mono" title="' + esc(relay.self?.nodeId ?? "") + '">' + esc(relay.self?.nodeId ?? tr("运行 relay init 后生成")) + "</small></div><div><span>" + tr("中继") + "</span><b>" + esc(relay.relayHost ?? tr("未配置")) + "</b><small>" + esc(relay.rosterVersion != null ? tr("名册第 {0} 版", relay.rosterVersion) : relay.meshId ? tr("已入网") : tr("尚未入网")) + "</small></div><div><span>" + tr("其他机器在线") + '</span><b class="num">' + (joined() ? relay.online + " / " + relay.nodes.length : "—") + "</b><small>" + esc(status) + "</small></div>";
 }
 function renderGuide() {
   const relay = state.relay, phase = relay?.phase;
@@ -1009,53 +982,48 @@ function renderGuide() {
   $("relay-guide").hidden = !show;
   if (!show) return;
   const order = ["not_initialized", "not_enrolled", "link"], at = phase.startsWith("link") ? 2 : order.indexOf(phase);
-  const host = relay.relayHost ?? "<中继域名>";
+  const host = relay.relayHost ?? "<" + tr("中继域名") + ">";
   const svc = relay.service;
   const steps = [
-    ["生成本机身份", "为这台机器创建节点密钥并记录中继地址。名称会出现在其他机器的名册里。",
-      command("desktop-agent-bridge relay init --name <本机名称> --relay wss://" + host + "/v1/link --origin https://" + host)],
-    ["加入 mesh", "命令会打印一个入网链接，15 分钟内在控制端手机上打开并用 passkey 确认。链接里只有公钥和一次性码。",
+    [tr("生成本机身份"), tr("为这台机器创建节点密钥并记录中继地址。名称会出现在其他机器的名册里。"),
+      command("desktop-agent-bridge relay init --name <" + tr("名字") + "> --relay wss://" + host + "/v1/link --origin https://" + host)],
+    [tr("加入 mesh"), tr("命令会打印一个入网链接，15 分钟内在控制端手机上打开并用 passkey 确认。链接里只有公钥和一次性码。"),
       command("desktop-agent-bridge relay enroll")],
-    ["启动中继链路", svc ? "监督器中的 relay-link 状态：" + (SERVICE_STATES[svc.state]?.[0] ?? svc.state ?? "未知") + (svc.lastError ? "（" + svc.lastError + "）" : "") + "。持续异常时到「健康」页查看后台服务。"
-      : "入网后监督器会自动启动 relay-link（不占用新的本机端口），连上中继后这里会显示名册里的其他机器。", ""],
+    [tr("启动中继链路"), svc ? tr("监督器中的 relay-link 状态：{0}{1}。持续异常时到「健康」页查看后台服务。", SERVICE_STATES[svc.state]?.[0] ?? svc.state ?? tr("未知"), svc.lastError ? tr("（{0}）", svc.lastError) : "")
+      : tr("入网后监督器会自动启动 relay-link（不占用新的本机端口），连上中继后这里会显示名册里的其他机器。"), ""],
   ];
-  $("relay-guide-title").textContent = at < 2 ? "让这台机器加入多机线路" : "等待中继链路就绪";
+  $("relay-guide-title").textContent = at < 2 ? tr("让这台机器加入多机线路") : tr("等待中继链路就绪");
   $("relay-steps").innerHTML = steps.map(([title, note, extra], i) =>
     '<li class="' + (i < at ? "done" : i === at ? "current" : "") + '"><b>' + esc(title) + "</b><p>" + esc(note) + "</p>" + (i === at ? extra : "") + "</li>").join("");
 }
 function renderNodes() {
   const relay = state.relay, nodes = relay?.nodes ?? [];
-  $("node-count").textContent = joined() ? nodes.length + " 台" : "";
+  $("node-count").textContent = joined() ? tr("{0} 台", nodes.length) : "";
   $("node-rows").innerHTML = nodes.map((node) => {
     const related = state.rows.filter((row) => row.from?.node === node.nodeId || row.to?.node === node.nodeId);
-    return '<tr><td><span class="node-name"><span class="dot' + (node.online ? " remote" : "") + '"></span>' + esc(node.name) + "</span></td>" +
-      '<td><span class="uid" title="' + esc(node.nodeId) + '">' + esc(node.nodeId.slice(0, 14)) + '…</span> <button class="link" data-copy-text="' + esc(node.nodeId) + '">复制</button></td>' +
-      "<td>" + badge(node.online ? "remote" : "idle", node.online ? "在线" : "离线") + '</td><td class="num">' + related.length + "</td><td><time>" + (related[0] ? time(related[0].createdAt) : "—") + "</time></td></tr>";
-  }).join("") || '<tr><td colspan="5" class="empty">' + (!joined() ? "加入多机线路后，这里列出名册里的其他机器" : ["connected", "offline"].includes(relay.phase) ? "名册里还没有其他机器" : "中继链路就绪后，这里列出名册里的其他机器") + "</td></tr>";
+    return '<tr><td><span class="node-name"><span class="dot' + (node.online ? " remote" : "") + '"></span>' + esc(node.name) + '</span></td><td><span class="uid" title="' + esc(node.nodeId) + '">' + esc(node.nodeId.slice(0, 14)) + '…</span> <button class="link" data-copy-text="' + esc(node.nodeId) + '">' + tr("复制") + "</button></td><td>" + badge(node.online ? "remote" : "idle", node.online ? tr("在线") : tr("离线")) + '</td><td class="num">' + related.length + "</td><td><time>" + (related[0] ? time(related[0].createdAt) : "—") + "</time></td></tr>";
+  }).join("") || '<tr><td colspan="5" class="empty">' + (!joined() ? tr("加入多机线路后，这里列出名册里的其他机器") : ["connected", "offline"].includes(relay.phase) ? tr("名册里还没有其他机器") : tr("中继链路就绪后，这里列出名册里的其他机器")) + "</td></tr>";
   const cross = state.rows.filter((row) => row.crossNode).slice(0, 8);
-  $("relay-recent").innerHTML = cross.length ? '<table class="table compact"><tbody>' + cross.map(rowHtml).join("") + "</tbody></table>" : '<p class="empty">还没有跨机消息</p>';
+  $("relay-recent").innerHTML = cross.length ? '<table class="table compact"><tbody>' + cross.map(rowHtml).join("") + "</tbody></table>" : '<p class="empty">' + tr("还没有跨机消息") + "</p>";
 }
 function peerChip(peer) {
-  if (peer === "*") return '<span class="chip remote">所有节点</span>';
+  if (peer === "*") return '<span class="chip remote">' + tr("所有节点") + "</span>";
   const known = state.relay?.nodes?.find((node) => node.name === peer || node.nodeId === peer);
-  return '<span class="chip' + (known ? " remote" : "") + '" title="' + esc(known ? known.nodeId : "名册里没有这个节点") + '">' + esc(known ? known.name : peer) + "</span>";
+  return '<span class="chip' + (known ? " remote" : "") + '" title="' + esc(known ? known.nodeId : tr("名册里没有这个节点")) + '">' + esc(known ? known.name : peer) + "</span>";
 }
 function renderExposureView() {
   const exposure = state.relay?.exposure;
   $("exposure-edit").disabled = !state.relay || locked() || !!state.exposureDraft;
-  if (!exposure) { $("exposure-view").innerHTML = '<p class="empty">正在读取</p>'; return; }
-  const note = '<p class="muted small">受保护会话（当前 ' + exposure.protectedCount + " 个）始终不共享。</p>";
+  if (!exposure) { $("exposure-view").innerHTML = '<p class="empty">' + tr("正在读取") + "</p>"; return; }
+  const note = '<p class="muted small">' + tr("受保护会话（当前 {0} 个）始终不共享。", exposure.protectedCount) + "</p>";
   if (exposure.error) {
-    $("exposure-view").innerHTML = '<p class="detail-error"><b>共享设置无法读取</b>' + esc(exposure.error) + "。路由按出错处理，远程节点目前列不出也投递不了本机会话。编辑并保存会替换这个文件。</p>" + note;
+    $("exposure-view").innerHTML = '<p class="detail-error"><b>' + tr("共享设置无法读取") + "</b>" + tr("{0}。路由按出错处理，远程节点目前列不出也投递不了本机会话。编辑并保存会替换这个文件。", esc(exposure.error)) + "</p>" + note;
     return;
   }
-  const mode = "<p>" + (exposure.restrictNodes ? badge("warn", "只共享清单里的会话") : badge("ok", "全部共享") + ' <span class="muted small">其他机器可以访问全部会话' + (exposure.rules.length ? "；下面的规则目前只对控制端起作用" : "") + "。</span>") + "</p>";
+  const mode = "<p>" + (exposure.restrictNodes ? badge("warn", tr("只共享清单里的会话")) : badge("ok", tr("全部共享")) + ' <span class="muted small">' + tr("其他机器可以访问全部会话{0}。", exposure.rules.length ? tr("；下面的规则目前只对控制端起作用") : "") + "</span>") + "</p>";
   $("exposure-view").innerHTML = mode + (exposure.rules.length ? '<div class="rules">' + exposure.rules.map((rule) =>
-    '<dl class="rule"><dt>来自</dt><dd>' + rule.peers.map(peerChip).join("") + "</dd><dt>应用</dt><dd>" + tag(rule.app) + "</dd>" +
-    "<dt>允许</dt><dd>" + EXPOSURE_ACTIONS.filter(([key]) => rule.allow.includes(key)).map(([key, label, note]) => '<span class="chip" title="' + esc(note) + '">' + esc(label) + "</span>").join("") + "</dd>" +
-    (rule.threads ? "<dt>会话</dt><dd>" + rule.threads.map((id) => "<code>" + esc(id) + "</code>").join("") + "</dd>" : "") +
-    (rule.projects ? "<dt>项目目录</dt><dd>" + rule.projects.map((dir) => "<code>" + esc(dir) + "</code>").join("") + "</dd>" : "") + "</dl>").join("") + "</div>"
-    : exposure.restrictNodes ? '<p class="empty">清单为空：其他机器看不到，也投递不了这台机器上的任何会话。</p>' : "") + note;
+    '<dl class="rule"><dt>' + tr("来自") + "</dt><dd>" + rule.peers.map(peerChip).join("") + "</dd><dt>" + tr("应用") + "</dt><dd>" + tag(rule.app) + "</dd><dt>" + tr("允许") + "</dt><dd>" + EXPOSURE_ACTIONS.filter(([key]) => rule.allow.includes(key)).map(([key, label, note]) => '<span class="chip" title="' + esc(note) + '">' + esc(label) + "</span>").join("") + "</dd>" + (rule.threads ? "<dt>" + tr("会话") + "</dt><dd>" + rule.threads.map((id) => "<code>" + esc(id) + "</code>").join("") + "</dd>" : "") + (rule.projects ? "<dt>" + tr("项目目录") + "</dt><dd>" + rule.projects.map((dir) => "<code>" + esc(dir) + "</code>").join("") + "</dd>" : "") + "</dl>").join("") + "</div>"
+    : exposure.restrictNodes ? '<p class="empty">' + tr("清单为空：其他机器看不到，也投递不了这台机器上的任何会话。") + "</p>" : "") + note;
 }
 const toDraft = (rule) => ({ peers: rule.peers.join(", "), app: rule.app, ...Object.fromEntries(EXPOSURE_ACTIONS.map(([key]) => [key, rule.allow.includes(key)])),
   threads: (rule.threads ?? []).join("\n"), projects: (rule.projects ?? []).join("\n") });
@@ -1069,17 +1037,11 @@ function renderExposureEditor() {
   $("exposure-view").hidden = editing;
   if (!editing) return;
   $("exposure-restrict").checked = state.exposureRestrict;
-  $("peer-options").innerHTML = ['<option value="*">所有节点</option>', ...(state.relay?.nodes ?? []).map((node) => '<option value="' + esc(node.name) + '">' + esc(node.nodeId) + "</option>")].join("");
+  $("peer-options").innerHTML = ['<option value="*">' + tr("所有节点") + "</option>", ...(state.relay?.nodes ?? []).map((node) => '<option value="' + esc(node.name) + '">' + esc(node.nodeId) + "</option>")].join("");
   $("exposure-rules").innerHTML = state.exposureDraft.map((rule, i) =>
-    '<div class="rule-edit" data-rule="' + i + '">' +
-    '<label>来自哪些节点<input type="text" data-field="peers" list="peer-options" value="' + esc(rule.peers) + '" placeholder="节点名称或 ID，用逗号分隔；* 表示所有节点" /></label>' +
-    '<label>应用<select data-field="app">' + ORDER.map((id) => '<option value="' + id + '"' + (rule.app === id ? " selected" : "") + ">" + esc(appName(id)) + "</option>").join("") + "</select></label>" +
-    '<div class="wide"><span class="muted small">允许</span><div class="checks">' + EXPOSURE_ACTIONS.map(([key, label, note]) =>
-      '<label title="' + esc(note) + '"><input type="checkbox" data-field="' + key + '"' + (rule[key] ? " checked" : "") + " />" + esc(label) + "<small>" + esc(note) + "</small></label>").join("") + "</div></div>" +
-    '<label>会话 ID（每行一个）<textarea data-field="threads" rows="3">' + esc(rule.threads) + "</textarea></label>" +
-    '<label>项目目录（每行一个，包含子目录）<textarea data-field="projects" rows="3">' + esc(rule.projects) + "</textarea></label>" +
-    '<div class="rule-foot"><span class="muted small">规则 ' + (i + 1) + '</span><button class="ghost" data-remove-rule="' + i + '">删除这条规则</button></div></div>').join("") ||
-    '<p class="empty">没有规则。' + (state.exposureRestrict ? "保存后其他机器看不到本机任何会话。" : "其他机器仍可访问全部会话。") + "</p>";
+    '<div class="rule-edit" data-rule="' + i + '"><label>' + tr("来自哪些节点") + '<input type="text" data-field="peers" list="peer-options" value="' + esc(rule.peers) + '" placeholder="' + tr("节点名称或 ID，用逗号分隔；* 表示所有节点") + '" /></label><label>' + tr("应用") + '<select data-field="app">' + ORDER.map((id) => '<option value="' + id + '"' + (rule.app === id ? " selected" : "") + ">" + esc(appName(id)) + "</option>").join("") + '</select></label><div class="wide"><span class="muted small">' + tr("允许") + '</span><div class="checks">' + EXPOSURE_ACTIONS.map(([key, label, note]) =>
+      '<label title="' + esc(note) + '"><input type="checkbox" data-field="' + key + '"' + (rule[key] ? " checked" : "") + " />" + esc(label) + "<small>" + esc(note) + "</small></label>").join("") + "</div></div><label>" + tr("会话 ID（每行一个）") + '<textarea data-field="threads" rows="3">' + esc(rule.threads) + "</textarea></label><label>" + tr("项目目录（每行一个，包含子目录）") + '<textarea data-field="projects" rows="3">' + esc(rule.projects) + '</textarea></label><div class="rule-foot"><span class="muted small">' + tr("规则 {0}", i + 1) + '</span><button class="ghost" data-remove-rule="' + i + '">' + tr("删除这条规则") + "</button></div></div>").join("") ||
+    '<p class="empty">' + tr("没有规则。{0}", state.exposureRestrict ? tr("保存后其他机器看不到本机任何会话。") : tr("其他机器仍可访问全部会话。")) + "</p>";
   $("exposure-save").disabled = locked();
 }
 function exposureResult(tone, html) {
@@ -1131,8 +1093,8 @@ $("exposure-rules").addEventListener("click", (e) => {
 $("exposure-check").onclick = async () => {
   try {
     const result = await window.bridge.relayExposure("validate", draftConfig());
-    if (!result.ok) return exposureResult("bad", "<b>不能保存：</b>" + esc(result.error));
-    exposureResult("ok", "<b>格式正确。" + (state.exposureRestrict ? "其他机器和控制端只能访问：" : "其他机器全部共享，控制端只能访问：") + "</b>" + (result.rules.length ? "<ul>" + result.rules.map((line) => "<li>" + esc(line) + "</li>").join("") + "</ul>" : state.exposureRestrict ? "没有规则，其他机器看不到任何会话。" : "其他机器可以访问全部会话，受保护的除外。"));
+    if (!result.ok) return exposureResult("bad", "<b>" + tr("不能保存：") + "</b>" + esc(result.error));
+    exposureResult("ok", "<b>" + tr("格式正确。{0}", state.exposureRestrict ? tr("其他机器和控制端只能访问：") : tr("其他机器全部共享，控制端只能访问：")) + "</b>" + (result.rules.length ? "<ul>" + result.rules.map((line) => "<li>" + esc(line) + "</li>").join("") + "</ul>" : state.exposureRestrict ? tr("没有规则，其他机器看不到任何会话。") : tr("其他机器可以访问全部会话，受保护的除外。")));
   } catch (e) { exposureResult("bad", esc(e.message)); }
 };
 $("exposure-save").onclick = async () => {
@@ -1140,11 +1102,11 @@ $("exposure-save").onclick = async () => {
   $("exposure-save").disabled = true;
   try {
     const result = await window.bridge.relayExposure("save", draftConfig(), state.exposureBase);
-    if (result.saved) { state.relay = result.relay; stopExposureEdit(); toast("共享设置已保存，立即生效。"); render(); return; }
+    if (result.saved) { state.relay = result.relay; stopExposureEdit(); toast(tr("共享设置已保存，立即生效。")); render(); return; }
     if (result.cancelled) return;
     if (result.conflict) { await loadRelay(); state.exposureBase = state.relay?.exposure.revision ?? state.exposureBase; }
-    exposureResult("bad", "<b>没有保存：</b>" + esc(result.error));
-  } catch (e) { exposureResult("bad", "<b>没有保存：</b>" + esc(e.message)); }
+    exposureResult("bad", "<b>" + tr("没有保存：") + "</b>" + esc(result.error));
+  } catch (e) { exposureResult("bad", "<b>" + tr("没有保存：") + "</b>" + esc(e.message)); }
   finally { $("exposure-save").disabled = locked(); }
 };
 $("relay-all-messages").onclick = () => { state.crossOnly = true; state.filter = ""; page("messages"); };
@@ -1166,12 +1128,12 @@ function renderNav() {
   const services = serviceStates(snap?.supervisor);
   const pending = setupPending(state.setup);
   $("lamps").innerHTML =
-    lamp("messages", state.queueError ? "bad" : c.issue ? "warn" : "ok", "路由", state.queueError ? "离线" : c.issue ? c.issue + " 条需检查" : c.pending ? c.pending + " 条在途" : "在线") +
-    lamp("health", !snap ? "idle" : !snap.supervisor ? "bad" : services.unhealthy ? "warn" : "ok", "服务", !snap ? "检查中" : !snap.supervisor ? "监督器不可用" : services.text) +
-    lamp("compat", !snap ? "idle" : appIssues.some((d) => d.tone === "bad") ? "bad" : appIssues.length ? "warn" : "ok", "适配", !snap ? "检查中" : appIssues.length ? appIssues.length + " 个应用需处理" : ids.length + " 个应用就绪") +
-    lamp("setup", state.setupError || state.setup?.errors?.length ? "bad" : !state.setup ? "idle" : pending ? "warn" : "ok", "接入", state.setupError ? "无法检查" : !state.setup ? "检查中" : pending ? pending + " 项待更新" : "当前版本") +
-    lamp("relay", !phase ? "idle" : phase.tone, "中继", state.relayError ? "无法读取" : !phase ? "读取中" : joined() && state.relay.phase === "connected" ? state.relay.online + " / " + state.relay.nodes.length + " 台在线" : phase.label);
-  $("checked-at").textContent = snap?.checkedAt ? "检查于 " + ago(snap.checkedAt) : "";
+    lamp("messages", state.queueError ? "bad" : c.issue ? "warn" : "ok", tr("路由"), state.queueError ? tr("离线") : c.issue ? tr("{0} 条需检查", c.issue) : c.pending ? tr("{0} 条在途", c.pending) : tr("在线")) +
+    lamp("health", !snap ? "idle" : !snap.supervisor ? "bad" : services.unhealthy ? "warn" : "ok", tr("服务"), !snap ? tr("检查中") : !snap.supervisor ? tr("监督器不可用") : services.text) +
+    lamp("compat", !snap ? "idle" : appIssues.some((d) => d.tone === "bad") ? "bad" : appIssues.length ? "warn" : "ok", tr("适配"), !snap ? tr("检查中") : appIssues.length ? tr("{0} 个应用需处理", appIssues.length) : tr("{0} 个应用就绪", ids.length)) +
+    lamp("setup", state.setupError || state.setup?.errors?.length ? "bad" : !state.setup ? "idle" : pending ? "warn" : "ok", tr("接入"), state.setupError ? tr("无法检查") : !state.setup ? tr("检查中") : pending ? tr("{0} 项待更新", pending) : tr("当前版本")) +
+    lamp("relay", !phase ? "idle" : phase.tone, tr("中继"), state.relayError ? tr("无法读取") : !phase ? tr("读取中") : joined() && state.relay.phase === "connected" ? tr("{0} / {1} 台在线", state.relay.online, state.relay.nodes.length) : phase.label);
+  $("checked-at").textContent = snap?.checkedAt ? tr("检查于 {0}", ago(snap.checkedAt)) : "";
 }
 // Renaming signs a new roster with this machine's software controller; machines without one only show the name.
 const NODE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -1182,12 +1144,12 @@ function renderNodeName() {
   const draft = input.value.trim(), changed = !!self && draft !== self.name;
   input.disabled = !self || !can || nodeNameBusy;
   $("node-name-save").disabled = input.disabled || !changed || !NODE_NAME.test(draft);
-  $("node-name-save").textContent = nodeNameBusy ? "正在签发…" : "改名";
+  $("node-name-save").textContent = nodeNameBusy ? tr("正在签发…") : tr("改名");
   const note = $("node-name-note");
   note.classList.toggle("bad", !!nodeNameError || (changed && !NODE_NAME.test(draft)));
-  note.textContent = nodeNameError || (!self ? "本机还没有加入多机线路" : !can ? "名称写在主控签名的名册里。本机还没有主控：运行 relay controller join --name <名字> 建一个，再在已有主控的机器上用 add-controller 把它加入名册" :
-    changed && !NODE_NAME.test(draft) ? "只能用字母、数字、点、下划线和连字符，以字母或数字开头" :
-    changed ? "改名会签发新版名册并通知所有机器；本机 ID 和密钥不变" : "其他机器和中继里显示的名字");
+  note.textContent = nodeNameError || (!self ? tr("本机还没有加入多机线路") : !can ? tr("名称写在主控签名的名册里。本机还没有主控：运行 relay controller join --name") + " <" + tr("名字") + "> " + tr("建一个，再在已有主控的机器上用 add-controller 把它加入名册") :
+    changed && !NODE_NAME.test(draft) ? tr("只能用字母、数字、点、下划线和连字符，以字母或数字开头") :
+    changed ? tr("改名会签发新版名册并通知所有机器；本机 ID 和密钥不变") : tr("其他机器和中继里显示的名字"));
 }
 $("node-name").addEventListener("input", () => { nodeNameError = ""; renderNodeName(); });
 $("node-name-form").addEventListener("submit", async (event) => {
@@ -1197,20 +1159,20 @@ $("node-name-form").addEventListener("submit", async (event) => {
   nodeNameBusy = true; nodeNameError = ""; renderNodeName();
   try {
     const result = await window.bridge.relayRename(name);
-    if (!result?.ok) nodeNameError = "改名失败：" + (result?.error ?? "未知错误");
+    if (!result?.ok) nodeNameError = tr("改名失败：{0}", result?.error ?? tr("未知错误"));
     else if (result.relay) state.relay = result.relay;
-  } catch (error) { nodeNameError = "改名失败：" + error.message; }
+  } catch (error) { nodeNameError = tr("改名失败：{0}", error.message); }
   nodeNameBusy = false; $("node-name").blur(); renderNodeName(); renderAbout();
 });
 function renderAbout() {
   renderNodeName();
   const snap = state.snapshot ?? {};
   $("about").innerHTML = [
-    ["控制台", "Desktop Agent Bridge Console"],
-    ["已安装 MCP 版本", snap.installedRevision ?? "—"],
-    ["已接入应用", appIds().map(appName).join("、") || "—"],
-    ["本机节点", state.relay?.self ? state.relay.self.name + "（" + state.relay.self.nodeId + "）" : "未加入多机线路"],
-    ["监督器启动", snap.supervisor ? time(snap.supervisor.startedAt) : "—"],
+    [tr("控制台"), "Desktop Agent Bridge Console"],
+    [tr("已安装 MCP 版本"), snap.installedRevision ?? "—"],
+    [tr("已接入应用"), appIds().map(appName).join(tr("、")) || "—"],
+    [tr("本机节点"), state.relay?.self ? tr("{0}（{1}）", state.relay.self.name, state.relay.self.nodeId) : tr("未加入多机线路")],
+    [tr("监督器启动"), snap.supervisor ? time(snap.supervisor.startedAt) : "—"],
   ].map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("");
 }
 // The page CSP forbids inline style attributes; apply data-driven styles through CSSOM.
@@ -1222,7 +1184,7 @@ function hydrate() {
 }
 
 /* ---------- Inspector: whatever is selected in the space, explained ---------- */
-const STEP_LABELS = { queued: "已入队", received: "经中继收到", relayed: "已交给中继", accepted: "对方节点已接收", delivered: "桌面接受", acknowledged: "对方确认读取", replied: "已回复" };
+const STEP_LABELS = { queued: tr("已入队"), received: tr("经中继收到"), relayed: tr("已交给中继"), accepted: tr("对方节点已接收"), delivered: tr("桌面接受"), acknowledged: tr("对方确认读取"), replied: tr("已回复") };
 const REMOTE_STEPS = ["received", "relayed", "accepted"];
 let detailRequest = 0;
 // Fallback track from the queue row; the main process adds relay stages and timing.
@@ -1235,9 +1197,9 @@ function rowSteps(r) {
   ];
 }
 function endpointBlock(address, nodeName, side) {
-  const where = address?.node ? "节点 " + nodeLabel(address.node, nodeName) : "本机";
+  const where = address?.node ? tr("节点 {0}", nodeLabel(address.node, nodeName)) : tr("本机");
   const title = sessionTitle(address);
-  return '<button class="end" data-session="' + esc(sessionKey(address)) + '"><small>' + esc(side + "，" + where) + "</small>" + tag(address?.app ?? "?") +
+  return '<button class="end" data-session="' + esc(sessionKey(address)) + '"><small>' + esc(tr("{0}，{1}", side, where)) + "</small>" + tag(address?.app ?? "?") +
     (title ? '<span class="end-title" title="' + esc(title) + '">' + esc(title) + "</span>" : "") + '<span class="uid" title="' + esc(address?.threadId ?? "") + '">' + esc(address?.threadId ?? "—") + "</span></button>";
 }
 function msgItem(r) {
@@ -1248,44 +1210,34 @@ function msgList(rows, empty, scope) {
   if (!rows.length) return '<p class="empty">' + esc(empty) + "</p>";
   const shown = rows.slice(0, 12);
   return '<div class="msgs">' + shown.map(msgItem).join("") + "</div>" +
-    (rows.length > shown.length || scope ? '<button class="link" data-ledger="' + esc(JSON.stringify(scope ?? {})) + '">在台账中查看全部 ' + rows.length + " 条</button>" : "");
+    (rows.length > shown.length || scope ? '<button class="link" data-ledger="' + esc(JSON.stringify(scope ?? {})) + '">' + tr("在台账中查看全部 {0} 条", rows.length) + "</button>" : "");
 }
 function inspHead(kicker, title, extra = "") {
-  return '<header class="insp-head">' + (state.sel ? '<button class="link back" data-clear>' + (state.returnTo ? "‹ 返回" + PAGES[state.returnTo][0] : "‹ 概览") + "</button>" : "") +
+  return '<header class="insp-head">' + (state.sel ? '<button class="link back" data-clear>' + (state.returnTo ? tr("‹ 返回{0}", PAGES[state.returnTo][0]) : tr("‹ 概览")) + "</button>" : "") +
     "<small>" + esc(kicker) + "</small><h2>" + title + "</h2>" + extra + "</header>";
 }
 function inspectMessage(id) {
   const r = state.rows.find((x) => x.id === id);
-  if (!r) return inspHead("消息", "这条消息已不在队列中") + '<p class="muted">它可能已被删除。</p>';
+  if (!r) return inspHead(tr("消息"), tr("这条消息已不在队列中")) + '<p class="muted">' + tr("它可能已被删除。") + "</p>";
   const d = state.detail?.id === id ? state.detail : null;
   const steps = d?.steps ?? rowSteps(r), failed = group(r.stage) === "issue", code = d?.errorCode ?? r.errorCode;
   const waiting = PENDING.includes(r.stage), firstOpen = steps.findIndex((step) => !step.reached);
   const track = steps.map((step, i) => '<li class="' + (step.reached ? "reached" : waiting && i === firstOpen ? "next" : "") + (REMOTE_STEPS.includes(step.key) ? " remote" : "") + '"><span>' + esc(STEP_LABELS[step.key] ?? step.key) +
-    (waiting && i === firstOpen ? "<em>正在等这一步</em>" : "") + "</span><time>" + (step.at ? time(step.at) : "") + "</time></li>").join("") +
-    (failed ? '<li class="failed"><span>' + esc(stages[r.stage] ?? r.stage) + "<em>停在这里</em></span><time></time></li>" : "");
-  const fields = [["消息 ID", r.id], ["调用方 ID", r.callerId], ["队列状态", r.jobStatus],
-    ...(r.crossNode ? [["线路", r.from?.node ? "从另一台机器经中继送达本机" : "经中继发往另一台机器"]] : []),
-    ...(d ? [["需要回复", d.expectReply ? "是" : "否"]] : []), ...(d?.taskVersion ? [["任务版本", d.taskVersion]] : []),
-    ...(d?.expiresAt ? [["过期时间", time(d.expiresAt)]] : []), ...(r.review ? [["处理结论", r.review]] : []),
-    ...(r.reviewedAt ? [["处理时间", time(r.reviewedAt)]] : []), ...(r.archivedAt ? [["归档时间", time(r.archivedAt)]] : [])];
+    (waiting && i === firstOpen ? "<em>" + tr("正在等这一步") + "</em>" : "") + "</span><time>" + (step.at ? time(step.at) : "") + "</time></li>").join("") +
+    (failed ? '<li class="failed"><span>' + esc(stages[r.stage] ?? r.stage) + "<em>" + tr("停在这里") + "</em></span><time></time></li>" : "");
+  const fields = [[tr("消息 ID"), r.id], [tr("调用方 ID"), r.callerId], [tr("队列状态"), r.jobStatus],
+    ...(r.crossNode ? [[tr("线路"), r.from?.node ? tr("从另一台机器经中继送达本机") : tr("经中继发往另一台机器")]] : []),
+    ...(d ? [[tr("需要回复"), d.expectReply ? tr("是") : tr("否")]] : []), ...(d?.taskVersion ? [[tr("任务版本"), d.taskVersion]] : []),
+    ...(d?.expiresAt ? [[tr("过期时间"), time(d.expiresAt)]] : []), ...(r.review ? [[tr("处理结论"), r.review]] : []),
+    ...(r.reviewedAt ? [[tr("处理时间"), time(r.reviewedAt)]] : []), ...(r.archivedAt ? [[tr("归档时间"), time(r.archivedAt)]] : [])];
   // A message whose outcome is unknown can be deleted only after the owner has recorded a conclusion.
   const deletable = typeof window.bridge.deleteMessage === "function" && !PENDING.includes(r.stage) && (r.stage !== "unknown" || !!r.reviewOutcome);
   const canReview = typeof window.bridge.reviewMessage === "function" && failed;
   const reviewForm = !canReview ? "" : r.reviewOutcome
-    ? '<div class="detail-actions">' + (r.archivedAt ? "" : '<button class="secondary" data-review-archive="' + esc(r.id) + '">归档</button><button class="secondary" data-review-clear="' + esc(r.id) + '">撤销结论</button>') + "</div>"
-    : '<form class="review" data-review="' + esc(r.id) + '"><b>核对目标会话后，记录处理结论</b>' +
-      REVIEW_OUTCOMES.map(([value, label, hint]) => '<label><input type="radio" name="outcome" value="' + value + '" required><span>' + label + "<small>" + hint + "</small></span></label>").join("") +
-      '<textarea name="note" maxlength="512" rows="2" placeholder="备注（可选）：你核对到了什么" aria-label="备注"></textarea>' +
-      '<div class="detail-actions"><button class="primary">记录结论</button></div><p class="muted small">只做记录，不会重发或重放这条消息。</p></form>';
+    ? '<div class="detail-actions">' + (r.archivedAt ? "" : '<button class="secondary" data-review-archive="' + esc(r.id) + '">' + tr("归档") + '</button><button class="secondary" data-review-clear="' + esc(r.id) + '">' + tr("撤销结论") + "</button>") + "</div>"
+    : '<form class="review" data-review="' + esc(r.id) + '"><b>' + tr("核对目标会话后，记录处理结论") + "</b>" + REVIEW_OUTCOMES.map(([value, label, hint]) => '<label><input type="radio" name="outcome" value="' + value + '" required><span>' + label + "<small>" + hint + "</small></span></label>").join("") + '<textarea name="note" maxlength="512" rows="2" placeholder="' + tr("备注（可选）：你核对到了什么") + '" aria-label="' + tr("备注") + '"></textarea><div class="detail-actions"><button class="primary">' + tr("记录结论") + '</button></div><p class="muted small">' + tr("只做记录，不会重发或重放这条消息。") + "</p></form>";
   if (!d) void loadDetail(id);
-  return inspHead(kinds[r.kind] ?? r.kind, esc(r.callerId || "消息"), stagePill(r)) +
-    '<div class="detail-route' + (r.crossNode ? " cross" : "") + '">' + endpointBlock(r.from, r.fromNodeName, "发出") + '<span class="arrow">→</span>' + endpointBlock(r.to, r.toNodeName, "送往") + "</div>" +
-    '<ol class="track">' + track + "</ol>" +
-    (r.reason || code ? '<p class="detail-error">' + (code ? "<b>" + esc(CODES[code] ?? code) + "</b>" : "") + esc(r.reason ?? code) + "</p>" : "") +
-    reviewForm +
-    '<dl class="facts">' + fields.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + "</dl>" +
-    '<div class="detail-actions"><button class="secondary" data-copy-text="' + esc(r.id) + '">复制消息 ID</button>' + (r.replyId ? '<button class="secondary" data-id="' + esc(r.replyId) + '">查看关联回复</button>' : "") +
-    (deletable ? '<button class="secondary danger" data-delete="' + esc(r.id) + '">删除消息</button>' : "") + "</div>" + '<p class="muted" id="delete-result"></p>';
+  return inspHead(kinds[r.kind] ?? r.kind, esc(r.callerId || tr("消息")), stagePill(r)) + '<div class="detail-route' + (r.crossNode ? " cross" : "") + '">' + endpointBlock(r.from, r.fromNodeName, tr("发出")) + '<span class="arrow">→</span>' + endpointBlock(r.to, r.toNodeName, tr("送往")) + '</div><ol class="track">' + track + "</ol>" + (r.reason || code ? '<p class="detail-error">' + (code ? "<b>" + esc(CODES[code] ?? code) + "</b>" : "") + esc(r.reason ?? code) + "</p>" : "") + reviewForm + '<dl class="facts">' + fields.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + '</dl><div class="detail-actions"><button class="secondary" data-copy-text="' + esc(r.id) + '">' + tr("复制消息 ID") + "</button>" + (r.replyId ? '<button class="secondary" data-id="' + esc(r.replyId) + '">' + tr("查看关联回复") + "</button>" : "") + (deletable ? '<button class="secondary danger" data-delete="' + esc(r.id) + '">' + tr("删除消息") + "</button>" : "") + '</div><p class="muted" id="delete-result"></p>';
 }
 async function loadDetail(id) {
   if (typeof window.bridge.messageDetail !== "function") return;
@@ -1299,75 +1251,57 @@ const rowsAt = (test) => state.rows.filter((row) => test(sessionKey(row.from)) |
 function inspectSession(key) {
   const address = sessionAddress(key), app = address.app, node = address.node ?? "", thread = address.threadId, rows = rowsAt((place) => place === key);
   const snap = state.snapshot ?? {}, worker = !node && (snap.workers ?? []).find((w) => w.app === app && w.threadId === thread);
-  const facts = [["所在机器", node ? nodeName(node) : "本机" + (state.relay?.self?.name ? "（" + state.relay.self.name + "）" : "")], ["应用", appName(app)],
-    ...(worker ? [["MCP 进程", "在线 · " + (!worker.revision ? "版本未知" : worker.revision === snap.installedRevision ? "当前版本" : "建议重载")]] : node ? [] : [["MCP 进程", "没有已核实的进程"]]),
-    ["消息", rows.length + " 条，其中 " + rows.filter((row) => PENDING.includes(row.stage) && !row.review).length + " 条在途"]];
-  return inspHead("会话", esc(sessionTitle(address) || appName(app) + " " + shortId(thread))) +
-    '<div class="command"><code title="' + esc(thread) + '">' + esc(thread) + '</code><button class="icon-button" data-copy-text="' + esc(thread) + '" title="复制会话 ID" aria-label="复制会话 ID">' + icon("copy") + "</button></div>" +
-    '<dl class="facts">' + facts.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl>" +
-    "<h3>经过这个会话的消息</h3>" + msgList(rows, "还没有消息", { search: thread });
+  const facts = [[tr("所在机器"), node ? nodeName(node) : tr("本机{0}", state.relay?.self?.name ? tr("（{0}）", state.relay.self.name) : "")], [tr("应用"), appName(app)],
+    ...(worker ? [[tr("MCP 进程"), tr("在线 · {0}", !worker.revision ? tr("版本未知") : worker.revision === snap.installedRevision ? tr("当前版本") : tr("建议重载"))]] : node ? [] : [[tr("MCP 进程"), tr("没有已核实的进程")]]),
+    [tr("消息"), tr("{0} 条，其中 {1} 条在途", rows.length, rows.filter((row) => PENDING.includes(row.stage) && !row.review).length)]];
+  return inspHead(tr("会话"), esc(sessionTitle(address) || appName(app) + " " + shortId(thread))) + '<div class="command"><code title="' + esc(thread) + '">' + esc(thread) + '</code><button class="icon-button" data-copy-text="' + esc(thread) + '" title="' + tr("复制会话 ID") + '" aria-label="' + tr("复制会话 ID") + '">' + icon("copy") + '</button></div><dl class="facts">' + facts.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl><h3>" + tr("经过这个会话的消息") + "</h3>" + msgList(rows, tr("还没有消息"), { search: thread });
 }
 const pairRows = (ids) => { const set = new Set(ids); return state.rows.filter((row) => set.has([Hive.placeOf(row.from), Hive.placeOf(row.to)].sort().join("~"))); };
 function sessionState(s) {
-  return s.issue ? ["需检查", "var(--bad)"] : s.pending ? [s.pending + " 条在途", "var(--honey-ink)"] : s.unread ? [s.unread + " 条未读", "var(--ink)"] : ["空闲", "var(--sub)"];
+  return s.issue ? [tr("需检查"), "var(--bad)"] : s.pending ? [tr("{0} 条在途", s.pending), "var(--honey-ink)"] : s.unread ? [tr("{0} 条未读", s.unread), "var(--ink)"] : [tr("空闲"), "var(--sub)"];
 }
 function inspectCell(key) {
   const model = buildHive(), cell = [...(model?.cells ?? []), ...(model?.closed ?? [])].find((c) => c.key === key);
-  if (!cell) return inspHead("应用", "已不在蜂巢盘上");
+  if (!cell) return inspHead(tr("应用"), tr("已不在蜂巢盘上"));
   if (!cell.app) return inspectMachine(cell.node);
   const icons = boardIcons(), remote = !!cell.node, node = remote ? state.relay?.nodes?.find((n) => n.nodeId === cell.node) : null;
   const d = remote ? null : diagnose(cell.app);
-  const status = remote ? badge(node?.online && node.apps?.[cell.app]?.running !== false ? "remote" : "idle", !node?.online ? "离线" : node.apps?.[cell.app]?.running === false ? "未打开" : "在线") : badge(d.tone, d.label);
+  const status = remote ? badge(node?.online && node.apps?.[cell.app]?.running !== false ? "remote" : "idle", !node?.online ? tr("离线") : node.apps?.[cell.app]?.running === false ? tr("未打开") : tr("在线")) : badge(d.tone, d.label);
   const sessions = cell.sessions.slice(0, 40).map((s) => { const [label, ink] = sessionState(s);
-    return '<button class="session-row" data-session="' + esc(s.key) + '"><span class="session-text"><b>' + esc(s.title || shortId(s.threadId)) + '</b><small class="mono">' + esc(shortId(s.threadId)) + '</small></span>' +
-      '<span class="session-side"><span style="color:' + ink + '">' + esc(label) + "</span><small>" + s.total + " 条</small></span></button>"; }).join("");
-  const actions = remote ? '<button class="secondary" data-machine="' + esc(cell.node) + '">这台机器</button><button class="secondary" data-page="relay">多机与会话共享</button>'
-    : '<button class="secondary" data-page="compat">适配包</button><button class="secondary" data-page="health">健康与服务</button><button class="secondary" data-page="setup">MCP 接入</button>';
-  return inspHead(remote ? nodeName(cell.node) : "本机" + (state.relay?.self?.name ? " · " + state.relay.self.name : ""), avatar(cell.app, icons) + " " + esc(cell.app ? appName(cell.app) : "这台机器"), status) +
-    (remote ? "" : appCard(cell.app)) +
-    '<p class="muted small">今天 ' + cell.today + " 条往来，共 " + cell.total + " 条" + (remote ? "。只列出对方向本机开放、且有过往来的会话。" : "。") + "</p>" +
-    "<h3>会话</h3>" + (sessions ? '<div class="sessions">' + sessions + "</div>" : '<p class="empty">还没有和它往来的会话。</p>') +
-    '<div class="detail-actions">' + actions + "</div>";
+    return '<button class="session-row" data-session="' + esc(s.key) + '"><span class="session-text"><b>' + esc(s.title || shortId(s.threadId)) + '</b><small class="mono">' + esc(shortId(s.threadId)) + '</small></span><span class="session-side"><span style="color:' + ink + '">' + esc(label) + "</span><small>" + tr("{0} 条", s.total) + "</small></span></button>"; }).join("");
+  const actions = remote ? '<button class="secondary" data-machine="' + esc(cell.node) + '">' + tr("这台机器") + '</button><button class="secondary" data-page="relay">' + tr("多机与会话共享") + "</button>"
+    : '<button class="secondary" data-page="compat">' + tr("适配包") + '</button><button class="secondary" data-page="health">' + tr("健康与服务") + '</button><button class="secondary" data-page="setup">' + tr("MCP 接入") + "</button>";
+  return (inspHead(remote ? nodeName(cell.node) : tr("本机{0}", state.relay?.self?.name ? " · " + state.relay.self.name : ""), avatar(cell.app, icons) + " " + esc(cell.app ? appName(cell.app) : tr("这台机器")), status) +
+    (remote ? "" : appCard(cell.app))) + '<p class="muted small">' + tr("今天 {0} 条往来，共 {1} 条{2}", cell.today, cell.total, remote ? tr("。只列出对方向本机开放、且有过往来的会话。") : tr("。")) + "</p><h3>" + tr("会话") + "</h3>" + (sessions ? '<div class="sessions">' + sessions + "</div>" : '<p class="empty">' + tr("还没有和它往来的会话。") + "</p>") + '<div class="detail-actions">' + actions + "</div>";
 }
 function inspectPair(id) {
   const p = buildHive()?.pairs.find((x) => x.id === id);
-  if (!p) return inspHead("往来", "没有这一对的消息");
-  return inspHead(p.cross ? "跨机往来" : "本机往来", esc(cellName(p.a) + " ⇄ " + cellName(p.b))) +
-    '<p class="muted small">今天 ' + p.today + " 条，共 " + p.total + " 条" + (p.pending ? "，" + p.pending + " 条在途" : "") + (p.issue ? "，" + p.issue + " 条需检查" : "") + "。</p>" + msgList(pairRows([id]), "没有消息");
+  if (!p) return inspHead(tr("往来"), tr("没有这一对的消息"));
+  return inspHead(p.cross ? tr("跨机往来") : tr("本机往来"), esc(cellName(p.a) + " ⇄ " + cellName(p.b))) + '<p class="muted small">' + tr("今天 {0} 条，共 {1} 条{2}{3}。", p.today, p.total, p.pending ? tr("，{0} 条在途", p.pending) : "", p.issue ? tr("，{0} 条需检查", p.issue) : "") + "</p>" + msgList(pairRows([id]), tr("没有消息"));
 }
 function inspectLink(id) {
   const model = buildHive(), l = model?.links.find((x) => x.id === id);
-  if (!l) return inspHead("跨机", "没有这条线");
+  if (!l) return inspHead(tr("跨机"), tr("没有这条线"));
   const name = (mid) => model.machines.find((m) => m.id === mid)?.name ?? nodeLabel(mid);
   const pairs = l.pairs.map((pid) => model.pairs.find((p) => p.id === pid)).map((p) => '<button class="pair-row" data-pair="' + esc(p.id) + '"><i class="bar ' + (p.issue ? "bad" : "remote") + '"></i><span>' + esc(cellName(p.a) + " ⇄ " + cellName(p.b)) + "</span><b>" + p.today + "</b></button>").join("");
-  return inspHead("跨机", esc(name(l.A) + " ⇄ " + name(l.B))) + '<p class="muted small">今天 ' + l.today + " 条，共 " + l.total + " 条，经端到端加密中继。</p>" +
-    '<div class="pairs">' + pairs + "</div><h3>最近消息</h3>" + msgList(pairRows(l.pairs), "没有消息");
+  return inspHead(tr("跨机"), esc(name(l.A) + " ⇄ " + name(l.B))) + '<p class="muted small">' + tr("今天 {0} 条，共 {1} 条，经端到端加密中继。", l.today, l.total) + '</p><div class="pairs">' + pairs + "</div><h3>" + tr("最近消息") + "</h3>" + msgList(pairRows(l.pairs), tr("没有消息"));
 }
 function inspectMachine(id) {
   const model = buildHive(), m = model?.machines.find((x) => x.id === id);
-  if (!m) return inspHead("机器", "已不在名册中");
+  if (!m) return inspHead(tr("机器"), tr("已不在名册中"));
   const icons = boardIcons(), cells = m.cells.map((key) => model.cells.find((c) => c.key === key)).filter((c) => c.app)
     .map((c) => '<button class="pair-row" data-cell="' + esc(c.key) + '">' + avatar(c.app, icons) + "<span>" + esc(appName(c.app)) + "</span><b>" + c.today + "</b></button>").join("");
   if (m.local) {
     const sup = state.snapshot?.supervisor;
-    return inspHead("本机", esc(m.name), badge(state.queueError ? "bad" : "ok", state.queueError ? "路由离线" : "在线")) +
-      '<dl class="facts"><dt>队列</dt><dd>' + state.rows.length + " 条消息，" + counts().pending + " 条在途</dd><dt>后台服务</dt><dd>" + (sup ? serviceStates(sup).text + "，累计自动恢复 " + (sup.recoveries ?? 0) + " 次" : "无法读取监督器") + "</dd></dl>" +
-      '<div class="pairs">' + cells + '</div><div class="detail-actions"><button class="secondary" data-page="messages">消息台账</button><button class="secondary" data-page="health">健康与服务</button></div>';
+    return inspHead(tr("本机"), esc(m.name), badge(state.queueError ? "bad" : "ok", state.queueError ? tr("路由离线") : tr("在线"))) + '<dl class="facts"><dt>' + tr("队列") + "</dt><dd>" + tr("{0} 条消息，{1} 条在途", state.rows.length, counts().pending) + "</dd><dt>" + tr("后台服务") + "</dt><dd>" + (sup ? tr("{0}，累计自动恢复 {1} 次", serviceStates(sup).text, sup.recoveries ?? 0) : tr("无法读取监督器")) + '</dd></dl><div class="pairs">' + cells + '</div><div class="detail-actions"><button class="secondary" data-page="messages">' + tr("消息台账") + '</button><button class="secondary" data-page="health">' + tr("健康与服务") + "</button></div>";
   }
   const rules = (state.relay?.exposure?.rules ?? []).filter((rule) => rule.peers.includes("*") || rule.peers.includes(id) || rule.peers.includes(m.name));
-  return inspHead("其他机器", esc(m.name), badge(m.online ? "remote" : "idle", m.unknown ? "不在名册" : m.online ? "在线" : "离线")) +
-    '<div class="command"><code title="' + esc(id) + '">' + esc(id) + '</code><button class="icon-button" data-copy-text="' + esc(id) + '" title="复制节点 ID" aria-label="复制节点 ID">' + icon("copy") + "</button></div>" +
-    '<p class="muted small">' + (!state.relay?.exposure?.restrictNodes && !m.unknown ? "它可以访问本机的全部会话，受保护的除外。" : rules.length ? "清单里有 " + rules.length + " 条规则允许它访问本机会话。" : "清单没有向它开放任何本机会话。") + "</p>" +
-    (cells ? '<div class="pairs">' + cells + "</div>" : '<p class="empty">它现在没有打开的应用。</p>') +
-    '<div class="detail-actions"><button class="secondary" data-page="relay">多机与会话共享</button></div>';
+  return inspHead(tr("其他机器"), esc(m.name), badge(m.online ? "remote" : "idle", m.unknown ? tr("不在名册") : m.online ? tr("在线") : tr("离线"))) + '<div class="command"><code title="' + esc(id) + '">' + esc(id) + '</code><button class="icon-button" data-copy-text="' + esc(id) + '" title="' + tr("复制节点 ID") + '" aria-label="' + tr("复制节点 ID") + '">' + icon("copy") + '</button></div><p class="muted small">' + (!state.relay?.exposure?.restrictNodes && !m.unknown ? tr("它可以访问本机的全部会话，受保护的除外。") : rules.length ? tr("清单里有 {0} 条规则允许它访问本机会话。", rules.length) : tr("清单没有向它开放任何本机会话。")) + "</p>" + (cells ? '<div class="pairs">' + cells + "</div>" : '<p class="empty">' + tr("它现在没有打开的应用。") + "</p>") + '<div class="detail-actions"><button class="secondary" data-page="relay">' + tr("多机与会话共享") + "</button></div>";
 }
 function inspectOverview() {
   const model = buildHive(), all = model?.pairs ?? [], pairs = all.filter((p) => p.today > 0).sort((p, q) => q.today - p.today);
   const rows = pairs.slice(0, 30).map((p) => '<button class="pair-row" data-pair="' + esc(p.id) + '"><i class="bar ' + (p.issue ? "bad" : p.cross ? "remote" : "wire") + '"></i><span>' + esc(cellName(p.a) + " ⇄ " + cellName(p.b)) + "</span><b>" + p.today + "</b></button>").join("");
-  return '<header class="insp-head"><h2>今天的往来</h2><small>按应用两两统计；点一行看这一对的消息</small></header>' +
-    (rows ? '<div class="pairs">' + rows + "</div>" : '<p class="empty">' + (state.queueError ? "队列暂不可用" : "今天还没有往来") + "</p>") +
-    (all.length > pairs.length ? '<p class="muted small">另有 ' + (all.length - pairs.length) + " 对应用以前有过往来，点蜂巢盘上的格子或连线查看。</p>" : "") +
-    '<div class="detail-actions"><button class="secondary" data-page="messages">消息台账</button>' + (joined() ? '<button class="secondary" data-page="relay">多机</button>' : "") + "</div>";
+  return '<header class="insp-head"><h2>' + tr("今天的往来") + "</h2><small>" + tr("按应用两两统计；点一行看这一对的消息") + "</small></header>" + (rows ? '<div class="pairs">' + rows + "</div>" : '<p class="empty">' + (state.queueError ? tr("队列暂不可用") : tr("今天还没有往来")) + "</p>") + (all.length > pairs.length ? '<p class="muted small">' + tr("另有 {0} 对应用以前有过往来，点蜂巢盘上的格子或连线查看。", all.length - pairs.length) + "</p>" : "") + '<div class="detail-actions"><button class="secondary" data-page="messages">' + tr("消息台账") + "</button>" + (joined() ? '<button class="secondary" data-page="relay">' + tr("多机") + "</button>" : "") + "</div>";
 }
 function renderInspector() {
   const sel = state.sel;
@@ -1433,9 +1367,9 @@ async function runAction(kind, id) {
   state.busy = true;
   syncMaintenanceControls();
   render();
-  toast("正在处理…");
+  toast(tr("正在处理…"));
   try {
-    if (kind === "certify") toast("正在准备测试会话并验收两端回执，最长约 17 分钟…");
+    if (kind === "certify") toast(tr("正在准备测试会话并验收两端回执，最长约 17 分钟…"));
     const result = kind === "certify" ? await window.bridge.certify(id) : await window.bridge.update(kind, id);
     toast(result?.message ?? result ?? "");
     await desktops();
@@ -1461,29 +1395,29 @@ function openLedger(scope) {
   $("search").value = scope.search ?? "";
   page("messages");
 }
-const REVIEW_OUTCOMES = [["confirmed_delivered", "已确认送达或已执行", "目标会话里能看到这条消息或它的结果"],
-  ["confirmed_not_delivered", "已确认没有送达", "目标会话里没有它；需要的话由发出方重新发一条新消息"], ["ignored", "忽略", "不再需要核对"]];
+const REVIEW_OUTCOMES = [["confirmed_delivered", tr("已确认送达或已执行"), tr("目标会话里能看到这条消息或它的结果")],
+  ["confirmed_not_delivered", tr("已确认没有送达"), tr("目标会话里没有它；需要的话由发出方重新发一条新消息")], ["ignored", tr("忽略"), tr("不再需要核对")]];
 async function reviewMessage(id, action, outcome, note) {
   try {
     const result = await window.bridge.reviewMessage(id, action, outcome, note);
     if (result?.cancelled) return;
-    toast(action === "record" ? "已记录处理结论。" : action === "archive" ? "已归档。" : "已撤销结论。");
+    toast(action === "record" ? tr("已记录处理结论。") : action === "archive" ? tr("已归档。") : tr("已撤销结论。"));
     await queue();
-  } catch (error) { toast("没有完成：" + error.message); }
+  } catch (error) { toast(tr("没有完成：{0}", error.message)); }
 }
 async function deleteMessage(button) {
   button.disabled = true;
   try {
     const result = await window.bridge.deleteMessage(button.dataset.delete);
-    if (result.deleted) { toast("已删除，原文已归档。"); select(null); await queue(); }
-    else $("delete-result").textContent = result.cancelled ? "" : "未删除：" + result.reason;
-  } catch (error) { $("delete-result").textContent = "删除失败：" + error.message; }
+    if (result.deleted) { toast(tr("已删除，原文已归档。")); select(null); await queue(); }
+    else $("delete-result").textContent = result.cancelled ? "" : tr("未删除：{0}", result.reason);
+  } catch (error) { $("delete-result").textContent = tr("删除失败：{0}", error.message); }
   finally { button.disabled = false; }
 }
 document.addEventListener("click", (e) => {
   const pick = (selector) => e.target.closest(selector);
   const copy = pick("[data-copy-text]");
-  if (copy) return void window.bridge.copy(copy.dataset.copyText).then(() => toast("已复制"), (err) => toast(err.message));
+  if (copy) return void window.bridge.copy(copy.dataset.copyText).then(() => toast(tr("已复制")), (err) => toast(err.message));
   const open = pick("[data-open-thread]");
   if (open) return void window.bridge.threads("open", open.dataset.openApp, open.dataset.openThread).catch((err) => toast(err.message));
   const ask = pick("[data-ask]")?.dataset.ask;
@@ -1493,7 +1427,7 @@ document.addEventListener("click", (e) => {
     const decide = pick("[data-ask-decide]");
     if (decide || pick("[data-ask-submit]")) {
       const found = draftFrom(e.target);
-      if (!found) { toast("请求的内容变了，请再看一遍。"); return flushAsks(); }
+      if (!found) { toast(tr("请求的内容变了，请再看一遍。")); return flushAsks(); }
       return void submitAsk(ask, found.request, decide ? { decision: decide.dataset.askDecide } : AnswerCard.collect(found.request, found.draft));
     }
   }
@@ -1563,7 +1497,7 @@ window.bridge.onSystem?.(applySystem);
 const maximize = document.querySelector('[data-window="toggleMaximize"]');
 function syncWindowState(flag) {
   maximize.classList.toggle("is-maximized", flag);
-  maximize.title = flag ? "还原" : "最大化";
+  maximize.title = flag ? tr("还原") : tr("最大化");
   maximize.setAttribute("aria-label", maximize.title);
 }
 window.bridge.onMaximized(syncWindowState);
@@ -1585,14 +1519,23 @@ async function applyTheme(value) {
 }
 $("theme").onclick = (e) => { const b = e.target.closest("button[data-theme]"); if (b) applyTheme(b.dataset.theme); };
 void applyTheme(readTheme());
+// A new language redraws the whole page; Settings opens again after it.
+document.querySelectorAll("#language button").forEach((b) => { b.classList.toggle("active", b.dataset.language === I18n.choice); b.setAttribute("aria-checked", String(b.dataset.language === I18n.choice)); });
+$("language").onclick = (e) => {
+  const choice = e.target.closest("button[data-language]")?.dataset.language;
+  if (!choice || choice === I18n.choice) return;
+  try { if (choice === "system") localStorage.removeItem("language"); else localStorage.setItem("language", choice); sessionStorage.setItem("reopen", "settings"); } catch {}
+  location.reload();
+};
+void window.bridge.language?.(I18n.language).catch((e) => toast(e.message));
 const loginStartup = $("login-startup");
 async function syncLoginStartup(requested) {
   loginStartup.disabled = true;
   try {
     const actual = await window.bridge.loginStartup(requested);
     loginStartup.checked = actual;
-    $("startup-note").textContent = actual ? "已注册当前用户登录启动项" : "进入 Windows 后显示本机工作区";
-    if (requested !== undefined && requested !== actual) throw Error("Windows 启动项状态未生效");
+    $("startup-note").textContent = actual ? tr("已注册当前用户登录启动项") : tr("进入 Windows 后显示本机工作区");
+    if (requested !== undefined && requested !== actual) throw Error(tr("Windows 启动项状态未生效"));
   } catch (error) {
     $("startup-note").textContent = error.message;
   } finally { loginStartup.disabled = false; }
@@ -1604,8 +1547,7 @@ syncLoginStartup();
 function syncMaintenanceControls() {
   const operation = state.maintenance, status = $("maintenance-status");
   status.hidden = !operation;
-  status.textContent = operation ? "正在" + operation.label + "，开始于 " +
-    new Date(operation.startedAt).toLocaleTimeString("zh-CN", { hour12: false }) + "。完成后可继续操作。" : "";
+  status.textContent = operation ? tr("正在{0}，开始于 {1}。完成后可继续操作。", operation.label, new Date(operation.startedAt).toLocaleTimeString(I18n.locale, { hourCycle: "h23" })) : "";
   $("canary-watch").disabled = !!(watching || locked());
 }
 async function maintenanceStatus() {
@@ -1615,7 +1557,7 @@ async function maintenanceStatus() {
     state.maintenance = operation;
     syncMaintenanceControls();
     if (changed) render();
-  } catch (e) { $("maintenance-status").hidden = false; $("maintenance-status").textContent = "无法读取维护状态。" + e.message; }
+  } catch (e) { $("maintenance-status").hidden = false; $("maintenance-status").textContent = tr("无法读取维护状态。{0}", e.message); }
 }
 async function watchStatus(change = false) {
   if (watching) return;
@@ -1627,8 +1569,8 @@ async function watchStatus(change = false) {
     toggle.checked = prefs.enabled;
     const last = prefs.attempts?.[prefs.latest];
     $("canary-watch-status").textContent = last
-      ? "最近一次：" + [last.status, time(last.at), last.error, last.cleanupHint, ...Object.entries(last.packages || {}).map(([app, p]) => appName(app) + " " + (p.capabilities || []).map(capLabel).join("、"))].filter(Boolean).join(" · ")
-      : "尚未自动验收过构建";
+      ? tr("最近一次：{0}", [last.status, time(last.at), last.error, last.cleanupHint, ...Object.entries(last.packages || {}).map(([app, p]) => appName(app) + " " + (p.capabilities || []).map(capLabel).join(tr("、")))].filter(Boolean).join(" · "))
+      : tr("尚未自动验收过构建");
   } catch (e) { if (change) toggle.checked = !toggle.checked; $("canary-watch-status").textContent = e.message; }
   finally { watching = false; syncMaintenanceControls(); }
 }
@@ -1655,7 +1597,7 @@ async function queue() {
     state.queueError = "";
     if (changed) { state.detail = null; render(); }
   } catch (e) {
-    state.queueError = "无法读取队列。" + e.message;
+    state.queueError = tr("无法读取队列。{0}", e.message);
     render();
   } finally { fetching = false; errors(); }
 }
@@ -1667,7 +1609,7 @@ async function desktops() {
     state.snapshot = await window.bridge.desktops();
     state.adapterError = "";
   } catch (e) {
-    state.adapterError = "桌面检查失败。" + e.message;
+    state.adapterError = tr("桌面检查失败。{0}", e.message);
   } finally {
     inspecting = false;
     $("refresh").classList.remove("spinning");
@@ -1786,7 +1728,7 @@ async function loadIcons() {
 function schemeChanged() {
   const toggle = $("theme-toggle"), dark = darkScheme();
   toggle.classList.toggle("is-dark", dark);
-  toggle.title = dark ? "切换到浅色" : "切换到深色";
+  toggle.title = dark ? tr("切换到浅色") : tr("切换到深色");
   toggle.setAttribute("aria-label", toggle.title);
   // Codex ships a light and a dark mark.
   render();
@@ -1795,7 +1737,9 @@ $("theme-toggle").addEventListener("click", () => void applyTheme(darkScheme() ?
 if (typeof matchMedia === "function") matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", schemeChanged);
 
 $("refresh").onclick = () => { queue(); desktops(); loadRelay(); void loadTitles(); void loadWaiting(); if (state.page === "setup") loadSetup(); };
-page("space");
+let reopen = null;
+try { reopen = sessionStorage.getItem("reopen"); sessionStorage.removeItem("reopen"); } catch {}
+page(reopen === "settings" ? "settings" : "space");
 queue();
 desktops();
 void loadRelay();

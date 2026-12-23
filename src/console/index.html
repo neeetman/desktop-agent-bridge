@@ -163,7 +163,7 @@
 
         <section data-view="health" hidden>
           <div id="supervisor" class="summary"></div>
-          <div class="section-head"><h2>应用</h2><span class="hint">每个应用按顺序检查，进度条显示停在哪一步</span></div>
+          <div class="section-head"><h2>各应用</h2><span class="hint">每个应用按顺序检查，进度条显示停在哪一步</span></div>
           <div id="app-grid" class="app-grid"></div>
           <div class="section-head"><h2>健康探测</h2><span class="hint">每个应用独立探测：服务 HTTP 检查后做一次只读原生会话查询。连续三次失败且超过 60 秒才确认故障。</span></div>
           <div id="probes" class="app-grid"></div>
@@ -224,6 +224,14 @@
                 <button data-theme="dark" role="radio">深色</button>
               </div>
             </div>
+            <div class="row-setting">
+              <span><strong>语言</strong><small>通知和托盘面板也用这个语言</small></span>
+              <div class="segmented" id="language" role="radiogroup" aria-label="语言">
+                <button data-language="system" role="radio">跟随系统</button>
+                <button data-language="zh" role="radio">简体中文</button>
+                <button data-language="en" role="radio">English</button>
+              </div>
+            </div>
           </section>
           <section class="panel">
             <div class="panel-head"><h2>本机</h2></div>
@@ -251,6 +259,8 @@
       </div>
     </aside>
     <script src="bridge-tauri.js"></script>
+    <script src="locale-en.js"></script>
+    <script src="i18n.js"></script>
     <script src="hive-model.js"></script>
     <script src="hive-view.js"></script>
     <script src="answer-card.js"></script>

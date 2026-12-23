@@ -2,6 +2,7 @@
 // traffic counted per pair of apps. Pure geometry and counting from queue rows; no DOM,
 // so the console, the phone controller and the tests share it.
 (function (root, factory) {
+  if (typeof module === "object" && module.exports) root.tr ??= require("./i18n.js").tr;
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.HiveModel = api;
@@ -108,7 +109,7 @@
     for (const cell of cells.values()) cell.sessions.sort((p, q) => (q.pending + q.issue + q.unread) - (p.pending + p.issue + p.unread) || q.last.localeCompare(p.last));
 
     // 2. Machines: this one at the centre, the others placed round it with room between.
-    const machines = [{ id: "", name: input.self?.name || "本机", local: true, online: true }];
+    const machines = [{ id: "", name: input.self?.name || tr("本机"), local: true, online: true }];
     const known = new Set([""]);
     for (const node of [...nodes].sort((p, q) => String(p.name).localeCompare(String(q.name)))) {
       if (!node?.nodeId || node.nodeId === selfId || known.has(node.nodeId)) continue;

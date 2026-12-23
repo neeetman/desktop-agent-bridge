@@ -17,8 +17,8 @@ Windows 上的 Codex、Claude Code、DeepSeek Harness 和 Antigravity：它们�
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-hero-dark.webp">
-  <img src="docs/assets/console-hero-light.webp" alt="控制台：三台机器上的四种应用、它们之间的消息，以及两个在等回答的会话" width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-hero-dark.zh-CN.webp">
+  <img src="docs/assets/console-hero-light.zh-CN.webp" alt="控制台：三台机器上的四种应用、它们之间的消息，以及两个在等回答的会话" width="900">
 </picture>
 
 <sub>控制台，图中是示例数据</sub>
@@ -39,8 +39,8 @@ Claude 请 Codex 审查，Codex 审完回报，原来的会话接着做。<br>
 各个应用、各台机器上的提问和权限审批，连同全部选项列在一起，在控制台直接作答。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-answer-dark.webp">
-  <img src="docs/assets/console-answer-light.webp" alt="两张卡片：一条命令可以允许一次或拒绝，一个问题有三个选项" width="560">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-answer-dark.zh-CN.webp">
+  <img src="docs/assets/console-answer-light.zh-CN.webp" alt="两张卡片：一条命令可以允许一次或拒绝，一个问题有三个选项" width="560">
 </picture>
 
 ### 多台机器，一张图

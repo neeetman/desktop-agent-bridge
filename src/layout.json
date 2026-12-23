@@ -110,6 +110,8 @@
     "relay-sidecar.mjs": "scripts/dev/relay-sidecar.mjs",
     "relay-view.cjs": "src/console/relay-view.cjs",
     "tokens.css": "src/console/tokens.css",
+    "i18n.js": "src/console/i18n.js",
+    "locale-en.js": "src/console/locale-en.js",
     "hive-model.js": "src/console/hive-model.js",
     "hive-view.js": "src/console/hive-view.js",
     "answer-card.js": "src/console/answer-card.js",

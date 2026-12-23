@@ -21,7 +21,7 @@ Codex, Claude Code, DeepSeek Harness and Antigravity on Windows: their chats sen
   <img src="docs/assets/console-hero-light.webp" alt="The console: four apps on three machines, messages between them, and two chats waiting for an answer" width="900">
 </picture>
 
-<sub>The console with example data. Its interface is in Chinese.</sub>
+<sub>The console with example data. Its interface comes in English and Chinese.</sub>
 
 </div>
 

@@ -316,6 +316,7 @@ i svg { width: 18px; height: 18px; }
 .panel-head p { margin-top: 4px; max-width: 72ch; }
 .panel-head .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .section-head { display: flex; align-items: baseline; gap: 12px; margin-top: 6px; }
+.section-head h2 { white-space: nowrap; }
 .hint { color: var(--faint); font-size: var(--t-s); }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 18px; }
 .stack { display: flex; flex-direction: column; gap: 18px; }

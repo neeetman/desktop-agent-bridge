@@ -7,6 +7,7 @@ const {
   nativeTheme,
 } = require("electron");
 const path = require("node:path");
+const I18n = require("./i18n.js");
 const { pathToFileURL } = require("node:url");
 
 function previewBounds(area, point, width = 344, height = 312) {
@@ -75,12 +76,12 @@ function installTray(main, material, loadStatus) {
     preview.show();
     preview.focus();
     const id = ++request;
-    preview.webContents.send("tray:status", { label: "正在读取路由状态…" });
+    preview.webContents.send("tray:status", { label: I18n.tr("正在读取路由状态…") });
     let status;
     try {
       status = await loadStatus();
     } catch {
-      status = { label: "路由暂时不可用" };
+      status = { label: I18n.tr("路由暂时不可用") };
     }
     if (id === request && preview?.isVisible())
       preview.webContents.send("tray:status", status);
@@ -97,7 +98,7 @@ function installTray(main, material, loadStatus) {
     if (action === "quit") app.quit();
     if (action === "hide") preview.hide();
   });
-  tray.setToolTip("Desktop Agent Bridge · 右键查看状态");
+  tray.setToolTip("Desktop Agent Bridge");
   tray.on("click", show);
   tray.on(
     "right-click",
