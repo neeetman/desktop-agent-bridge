@@ -321,7 +321,9 @@ export class Compatibility {
   }
   async plan(app,profileId){const inventory=await this.inventory();const state=this.state(),selected=this.evaluate(app,inventory,state,profileId);return {app,from:state.apps[app]?.profileId??null,to:selected.profile.id,generation:selected.generation,requiresIdle:true,requiresHelperProbe:true,rollbackPossible:!!state.apps[app]?.previousProfileId,protected:this.protectedThreads().length>0,protectedIdleMaintenance:app==='codex'&&this.idleProtectedMaintenance()};}
   protectedThreads(){return readJson(path.join(this.root,'runtime/router/protected-threads.json'),{threadIds:[]}).threadIds??[];}
-  async activate(app,profileId,{idleProbe,attachProbe}={}){
+  // A waiting transition holds back all native work, reads included. onlyIfIdle (automatic switches)
+  // withdraws it when the desktop is busy, so the current adapter keeps working until the next try.
+  async activate(app,profileId,{idleProbe,attachProbe,onlyIfIdle=false}={}){
     const inventory=await this.inventory();let transition;const runner={pid:process.pid,id:crypto.randomUUID(),expiresAt:this.now()+180000};
     await this.locked(()=>{
       const state=this.state(),selected=this.pin(this.evaluate(app,inventory,state,profileId)),old=state.apps[app];
@@ -345,7 +347,7 @@ export class Compatibility {
       if(!result?.ready||canonical(result.binding)!==canonical(binding))throw compatError('CONTRACT_MISMATCH','Candidate helper probe did not confirm binding/readiness');
       await this.locked(async()=>{const state=this.state(),current=state.apps[app];if(current.transition?.id!==transition.id)throw compatError('CONFIG_EPOCH_CHANGED','Transition changed concurrently');const checked=this.pin(this.evaluate(app,await this.inventory(),state,profileId));if(checked.generation!==transition.generation||checked.profileDigest!==transition.candidate.profileDigest)throw compatError('CONFIG_EPOCH_CHANGED','Desktop/profile changed during activation');state.apps[app]={...transition.previous,...checked,profileId,previousProfileId:transition.from,binding,activationEpoch:binding.activationEpoch,phase:'ready',circuits:{},transition:null};this.save(state,{app,event:'transition.committed',id:transition.id});});
       return {activated:true,profileId,binding};
-    }catch(error){await this.locked(()=>{const state=this.state();const row=state.apps[app];if(row?.transition?.id===transition.id&&row.transition.runner?.id===runner.id){row.transition.phase=row.transition.phase==='attaching'&&!error.beforeInstall?'recoveryRequired':'waitingIdle';delete row.transition.runner;row.transition.error=error.code??'ATTACHMENT_ERROR';this.save(state,{app,event:'transition.deferred',id:transition.id,code:error.code});}});throw error;}
+    }catch(error){await this.locked(()=>{const state=this.state();const row=state.apps[app];if(row?.transition?.id===transition.id&&row.transition.runner?.id===runner.id){row.transition.phase=row.transition.phase==='attaching'&&!error.beforeInstall?'recoveryRequired':'waitingIdle';delete row.transition.runner;row.transition.error=error.code??'ATTACHMENT_ERROR';const withdrawn=onlyIfIdle&&row.transition.phase==='waitingIdle';if(withdrawn)row.transition=null;this.save(state,{app,event:withdrawn?'transition.withdrawn':'transition.deferred',id:transition.id,code:error.code});}});throw error;}
   }
   async recover(app){return this.locked(()=>{const state=this.state(),row=state.apps[app],transition=row?.transition;if(!transition)return {recovered:false};if(transition.phase!=='waitingIdle')throw compatError('RECOVERY_REQUIRED','Attachment may have started; restart the desktop before clearing transition');if(transition.runner?.expiresAt>this.now()&&this.alive(transition.runner.pid))throw compatError('REFRESH_DEFERRED_BUSY','A live activation runner still owns this transition');row.transition=null;this.save(state,{app,event:'transition.cancelled',id:transition.id});return {recovered:true};});}
   async importPackage(directory){

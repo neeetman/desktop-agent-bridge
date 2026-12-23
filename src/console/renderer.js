@@ -70,11 +70,11 @@ const CODES = {
   ECONNREFUSED: "后端服务拒绝连接",
   TIMEOUT: "探测超时",
   // Cross-machine delivery (docs/multi-node-relay.md §8–10)
-  RECIPIENT_NOT_EXPOSED: "对方节点的暴露清单没有包含这个会话（或会话不存在），消息被拒收",
+  RECIPIENT_NOT_EXPOSED: "对方机器没有共享这个会话（受保护、那边限制了共享、版本较旧），或会话不存在，消息被拒收",
   RELAY_NOT_CONFIGURED: "这台机器还没有加入多机线路",
   UNKNOWN_NODE: "名册里没有这个节点",
   NATIVE_CHANNEL_AVAILABLE: "同一应用可以直接用原生会话消息送达，不经过中继",
-  NODE_NO_ANSWER: "对方节点没有及时回应（离线，或没有向本机暴露任何会话）",
+  NODE_NO_ANSWER: "对方节点没有及时回应（离线，或没有向本机共享任何会话）",
   BAD_ADDRESS: "对方节点认为收件地址无效",
   BAD_MESSAGE: "对方节点认为消息内容无效",
   REMOTE_KIND_UNSUPPORTED: "这种消息类型暂时不能跨机发送",
@@ -104,7 +104,7 @@ const PENDING = ["queued", "waiting_for_adapter", "waiting_for_contract", "waiti
 const FILTERS = [["", "全部"], ["pending", "待处理"], ["delivered", "已投递"], ["read", "已读 / 已回复"], ["issue", "需检查"], ["reviewed", "已复核"]];
 const PAGES = {
   messages: ["消息台账", "全部投递记录：筛选、复核记录与删除"],
-  relay: ["多机", "经公网中继连接的其他机器与暴露清单"],
+  relay: ["多机", "经公网中继连接的其他机器与会话共享"],
   compat: ["适配", "桌面构建与适配包：从 GitHub 获取或验收"],
   health: ["健康", "应用诊断、健康探测与后台服务"],
   setup: ["接入", "各应用的 MCP 配置与 desktop-bridge skill"],
@@ -115,7 +115,7 @@ const state = {
   page: "space", rows: [], waiting: [], index: 0, sel: null, detail: null, returnTo: null, scope: null, filter: "", busy: false,
   snapshot: null, queueError: "", adapterError: "", certifyApp: null, maintenance: null,
   setup: null, setupError: "", setupLoading: false,
-  relay: null, relayError: "", crossOnly: false, exposureDraft: null, exposureBase: null,
+  relay: null, relayError: "", crossOnly: false, exposureDraft: null, exposureRestrict: false, exposureBase: null,
   // The board: session names, first lines of messages, app icons, and the camera (null = fit all).
   titles: {}, previews: {}, icons: {}, glyphs: {}, cam: null, camView: null, level: "normal", scheme: null,
 };
@@ -926,21 +926,22 @@ function renderExposureView() {
   const exposure = state.relay?.exposure;
   $("exposure-edit").disabled = !state.relay || locked() || !!state.exposureDraft;
   if (!exposure) { $("exposure-view").innerHTML = '<p class="empty">正在读取</p>'; return; }
-  const note = '<p class="muted small">受保护会话（当前 ' + exposure.protectedCount + " 个）无论清单怎么写都不会暴露。</p>";
+  const note = '<p class="muted small">受保护会话（当前 ' + exposure.protectedCount + " 个）始终不共享。</p>";
   if (exposure.error) {
-    $("exposure-view").innerHTML = '<p class="detail-error"><b>暴露清单无法读取</b>' + esc(exposure.error) + "。路由按出错处理，远程节点目前列不出也投递不了本机会话。编辑并保存会替换这个文件。</p>" + note;
+    $("exposure-view").innerHTML = '<p class="detail-error"><b>共享设置无法读取</b>' + esc(exposure.error) + "。路由按出错处理，远程节点目前列不出也投递不了本机会话。编辑并保存会替换这个文件。</p>" + note;
     return;
   }
-  $("exposure-view").innerHTML = (exposure.rules.length ? '<div class="rules">' + exposure.rules.map((rule) =>
+  const mode = "<p>" + (exposure.restrictNodes ? badge("warn", "只共享清单里的会话") : badge("ok", "全部共享") + ' <span class="muted small">其他机器可以访问全部会话' + (exposure.rules.length ? "；下面的规则目前只对控制端起作用" : "") + "。</span>") + "</p>";
+  $("exposure-view").innerHTML = mode + (exposure.rules.length ? '<div class="rules">' + exposure.rules.map((rule) =>
     '<dl class="rule"><dt>来自</dt><dd>' + rule.peers.map(peerChip).join("") + "</dd><dt>应用</dt><dd>" + tag(rule.app) + "</dd>" +
     "<dt>允许</dt><dd>" + EXPOSURE_ACTIONS.filter(([key]) => rule.allow.includes(key)).map(([key, label, note]) => '<span class="chip" title="' + esc(note) + '">' + esc(label) + "</span>").join("") + "</dd>" +
     (rule.threads ? "<dt>会话</dt><dd>" + rule.threads.map((id) => "<code>" + esc(id) + "</code>").join("") + "</dd>" : "") +
     (rule.projects ? "<dt>项目目录</dt><dd>" + rule.projects.map((dir) => "<code>" + esc(dir) + "</code>").join("") + "</dd>" : "") + "</dl>").join("") + "</div>"
-    : '<p class="empty">暴露清单为空：远程节点看不到，也投递不了这台机器上的任何会话。</p>') + note;
+    : exposure.restrictNodes ? '<p class="empty">清单为空：其他机器看不到，也投递不了这台机器上的任何会话。</p>' : "") + note;
 }
 const toDraft = (rule) => ({ peers: rule.peers.join(", "), app: rule.app, ...Object.fromEntries(EXPOSURE_ACTIONS.map(([key]) => [key, rule.allow.includes(key)])),
   threads: (rule.threads ?? []).join("\n"), projects: (rule.projects ?? []).join("\n") });
-const draftConfig = () => ({ version: 1, rules: state.exposureDraft.map((rule) => ({
+const draftConfig = () => ({ version: 1, restrictNodes: state.exposureRestrict, rules: state.exposureDraft.map((rule) => ({
   peers: rule.peers.split(/[,，\s]+/), app: rule.app, allow: EXPOSURE_ACTIONS.map(([key]) => key).filter((key) => rule[key]),
   threads: rule.threads.split(/[\n,，]+/), projects: rule.projects.split(/\n+/),
 })) });
@@ -949,6 +950,7 @@ function renderExposureEditor() {
   $("exposure-editor").hidden = !editing;
   $("exposure-view").hidden = editing;
   if (!editing) return;
+  $("exposure-restrict").checked = state.exposureRestrict;
   $("peer-options").innerHTML = ['<option value="*">所有节点</option>', ...(state.relay?.nodes ?? []).map((node) => '<option value="' + esc(node.name) + '">' + esc(node.nodeId) + "</option>")].join("");
   $("exposure-rules").innerHTML = state.exposureDraft.map((rule, i) =>
     '<div class="rule-edit" data-rule="' + i + '">' +
@@ -959,7 +961,7 @@ function renderExposureEditor() {
     '<label>会话 ID（每行一个）<textarea data-field="threads" rows="3">' + esc(rule.threads) + "</textarea></label>" +
     '<label>项目目录（每行一个，包含子目录）<textarea data-field="projects" rows="3">' + esc(rule.projects) + "</textarea></label>" +
     '<div class="rule-foot"><span class="muted small">规则 ' + (i + 1) + '</span><button class="ghost" data-remove-rule="' + i + '">删除这条规则</button></div></div>').join("") ||
-    '<p class="empty">没有规则：保存后远程节点看不到本机任何会话。</p>';
+    '<p class="empty">没有规则。' + (state.exposureRestrict ? "保存后其他机器看不到本机任何会话。" : "其他机器仍可访问全部会话。") + "</p>";
   $("exposure-save").disabled = locked();
 }
 function exposureResult(tone, html) {
@@ -971,6 +973,7 @@ function exposureResult(tone, html) {
 function startExposureEdit() {
   if (!state.relay || state.exposureDraft) return;
   state.exposureDraft = state.relay.exposure.rules.map(toDraft);
+  state.exposureRestrict = state.relay.exposure.restrictNodes === true;
   state.exposureBase = state.relay.exposure.revision;
   exposureResult("", "");
   renderExposureView();
@@ -985,6 +988,11 @@ function stopExposureEdit() {
 }
 $("exposure-edit").onclick = startExposureEdit;
 $("exposure-cancel").onclick = stopExposureEdit;
+$("exposure-restrict").onchange = (e) => {
+  state.exposureRestrict = e.target.checked;
+  exposureResult("", "");
+  renderExposureEditor();
+};
 $("exposure-add").onclick = () => {
   state.exposureDraft.push({ peers: "", app: "codex", list: false, read: false, message: true, threads: "", projects: "" });
   renderExposureEditor();
@@ -1006,7 +1014,7 @@ $("exposure-check").onclick = async () => {
   try {
     const result = await window.bridge.relayExposure("validate", draftConfig());
     if (!result.ok) return exposureResult("bad", "<b>不能保存：</b>" + esc(result.error));
-    exposureResult("ok", "<b>格式正确，保存后生效的规则：</b>" + (result.rules.length ? "<ul>" + result.rules.map((line) => "<li>" + esc(line) + "</li>").join("") + "</ul>" : "没有规则，远程节点看不到任何会话。"));
+    exposureResult("ok", "<b>格式正确。" + (state.exposureRestrict ? "其他机器和控制端只能访问：" : "其他机器全部共享，控制端只能访问：") + "</b>" + (result.rules.length ? "<ul>" + result.rules.map((line) => "<li>" + esc(line) + "</li>").join("") + "</ul>" : state.exposureRestrict ? "没有规则，其他机器看不到任何会话。" : "其他机器可以访问全部会话，受保护的除外。"));
   } catch (e) { exposureResult("bad", esc(e.message)); }
 };
 $("exposure-save").onclick = async () => {
@@ -1014,7 +1022,7 @@ $("exposure-save").onclick = async () => {
   $("exposure-save").disabled = true;
   try {
     const result = await window.bridge.relayExposure("save", draftConfig(), state.exposureBase);
-    if (result.saved) { state.relay = result.relay; stopExposureEdit(); toast("暴露清单已保存，立即生效。"); render(); return; }
+    if (result.saved) { state.relay = result.relay; stopExposureEdit(); toast("共享设置已保存，立即生效。"); render(); return; }
     if (result.cancelled) return;
     if (result.conflict) { await loadRelay(); state.exposureBase = state.relay?.exposure.revision ?? state.exposureBase; }
     exposureResult("bad", "<b>没有保存：</b>" + esc(result.error));
@@ -1194,7 +1202,7 @@ function inspectCell(key) {
   const sessions = cell.sessions.slice(0, 40).map((s) => { const [label, ink] = sessionState(s);
     return '<button class="session-row" data-session="' + esc(s.key) + '"><span class="session-text"><b>' + esc(s.title || shortId(s.threadId)) + '</b><small class="mono">' + esc(shortId(s.threadId)) + '</small></span>' +
       '<span class="session-side"><span style="color:' + ink + '">' + esc(label) + "</span><small>" + s.total + " 条</small></span></button>"; }).join("");
-  const actions = remote ? '<button class="secondary" data-machine="' + esc(cell.node) + '">这台机器</button><button class="secondary" data-page="relay">多机与暴露清单</button>'
+  const actions = remote ? '<button class="secondary" data-machine="' + esc(cell.node) + '">这台机器</button><button class="secondary" data-page="relay">多机与会话共享</button>'
     : '<button class="secondary" data-page="compat">适配包</button><button class="secondary" data-page="health">健康与服务</button><button class="secondary" data-page="setup">MCP 接入</button>';
   return inspHead(remote ? nodeName(cell.node) : "本机" + (state.relay?.self?.name ? " · " + state.relay.self.name : ""), avatar(cell.app, icons) + " " + esc(cell.app ? appName(cell.app) : "这台机器"), status) +
     (remote ? "" : appCard(cell.app)) +
@@ -1230,9 +1238,9 @@ function inspectMachine(id) {
   const rules = (state.relay?.exposure?.rules ?? []).filter((rule) => rule.peers.includes("*") || rule.peers.includes(id) || rule.peers.includes(m.name));
   return inspHead("其他机器", esc(m.name), badge(m.online ? "remote" : "idle", m.unknown ? "不在名册" : m.online ? "在线" : "离线")) +
     '<div class="command"><code title="' + esc(id) + '">' + esc(id) + '</code><button class="icon-button" data-copy-text="' + esc(id) + '" title="复制节点 ID" aria-label="复制节点 ID">' + icon("copy") + "</button></div>" +
-    '<p class="muted small">' + (rules.length ? "暴露清单里有 " + rules.length + " 条规则允许它访问本机会话。" : "暴露清单没有向它开放任何本机会话。") + "</p>" +
+    '<p class="muted small">' + (!state.relay?.exposure?.restrictNodes && !m.unknown ? "它可以访问本机的全部会话，受保护的除外。" : rules.length ? "清单里有 " + rules.length + " 条规则允许它访问本机会话。" : "清单没有向它开放任何本机会话。") + "</p>" +
     (cells ? '<div class="pairs">' + cells + "</div>" : '<p class="empty">还没有和它的应用往来过。</p>') +
-    '<div class="detail-actions"><button class="secondary" data-page="relay">多机与暴露清单</button></div>';
+    '<div class="detail-actions"><button class="secondary" data-page="relay">多机与会话共享</button></div>';
 }
 function inspectOverview() {
   const model = buildHive(), all = model?.pairs ?? [], pairs = all.filter((p) => p.today > 0).sort((p, q) => q.today - p.today);

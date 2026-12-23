@@ -193,6 +193,15 @@ test('saving the exposure list validates, confirms and writes atomically', async
   assert.match(f.dialogs[1].detail, /\+ laptop 可读取 claude 的 1 个会话/);
   assert.match(f.dialogs[1].detail, /列出、读取和投递/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'runtime/relay/exposure.json'), 'utf8')), readDraft);
+  // Restricting other machines to the list, and lifting it again, are both spelled out before saving.
+  const file = path.join(root, 'runtime/relay/exposure.json'), base = () => view.exposureRevision(fs.readFileSync(file, 'utf8'));
+  const restricted = await f.relayExposure('save', {...readDraft, restrictNodes: true}, base());
+  assert.equal(restricted.relay.exposure.restrictNodes, true);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).restrictNodes, true);
+  assert.match(f.dialogs[2].detail, /其他机器改为只能访问清单里的会话/);
+  await f.relayExposure('save', {...readDraft, restrictNodes: false}, base());
+  assert.match(f.dialogs[3].detail, /其他机器改为可以访问全部会话/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), readDraft);
 });
 
 test('a stale base revision, a cancelled dialog or a running operation writes nothing', async (t) => {

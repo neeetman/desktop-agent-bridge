@@ -81,7 +81,7 @@ test('two machines exchange a message, receipts and a reply through the relay; e
         turns: Array.from({ length: 8 }, (_, i) => ({ id: `turn-${i}`, items: [{ type: 'agentMessage', text: i === 0 ? 'x'.repeat(20000) : `第 ${i} 轮` }] })) },
       { app: 'codex', id: 'b-codex-other', cwd: 'D:/private', title: 'Private' },
       { app: 'claude', id: 'b-claude', cwd: 'D:/work/api', title: 'Claude on laptop' },
-    ], { version: 1, rules: [{ peers: ['desk'], app: 'codex', projects: ['D:\\work\\api'], allow: ['list', 'read', 'message'] }, { peers: ['desk'], app: 'claude', threads: ['b-claude'], allow: ['list'] }] });
+    ], { version: 1, restrictNodes: true, rules: [{ peers: ['desk'], app: 'codex', projects: ['D:\\work\\api'], allow: ['list', 'read', 'message'] }, { peers: ['desk'], app: 'claude', threads: ['b-claude'], allow: ['list'] }] });
     for (const m of [desk, laptop]) {
       m.store.writeConfig({ relayUrl: relay.url, relayOrigin: ORIGIN, meshId: null });
       m.public = await m.store.createIdentity(m.name);
@@ -199,6 +199,22 @@ test('two machines exchange a message, receipts and a reply through the relay; e
     assert.ok(read.turns[0].items[0].text.length < 9000);
     for (const [app, threadId] of [['codex', 'b-codex-other'], ['claude', 'b-claude'], ['claude', 'nonexistent']])
       await assert.rejects(desk.call('/v1/relay/thread', { node: 'laptop', app, threadId }), e => e.code === 'THREAD_NOT_EXPOSED', `${threadId} must not be readable`);
+
+    // Without restrictNodes the same rules no longer limit another machine; only protected chats stay hidden.
+    const limited = fs.readFileSync(laptop.store.files.exposure, 'utf8');
+    fs.writeFileSync(laptop.store.files.exposure, JSON.stringify({ ...JSON.parse(limited), restrictNodes: undefined }));
+    fs.writeFileSync(path.join(laptop.router.router.directory, 'protected-threads.json'), JSON.stringify({ threadIds: ['b-claude'] }));
+    const open = await desk.call('/v1/relay/threads', { node: 'laptop' });
+    assert.deepEqual(open.results.find(r => r.app === 'codex').threads.map(t => t.id), ['b-codex', 'b-codex-other']);
+    assert.deepEqual(open.results.find(r => r.app === 'claude').threads, []);
+    assert.equal((await desk.call('/v1/relay/thread', { node: 'laptop', app: 'codex', threadId: 'b-codex-other' })).thread.title, 'Private');
+    await assert.rejects(desk.call('/v1/relay/thread', { node: 'laptop', app: 'claude', threadId: 'b-claude' }), e => e.code === 'THREAD_NOT_EXPOSED');
+    await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: 'laptop', app: 'codex', threadId: 'b-codex-other' }, text: '默认共享', messageId: 'm-open' });
+    await waitFor(() => laptop.desktop.sends.find(s => s.threadId === 'b-codex-other' && s.prompt.includes('默认共享')), 'delivered to a chat no rule lists');
+    const guarded = await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: 'laptop', app: 'claude', threadId: 'b-claude' }, text: 'x', messageId: 'm-guarded' });
+    await waitFor(async () => (await desk.call('/v1/message', { id: guarded.id })).job.lastErrorCode === 'RECIPIENT_NOT_EXPOSED', 'protected chat refuses the message');
+    fs.writeFileSync(laptop.store.files.exposure, limited);
+    fs.rmSync(path.join(laptop.router.router.directory, 'protected-threads.json'));
 
     // Offline recipient: the envelope waits at the relay and is delivered after reconnecting.
     await laptop.relayLink.stop(); links.splice(links.indexOf(laptop.relayLink), 1);

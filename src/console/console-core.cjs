@@ -194,19 +194,19 @@ async function relayExposure(action, draft, baseRevision) {
   if (action === "validate") return { ok: true, config, rules: config.rules.map(relayView.describeRule) };
   if (action !== "save") throw Error("Unknown exposure action");
   if (typeof baseRevision !== "string" || !/^(absent|[0-9a-f]{16})$/.test(baseRevision)) throw Error("Invalid exposure revision");
-  beginMaintenance("保存暴露清单");
+  beginMaintenance("保存共享设置");
   try {
     const file = relayFile("exposure.json"), raw = await readRaw(file);
     if (relayView.exposureRevision(raw) !== baseRevision)
-      return { ok: false, conflict: true, error: "暴露清单在编辑期间被改动过。已重新读取，请核对后再保存。" };
+      return { ok: false, conflict: true, error: "共享设置在编辑期间被改动过。已重新读取，请核对后再保存。" };
     let before = null;
     try { before = raw == null ? null : validateExposure(JSON.parse(raw)); } catch {}
     const change = relayView.exposureChangeSummary(before, config);
-    if (!(await confirm("保存暴露清单？", change.lines.join("\n") + "\n\n保存后立即生效：远程节点只能列出、读取和投递清单里允许的会话，受保护会话始终不暴露。")))
+    if (!(await confirm("保存共享设置？", change.lines.join("\n") + "\n\n保存后立即生效：" + (config.restrictNodes ? "其他机器和控制端都只能列出、读取和投递清单里允许的会话" : "其他机器可以列出、读取和投递全部会话，清单只限制控制端") + "，受保护会话始终不共享。")))
       return { ok: false, cancelled: true };
     const { writeJson } = await import(pathToFileURL(path.join(root, "src/lib/json-storage.mjs")).href);
     writeJson(file, config);
-    await fs.appendFile(relayFile("audit.jsonl"), JSON.stringify({ at: new Date().toISOString(), event: "exposure.update", source: "console", rules: config.rules.length, added: change.added, removed: change.removed }) + "\n").catch(() => {});
+    await fs.appendFile(relayFile("audit.jsonl"), JSON.stringify({ at: new Date().toISOString(), event: "exposure.update", source: "console", rules: config.rules.length, restrictNodes: config.restrictNodes === true, added: change.added, removed: change.removed }) + "\n").catch(() => {});
     return { ok: true, saved: true, relay: await relayStatus() };
   } finally { updating = null; }
 }
@@ -296,6 +296,7 @@ async function checkUnknown() {
       // Nothing on GitHub: check the running build's interfaces against the closest validated adapter.
       fallback:app=>{updating.label="检查新版本的原生接口 "+app;return cli("compat","fallback","--app",app);},
       activate:activateWhenIdle,
+      activateIfIdle:(app,profileId)=>cli("compat","activate","--app",app,"--profile",profileId,"--only-if-idle"),
       notify,save,now:Date.now,certifying:prefs.enabled,
     });
     if(fetched.some(r=>r.status==="found"))return;

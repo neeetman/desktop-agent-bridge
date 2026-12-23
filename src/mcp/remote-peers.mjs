@@ -8,7 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { canonicalJson, AWAITING_KINDS } from '../core/contracts.mjs';
 import { readJson, writeJson } from '../lib/json-storage.mjs';
-import { validateExposure, exposed } from '../relay/exposure.mjs';
+import { validateExposure, exposed, mayShare } from '../relay/exposure.mjs';
 import { checkRequest, makeRequest, makeResponse, responseTtlMs, RPC_LIMITS } from '../relay/rpc.mjs';
 import { accessLevel } from '../relay/controller-access.mjs';
 import { ownerDelegation } from './delegations.mjs';
@@ -219,7 +219,7 @@ export class RemotePeers {
     const cached = this.state.responses[request.id];
     if (cached) { this.queueItem(from, cached.response, responseTtlMs(request)); return {}; }
     const isController = CONTROLLER_ID.test(from);
-    // §11.5: a peer-level controller is answered exactly like a remote node; only owner skips exposure.
+    // §11.5: a peer-level controller sees only what the exposure rules list; only owner skips them.
     const level = isController ? this.controllerLevel(from) : null, controller = level === 'owner';
     const peer = { nodeId: from, name: fromName ?? this.nodeEntry(from)?.name ?? this.controllerName(from) };
     let outcome = 'ok', result, failure, reconnect = false;
@@ -295,6 +295,10 @@ export class RemotePeers {
       case 'exposure.update': {
         let value;
         try { value = validateExposure(params.exposure); } catch (caught) { throw error(400, 'BAD_EXPOSURE', caught.message); }
+        // A controller that does not know restrictNodes must not lift the restriction by leaving it out.
+        // An unreadable file shares nothing now, so replacing it keeps the restriction too.
+        let restricted = true; try { restricted = this.exposure().restrictNodes === true; } catch {}
+        if (value.restrictNodes === undefined && restricted) value = { ...value, restrictNodes: true };
         writeJson(path.join(this.relayDirectory, 'exposure.json'), value);
         return { rules: value.rules.length };
       }
@@ -484,7 +488,7 @@ export class RemotePeers {
         break;
       case 'completed': message.deliveredAt ??= at; setStatus('completed'); break;
       case 'rejected': setStatus('failed'); job.error = `Recipient node refused the message (${inner.code})` + (inner.code === 'RECIPIENT_NOT_EXPOSED'
-        ? `. ${this.nodeEntry(fromNode)?.name ?? fromNode} does not share chat ${message.to.threadId} with this machine for messages, or the chat does not exist. Do not resend: its owner must first allow it on that machine.` : ''); job.lastErrorCode = inner.code; break;
+        ? `. ${this.nodeEntry(fromNode)?.name ?? fromNode} does not share chat ${message.to.threadId} with this machine for messages (it is protected, or sharing is restricted there), or the chat does not exist. Do not resend: its owner must first allow it on that machine.` : ''); job.lastErrorCode = inner.code; break;
       case 'unknown': case 'failed': case 'expired': case 'interrupted':
         setStatus(inner.stage); job.error = inner.error ?? `Remote delivery ${inner.stage}`; break;
     }
@@ -499,13 +503,14 @@ export class RemotePeers {
     answer(await this.listThreads(peer, body));
   }
 
-  // Nodes see only exposed chats (§10). Controllers see every local chat, but protected ones without titles.
+  // Nodes see what this machine shares (§10). Owner controllers see every local chat, but protected ones without titles.
   async listThreads(peer, body, { controller = false } = {}) {
-    const results = [], config = this.exposure(), protectedIds = this.protectedIds();
+    const config = this.exposure(), protectedIds = this.protectedIds();
     const apps = APPS.includes(body.app) ? [body.app] : APPS;
     const query = new URLSearchParams({ limit: String(Math.min(Number(body.limit) || 50, 50)), ...(typeof body.q === 'string' ? { q: body.q } : {}) });
-    for (const app of apps) {
-      if (!controller && !config.rules.some(rule => rule.app === app && rule.allow.includes('list'))) continue;
+    // Side by side: one slow app must not hold back the others past the asker's wait.
+    const results = await Promise.all(apps.map(async app => {
+      if (!controller && !mayShare(config, { peer, app, action: 'list' })) return null;
       try {
         const listed = await this.router.backendRequest(app, `/v1/threads?${query}`);
         const threads = [...(listed.pinnedThreads ?? []), ...(listed.threads ?? [])]
@@ -514,10 +519,10 @@ export class RemotePeers {
           .map(({ id, title, status, updatedAt, awaiting }) => ({ id, title: controller && protectedIds.includes(id) ? null : title ?? null, ...(controller && protectedIds.includes(id) ? { protected: true } : {}),
             status: typeof status === 'object' ? status?.type : status ?? null, updatedAt: updatedAt ?? null,
             ...(controller && AWAITING_KINDS.includes(awaiting?.kind) ? { awaiting: awaiting.kind } : {}) }));
-        results.push({ app, threads });
-      } catch (failure) { results.push({ app, error: failure.code ?? 'UNAVAILABLE' }); }
-    }
-    return { results };
+        return { app, threads };
+      } catch (failure) { return { app, error: failure.code ?? 'UNAVAILABLE' }; }
+    }));
+    return { results: results.filter(Boolean) };
   }
 
   // Not exposed and nonexistent give the same answer (§10).
@@ -526,7 +531,7 @@ export class RemotePeers {
     const hidden = { error: 'THREAD_NOT_EXPOSED' };
     if (!APPS.includes(app) || typeof threadId !== 'string' || !threadId) return hidden;
     if (controller && protectedIds.includes(threadId)) return { error: 'THREAD_PROTECTED' };
-    if (!controller && !config.rules.some(rule => rule.app === app && rule.allow.includes('read'))) return hidden;
+    if (!controller && !mayShare(config, { peer, app, action: 'read' })) return hidden;
     let snapshot;
     try { snapshot = await this.router.backendRequest(app, `/v1/threads/${encodeURIComponent(threadId)}`); }
     catch (failure) { return answeredMissing(failure) ? hidden : { error: 'APP_UNAVAILABLE' }; }

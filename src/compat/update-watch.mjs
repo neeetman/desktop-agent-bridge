@@ -185,7 +185,8 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
       const made = entry.fallback;
       if (made?.status === "attached" || (made?.profileId && row.profileId === made.profileId)) made.status = "attached";
       else if (made?.profileId) {
-        try { await deps.activate(app, made.profileId); made.status = "attached"; delete made.error; }
+        // Not left waiting: that would hold back the reads this build already has.
+        try { await (deps.activateIfIdle ?? deps.activate)(app, made.profileId); made.status = "attached"; delete made.error; }
         catch (e) { made.status = /REFRESH_DEFERRED|NATIVE_CALLBACK_PENDING/.test(`${e.code} ${e.message}`) ? "waiting" : "failed"; made.error = e.message.slice(0, 300); if (made.status === "failed") delete made.profileId; }
       }
       if (!entry.notified) {

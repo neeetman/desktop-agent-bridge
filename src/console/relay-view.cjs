@@ -67,6 +67,7 @@ function summarizeRelay({ config = null, identity = null, heartbeat = null, node
     service: service ? { state: text(service.state, 40), restarts: service.restarts ?? 0, lastError: text(service.lastError, 300) } : null,
     exposure: {
       revision: exposureRevision(exposureRaw),
+      restrictNodes: exposure?.restrictNodes === true,
       rules: exposureError ? [] : (exposure?.rules ?? []).map(cleanRule),
       error: exposureError ? text(String(exposureError.message ?? exposureError), 300) : null,
       protectedCount,
@@ -87,11 +88,12 @@ function cleanRule(rule) {
 // Editor drafts come from form fields: trim, drop blanks and duplicates, then let
 // src/relay/exposure.mjs validateExposure decide.
 function normalizeExposureDraft(draft, validateExposure) {
-  if (!draft || typeof draft !== "object" || !Array.isArray(draft.rules)) throw Error("暴露清单格式应为 {version:1, rules:[...]}");
+  if (!draft || typeof draft !== "object" || !Array.isArray(draft.rules)) throw Error("共享设置格式应为 {version:1, rules:[...]}");
   if (draft.rules.length > 200) throw Error("规则过多（最多 200 条）");
   const list = (value) => [...new Set((Array.isArray(value) ? value : []).map((item) => (typeof item === "string" ? item.trim() : item)).filter((item) => item !== ""))];
   const config = {
     version: 1,
+    ...(draft.restrictNodes === true ? { restrictNodes: true } : {}),
     rules: draft.rules.map((rule) => {
       const clean = { peers: list(rule?.peers), app: rule?.app, allow: list(rule?.allow) };
       const threads = list(rule?.threads), projects = list(rule?.projects);
@@ -117,7 +119,9 @@ function exposureChangeSummary(before, after) {
   const old = new Set((before?.rules ?? []).map(key)), next = new Set(after.rules.map(key));
   const added = after.rules.filter((rule) => !old.has(key(rule)));
   const removed = (before?.rules ?? []).filter((rule) => !next.has(key(rule)));
-  const lines = [...added.map((rule) => "+ " + describeRule(rule)), ...removed.map((rule) => "− " + describeRule(rule))];
+  const restricted = after.restrictNodes === true;
+  const mode = restricted === (before?.restrictNodes === true) ? [] : [restricted ? "其他机器改为只能访问清单里的会话" : "其他机器改为可以访问全部会话（受保护会话除外）"];
+  const lines = [...mode, ...added.map((rule) => "+ " + describeRule(rule)), ...removed.map((rule) => "− " + describeRule(rule))];
   return { added: added.length, removed: removed.length, lines: lines.length ? lines : ["规则内容没有变化"] };
 }
 

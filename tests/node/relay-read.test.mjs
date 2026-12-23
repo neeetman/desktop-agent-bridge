@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundedTurns, READ_LIMITS } from '../../src/mcp/remote-peers.mjs';
-import { validateExposure } from '../../src/relay/exposure.mjs';
+import { exposed, mayShare, validateExposure } from '../../src/relay/exposure.mjs';
 
 test('read results shorten long strings and drop older turns to fit one envelope', () => {
   const turns = Array.from({ length: 30 }, (_, i) => ({ id: i, items: [{ text: 'y'.repeat(7000) }] }));
@@ -35,6 +35,41 @@ test('bounding a very long chat stays fast (it runs on the router main thread)',
 test('exposure accepts read and still rejects unknown actions', () => {
   validateExposure({ version: 1, rules: [{ peers: ['*'], app: 'codex', threads: ['t'], allow: ['read'] }] });
   assert.throws(() => validateExposure({ version: 1, rules: [{ peers: ['*'], app: 'codex', threads: ['t'], allow: ['write'] }] }), /allow/);
+  assert.throws(() => validateExposure({ version: 1, restrictNodes: 'yes', rules: [] }), /restrictNodes/);
+});
+
+test('machines share every chat unless restricted; controllers and protected chats never fall under that default', () => {
+  const node = { nodeId: 'n_' + 'a'.repeat(26), name: 'a' }, controller = { nodeId: 'c_' + 'a'.repeat(26), name: 'a' };
+  const ask = (config, peer, id = 't', protectedIds = []) => exposed(validateExposure(config), { peer, app: 'deepseek', thread: { id }, action: 'message', protectedIds });
+  const listed = { version: 1, rules: [{ peers: ['a'], app: 'deepseek', threads: ['listed'], allow: ['message'] }] };
+  for (const config of [null, { version: 1, rules: [] }, listed]) {
+    assert.equal(ask(config, node), true);
+    assert.equal(ask(config, controller), false);
+    assert.equal(ask(config, node, 't', ['t']), false);
+  }
+  assert.equal(ask(listed, controller, 'listed'), true);
+  const restricted = { ...listed, restrictNodes: true };
+  assert.equal(ask(restricted, node), false); assert.equal(ask(restricted, node, 'listed'), true);
+  assert.equal(ask(null, undefined), false);
+  assert.equal(mayShare(validateExposure(null), { peer: node, app: 'codex', action: 'list' }), true);
+  assert.equal(mayShare(validateExposure(null), { peer: controller, app: 'codex', action: 'list' }), false);
+  assert.equal(mayShare(restricted, { peer: node, app: 'codex', action: 'message' }), false);
+});
+
+test('a remote command that does not mention restrictNodes keeps the restriction', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { RemotePeers } = await import('../../src/mcp/remote-peers.mjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-restrict-')), file = path.join(directory, 'exposure.json');
+  try {
+    const peers = new RemotePeers({ directory, state: {}, save() {}, commitQueue() {} }, { relayDirectory: directory });
+    const update = exposure => peers.runAction({ action: 'exposure.update', params: { exposure } });
+    const stored = () => JSON.parse(fs.readFileSync(file, 'utf8')).restrictNodes;
+    await update({ version: 1, rules: [] }); assert.equal(stored(), undefined);
+    await update({ version: 1, restrictNodes: true, rules: [] }); assert.equal(stored(), true);
+    await update({ version: 1, rules: [] }); assert.equal(stored(), true);
+    await update({ version: 1, restrictNodes: false, rules: [] }); assert.equal(stored(), false);
+    fs.writeFileSync(file, '{broken'); await update({ version: 1, rules: [] }); assert.equal(stored(), true);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('requests survive ordinary clock drift; a really expired one gets an EXPIRED answer and the clock offset shows', async () => {
@@ -44,7 +79,7 @@ test('requests survive ordinary clock drift; a really expired one gets an EXPIRE
   const A = 'n_' + 'a'.repeat(26), B = 'n_' + 'b'.repeat(26);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-clock-'));
   try {
-    fs.writeFileSync(path.join(directory, 'exposure.json'), JSON.stringify({ version: 1, rules: [] }));
+    fs.writeFileSync(path.join(directory, 'exposure.json'), JSON.stringify({ version: 1, restrictNodes: true, rules: [] }));
     const status = self => ({ self: { nodeId: self, name: self === A ? 'a' : 'b' }, connected: true, nodes: [{ nodeId: A, name: 'a' }, { nodeId: B, name: 'b', features: ['rpc'] }] });
     const router = { directory, state: {}, save() {}, commitQueue() {}, backendRequest: async () => ({ threads: [] }) };
     const peers = new RemotePeers(router, { relayDirectory: directory });

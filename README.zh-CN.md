@@ -4,7 +4,7 @@
 
 桌面应用更新后，控制台先从 GitHub 获取同一构建的适配包；GitHub 上没有时，先用最接近版本的适配包只开读取，并可在一次性测试会话里验收。[获取、验收与命令](docs/unknown-builds.md)。
 
-「多机」页显示本机是否已加入中继 mesh、与中继的连接、名册里的其他节点及在线状态，以及最近的跨机消息（含 `relayed`、`accepted` 阶段和 `RECIPIENT_NOT_EXPOSED` 等拒收原因）。暴露清单 `runtime/relay/exposure.json` 可在这里查看和编辑，保存前会校验格式、检查文件是否被改动并弹窗确认。尚未入网时，页面给出 `desktop-agent-bridge relay init` 和 `relay enroll` 的步骤。私钥和路由令牌只留在主进程，不会显示。协议见 [docs/multi-node-relay.md](docs/multi-node-relay.md)。
+「多机」页显示本机是否已加入中继 mesh、与中继的连接、名册里的其他节点及在线状态，以及最近的跨机消息（含 `relayed`、`accepted` 阶段和 `RECIPIENT_NOT_EXPOSED` 等拒收原因）。同一 mesh 里的机器默认互相共享全部会话（受保护的除外），也可以改为只共享清单里的会话。共享设置 `runtime/relay/exposure.json` 可在这里查看和编辑，保存前会校验格式、检查文件是否被改动并弹窗确认。尚未入网时，页面给出 `desktop-agent-bridge relay init` 和 `relay enroll` 的步骤。私钥和路由令牌只留在主进程，不会显示。协议见 [docs/multi-node-relay.md](docs/multi-node-relay.md)。
 
 关闭控制台后会收进 Windows 系统托盘。左键图标恢复窗口，右键可预览队列或退出控制台。主窗口与托盘面板都会跟随系统的浅色 / 深色主题和强调色，在 Windows 11 上使用 Mica 与 acrylic 背景材质。
 

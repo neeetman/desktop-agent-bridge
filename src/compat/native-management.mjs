@@ -52,4 +52,4 @@ export async function attachProbe(selection){
  }
  return {ready:true,binding:selection.binding};
 }
-export async function activateProfile(app,id){return coordinator.activate(app,id,{idleProbe:previous=>idleProbe(previous,app),attachProbe});}
+export async function activateProfile(app,id,{onlyIfIdle=false}={}){return coordinator.activate(app,id,{onlyIfIdle,idleProbe:previous=>idleProbe(previous,app),attachProbe});}

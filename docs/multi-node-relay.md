@@ -308,7 +308,7 @@ relay  → {"t":"ready","protocol":2,"rosterVersion":7,"pending":3,
 MCP 工具的变化：
 
 - `bridge_send`、`bridge_request_decision`、`bridge_create_task` 接受可选的 `toNode`。
-- `bridge_list_threads({node})` 向对方节点发查询，只返回对方暴露清单中的会话（见第 10 节）。
+- `bridge_list_threads({node})` 向对方节点发查询，只返回对方共享的会话（见第 10 节）。
 - `bridge_self` 增加 `node: {nodeId, name}`。
 - 新增 `bridge_nodes`：列出名册中的节点、在线状态和最近通信时间。
 
@@ -392,13 +392,16 @@ queued → relayed → accepted → delivered → consumed → replied
 - 对方原生派发结果未知时，回传 `unknown`，任何一方都不自动重发。只有控制端以人工授权发出 `message.resend`，才会以新的 `messageId` 重新发送（见第 11 节）。
 - 各节点对已见过的 `eid` 保留到其 `expiresAt` 之后，防止中继重放旧信封。
 
-## 10. 暴露清单
+## 10. 会话共享
 
-每个节点在 `runtime/relay/exposure.json` 中维护允许远程看到和投递的范围，默认为空：
+名册里的机器属于同一个主人，默认互相共享全部本机会话：可以列出、读取和投递，新建的会话自动包含，不需要逐个放行。受保护会话除外。
+
+需要限制时，在 `runtime/relay/exposure.json` 写 `"restrictNodes": true`（控制台「多机」页的“只共享清单里的会话”），其他机器就只能访问 `rules` 列出的范围：
 
 ```json
 {
   "version": 1,
+  "restrictNodes": true,
   "rules": [
     { "peers": ["n_laptop"], "app": "codex", "projects": ["D:/work/api"], "allow": ["list", "read", "message"] },
     { "peers": ["*"], "app": "claude", "threads": ["<会话 ID>"], "allow": ["message"] }
@@ -406,14 +409,16 @@ queued → relayed → accepted → delivered → consumed → replied
 }
 ```
 
-- 不在清单中的会话，对远程节点既不可见也不可投递，返回 `RECIPIENT_NOT_EXPOSED`（不泄露该会话是否存在）。
+- 没有这个文件，或没有 `restrictNodes`，都是全部共享；此时 `rules` 只对控制端起作用，更新前写下的规则保留但不再限制其他机器。文件无法解析时按出错处理，什么都不共享。
+- 控制端（`c_…`）不在默认共享之内：`peer` 和 `watch` 级别始终只能访问 `rules` 列出的会话。
+- 不共享的会话，对远程节点既不可见也不可投递，返回 `RECIPIENT_NOT_EXPOSED`（不泄露该会话是否存在）。
 - 被拒收的消息会在发送方的失败原因里写明是哪台机器的哪个会话没有共享，并提示不要重发：需要对方机器的主人先放行。
 - 只有本机桌面服务明确答复会话不存在（404）或规则不允许时才回 `RECIPIENT_NOT_EXPOSED`。服务忙、超时、出错或拒绝查询（其他 4xx、5xx、没有答复）说明不了是否共享：消息留在中继，由 relay-link 稍后重试，直到信封过期；读取请求这时回 `APP_UNAVAILABLE`。
 - `allow` 可取 `list`（出现在对方的 `bridge_list_threads` 结果里）、`read`（对方可用 `bridge_read_thread` 读取最近的轮次）、`message`（对方可投递消息）。
 - 跨机读取最多返回 20 轮（默认 5 轮）；每个字符串超过 8000 字符会被截断，总大小超过 96 KiB 时从最旧的轮次开始丢弃；最新一轮本身就放不下时，保留这一轮里最新的条目，较早的条目丢弃并在该轮记 `droppedEarlierItems`。结果里用 `truncated`、`truncatedStrings`、`droppedItems` 和 `hasMore` 标明。每一轮保持原生顺序，包含这一轮的全部回复，读最新回复时看该轮 `items` 的末尾。没暴露和不存在一律返回 `THREAD_NOT_EXPOSED`。
-- 受保护会话（`runtime/router/protected-threads.json`）永远不暴露，无论清单怎么写。
-- 修改暴露清单可以在本机控制台进行，也可以由主人级别的控制端以人工授权命令远程修改。
-- 控制端的只读查询按它在本机的访问级别处理（第 11.5 节）：默认的 `peer` 级别与远程节点一样受暴露清单限制（规则的 `peers` 可以写控制端 ID 或名称，`"*"` 也包括控制端）；只有 `owner` 级别不受暴露清单限制，但同样看不到受保护会话的正文，只能看到其状态。
+- 受保护会话（`runtime/router/protected-threads.json`）永远不共享，无论怎么设置。
+- 共享设置可以在本机控制台修改，也可以由主人级别的控制端以人工授权命令远程修改；远程命令没有写 `restrictNodes` 时，保留本机已开启的限制。
+- 控制端的只读查询按它在本机的访问级别处理（第 11.5 节）：默认的 `peer` 级别只能访问 `rules` 列出的会话（规则的 `peers` 可以写控制端 ID 或名称，`"*"` 也包括控制端）；只有 `owner` 级别不受共享规则限制，但同样看不到受保护会话的正文，只能看到其状态。
 
 ## 11. 控制端命令与人工授权
 
@@ -496,13 +501,13 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 | 级别 | 只读查询（`threads.list`、`thread.read`） | 状态槽（`state.get` 与第 12.1 节） | 提醒（第 12.2 节） | 命令（第 11.4 节） |
 |---|---|---|---|---|
 | `none` | 回 `CONTROLLER_NOT_AUTHORIZED` | 只有 `{node, access:"none"}` | 不发 | 拒绝 |
-| `peer`（文件里没有的控制端都按此级别） | 与远程节点相同，受暴露清单限制 | 节点名、各应用健康、队列计数、链路状态；不含消息、决策、任务和任何正文或会话 ID | 只发 `node` 类 | 拒绝 |
-| `watch` | 与 `peer` 相同，受暴露清单限制 | 第 12.1 节的完整内容，包括等你决定的会话 | 全部类别 | 拒绝 |
-| `owner` | 不受暴露清单限制，受保护会话只给状态 | 第 12.1 节的完整内容 | 全部类别 | 按第 11.3 节校验后执行 |
+| `peer`（文件里没有的控制端都按此级别） | 只能访问共享规则列出的会话 | 节点名、各应用健康、队列计数、链路状态；不含消息、决策、任务和任何正文或会话 ID | 只发 `node` 类 | 拒绝 |
+| `watch` | 与 `peer` 相同 | 第 12.1 节的完整内容，包括等你决定的会话 | 全部类别 | 拒绝 |
+| `owner` | 不受共享规则限制，受保护会话只给状态 | 第 12.1 节的完整内容 | 全部类别 | 按第 11.3 节校验后执行 |
 
 - 设置：`desktop-agent-bridge relay access set --controller <名称或 ID> --level owner|watch|peer|none`；查看：`relay access list`。每次修改写入 `runtime/relay/audit.jsonl`。
 - 名册里已没有的控制端，其条目保留但不起作用；它重新被加入（新的 `controllerId`）时从 `peer` 开始。
-- 软件控制端（第 5.3.1 节）的密钥就在某台电脑上，那台电脑上任何以同一 Windows 用户运行的程序都能用它签名，所以不应在其他机器上被提升为 `owner`。要让那台电脑的控制台看到这台机器上等你决定的会话，给它 `watch`：它能看到问题、选项和会话标题，但不能发命令，也读不到暴露清单之外的会话。
+- 软件控制端（第 5.3.1 节）的密钥就在某台电脑上，那台电脑上任何以同一 Windows 用户运行的程序都能用它签名，所以不应在其他机器上被提升为 `owner`。要让那台电脑的控制台看到这台机器上等你决定的会话，给它 `watch`：它能看到问题、选项和会话标题，但不能发命令，也读不到共享规则之外的会话。
 - 会话里的 agent 不得自行运行 `relay access set`；只有这台机器的主人明确要求时才可以。
 
 ### 11.6 跨机委托（节点本地）
@@ -592,7 +597,7 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 ```text
 runtime/relay/identity.json    节点密钥（DPAPI 加密）
 runtime/relay/roster/          名册链
-runtime/relay/exposure.json    暴露清单
+runtime/relay/exposure.json    会话共享设置（第 10 节）
 runtime/relay/controller-access.json  每个控制端在本机的访问级别，只能在本机修改（第 11.5 节）
 runtime/relay/seen.json        已处理的 eid、nonce、命令 ID、各状态槽见过的最大 seq
 runtime/relay/command-state.json  已用过的命令 nonce 与 passkey 签名计数（协议 2）
@@ -609,7 +614,7 @@ relay-link 崩溃或中继不可用时，本机桥接完全不受影响；跨机
 ```text
 desktop-agent-bridge relay init --name <本机名称> --relay wss://relay.example.net/v1/link --origin https://relay.example.net
 desktop-agent-bridge relay enroll     # 打印给手机打开的入网链接，等待最多 15 分钟
-desktop-agent-bridge relay status     # 配置、公钥、链路状态与暴露清单，不含私钥
+desktop-agent-bridge relay status     # 配置、公钥、链路状态与共享设置，不含私钥
 desktop-agent-bridge relay reset --yes
 desktop-agent-bridge relay access list
 desktop-agent-bridge relay access set --controller <名称或 ID> --level owner|watch|peer|none
@@ -641,14 +646,14 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 | 中继服务器被攻破 | 能丢弃、延迟消息，能看到元数据 | 端到端加密与签名；名册由控制端签发；`eid`/nonce 去重防重放 |
 | 中继下发被篡改的 PWA 脚本 | 可能在用户确认界面上做手脚 | Service Worker 锁定版本，子资源完整性校验，可在桌面控制台核对的版本指纹；长期方案是原生 App |
 | 首次入网被中间人攻击 | 被替换名册 | 二维码中的 `enrollCode` 只走屏幕和摄像头，用 HMAC 绑定名册 |
-| 节点被入侵 | 该节点能以 peer 身份发消息、读暴露给它的会话，并冒称它上面的任意会话，从而用上别处为那些会话写的委托（第 11.6 节） | 暴露清单默认为空；peer 无人工授权；只给可信机器上的会话写委托；控制端吊销该节点 |
+| 节点被入侵 | 该节点能以 peer 身份读取其他机器上所有未受保护的会话并给它们发消息，并冒称它上面的任意会话，从而用上别处为那些会话写的委托（第 11.6 节） | 只把自己的机器加入名册；敏感会话设为受保护，或打开 `restrictNodes`；peer 无人工授权；只给可信机器上的会话写委托；控制端吊销该节点 |
 | 手机丢失 | 拿到手机的人仍需通过生物识别才能使用 passkey | 用备用控制端吊销；授权有效期短 |
 | 会话被提示注入，诱导发送恶意消息 | 对方收到 peer 消息 | peer 内容不能产生授权；跨机建任务需人工批准；工具权限永远只能在本机批准 |
 | 消息重复执行 | 同一任务做两次 | 幂等键带节点；`unknown` 不自动重发；人工重发需显式确认风险 |
 | 中继给新设备提供旧的状态槽 | 新设备看到过时的状态 | 槽信封由节点签名且带 `seq`；已见过更大 `seq` 的设备会丢弃旧的；界面显示状态的生成时间 |
 | 中继看到 `notify` 与 `slot` | 知道某节点何时有待处理事项 | 这是推送所必需的最少元数据；内容、类别和数量（推送里的 n 经加密）都不可见 |
 | 通过推送订阅让中继访问内网地址 | 中继被用于 SSRF | 只接受主流推送服务的 https 端点 |
-| 软件控制端或控制端设备被别的程序调用（每台机器都可有主控，任何一台被入侵都算） | 能以控制端身份签名请求和命令，并签发新版名册（吊销机器、加入机器、改名） | 主人级别只能在每台机器本地授予，默认 `peer` 与普通节点一样受暴露清单限制、不能执行命令；软件控制端不应被授予 `owner` |
+| 软件控制端或控制端设备被别的程序调用（每台机器都可有主控，任何一台被入侵都算） | 能以控制端身份签名请求和命令，并签发新版名册（吊销机器、加入机器、改名） | 主人级别只能在每台机器本地授予，默认 `peer` 与普通节点一样受共享规则限制、不能执行命令；软件控制端不应被授予 `owner` |
 | 拿到 `credentialId` 的人尝试恢复 | 查询所在 mesh | `recover.begin` 需要该 passkey 对中继 nonce 的有效断言；失败不区分原因并限速 |
 
 ## 15. 实施阶段
@@ -656,7 +661,7 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | P0 | 本文；`envelope`/`roster`/`webauthn` 模块；中继服务（登录、存储转发、在线表、名册链）；节点身份；扫码入网与吊销 | 离线测试覆盖加解密、签名、名册链验证、吊销和重放拒绝；在两台测试机之间交换测试信封 |
-| P1 | relay-link；跨机 `send`/`reply`/`ack`/`receipt`；`bridge_list_threads({node})` 与暴露清单；`bridge_nodes`；控制端只读面板 | 两台机器上的专用测试会话互发消息，状态链完整，断网恢复后不重复投递 |
+| P1 | relay-link；跨机 `send`/`reply`/`ack`/`receipt`；`bridge_list_threads({node})` 与共享规则；`bridge_nodes`；控制端只读面板 | 两台机器上的专用测试会话互发消息，状态链完整，断网恢复后不重复投递 |
 | P2a | 协议 2：版本协商、状态槽、提醒、请求与响应、推送（中继侧）；节点发布 `state` 与 `alert`、执行控制端命令（`decision.answer` 之外的管理动作）；控制端协议与密钥核心（设备密钥、passkey 注册与断言、建 mesh、入网、吊销、恢复、命令签名） | 离线测试：槽替换与 `STALE_SLOT`、协议 1 与 2 混合的 mesh 照常收发、命令幂等与崩溃后回报 `unknown`、推送加密可被订阅方解密、恢复流程换出新设备密钥 |
 | P2b | 控制端 PWA 界面；跨机决策；控制端回答决策、以 `human` 身份发消息；用手机吊销软件控制端 | 手机回答决策后原会话被唤醒；推送不含正文 |
 | P3 | 跨机 `task.create` 与控制端批准；`message.resend`；控制台的远程节点页 | 未经批准的建任务申请不会产生会话；重发需要二次确认 |

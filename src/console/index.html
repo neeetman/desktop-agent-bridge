@@ -129,12 +129,13 @@
           </section>
           <section class="panel" id="exposure-panel">
             <div class="panel-head">
-              <div><h2>暴露清单</h2>
-                <p class="muted">远程节点只能列出、读取和投递这里允许的会话，默认全部拒绝；不在清单中的会话对远程返回 <code>RECIPIENT_NOT_EXPOSED</code> 或 <code>THREAD_NOT_EXPOSED</code>，不透露它是否存在。保存后立即生效。</p></div>
+              <div><h2>会话共享</h2>
+                <p class="muted">名册里的其他机器默认可以列出、读取和投递本机的全部会话，受保护的会话除外。需要限制时，编辑并打开“只共享清单里的会话”。控制端（主控）始终只能访问清单里的会话。保存后立即生效。</p></div>
               <div class="actions"><button class="secondary" id="exposure-edit">编辑</button></div>
             </div>
             <div id="exposure-view"></div>
             <div id="exposure-editor" hidden>
+              <label><input type="checkbox" id="exposure-restrict" /> 只共享清单里的会话</label>
               <div class="rules" id="exposure-rules"></div>
               <datalist id="peer-options"></datalist>
               <div class="editor-foot">
