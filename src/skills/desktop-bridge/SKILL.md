@@ -1,13 +1,17 @@
 ---
 name: desktop-bridge
-description: Desktop Agent Bridge protocol between Codex, Claude, DeepSeek Harness and Antigravity desktop chats. Use whenever a message starts with a `[bridge {...}]` header (also inside a `<cross-session-message from="agent-bridge:…">` card), or before calling any bridge_* tool (bridge_ack, bridge_reply, bridge_send, bridge_request_decision, bridge_answer_decision, bridge_create_task, bridge_receive, bridge_health …). 收到 [bridge …] 开头的桌面会话消息（包括 from 为 agent-bridge: 的会话间消息卡片）或使用 bridge_* 工具时使用。
+description: Desktop Agent Bridge protocol between Codex, Claude, DeepSeek Harness and Antigravity desktop chats. Use whenever a message starts with a `[bridge {...}]` header (also inside a `<cross-session-message from="agent-bridge:…">` card), or before calling any bridge_* tool (bridge_ack, bridge_reply, bridge_send, bridge_request_decision, bridge_answer_decision, bridge_create_task, bridge_receive, bridge_health …). 收到 [bridge …] 开头的桌面会话消息（包括 from 为 agent-bridge: 的会话间消息卡片）或使用 bridge_* 工具时使用。同一应用的会话之间（Claude↔Claude、Codex↔Codex、Antigravity↔Antigravity）优先用该应用官方的会话通信，不走桥接。
 ---
 
 # 桌面会话通信（Desktop Agent Bridge）
 
-桥接器在 Codex、Claude、DeepSeek Harness 与 Antigravity 的桌面会话之间转发消息、回复和决策。它**严格只做跨应用通信**：同应用互发、读线程、查列表、决策和建任务（Claude↔Claude、Codex↔Codex、DeepSeek↔DeepSeek、Antigravity↔Antigravity）一律拒绝（`SAME_APP_FORBIDDEN`）：
+桥接器在 Codex、Claude、DeepSeek Harness 与 Antigravity 的桌面会话之间转发消息、回复和决策。它用于**跨应用通信**。
+
+**同应用一律优先走官方通道，本机和跨机器都是如此。** 先用该应用自己的会话列表找目标，找得到就用原生消息发送，不要因为手边有 `bridge_*` 就走桥接。本机同应用的互发、读线程、查列表、决策和建任务会被桥接拒绝（`SAME_APP_FORBIDDEN`）。只有目标在另一台机器、且官方通道确实到不了时，才用带 `toNode`（查列表用 `node`）的桥接兜底；返回 `NATIVE_CHANNEL_AVAILABLE` 就改用官方通道。
 - **Antigravity 同应用**：同工程/子 Agent 用原生 `send_message`；本机跨工程会话用 `ConversationService`（`conversations` skill）查询并用 `& $env:ANTIGRAVITY_AGENTAPI_EXE agentapi send-message <id> -- "<msg>"` 发送；跨机器（如 `main`↔`msi`）用 `agy-lan-bridge`。
 - **Claude 同应用**：本机或跨机 Remote Control 会话均使用 Claude 原生 `ListAgents` / `SendMessage` / `start_session`。
+- **Codex 同应用**：本机会话，以及 Codex 已连接的 `remote-control:` / `ssh:` / `wsl:` 会话，均使用 Codex 原生 `list_threads` / `read_thread` / `send_message_to_thread` / `create_thread`。
+- **DeepSeek 同应用**：本机用 DeepSeek Harness 自己的会话功能；跨机器没有官方通道时用上述兜底。
 - **Codex Remote Control / SSH / WSL 会话**：其他应用（如 Claude / Antigravity）可通过 `bridge_list_threads(app="codex")`、`bridge_read_thread` 与 `bridge_send` 访问本机 Codex 已连接的 `remote-control:` / `ssh:` / `wsl:` 远端会话；远端会话完成后会自动提取本轮最终回复回传（不支持向远端会话发起 `bridge_request_decision`）。
 
 ## 读消息头
