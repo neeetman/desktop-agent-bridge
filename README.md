@@ -58,6 +58,21 @@ Connect your computers through a relay you host. Messages are end-to-end encrypt
 - **Scripts**: a scheduled script can start Claude tasks within limits you set ([script callers](docs/script-callers.md)).
 - **Delegation**: you can let one exact chat pass on named decisions for you ([delegation](docs/delegation.md)).
 
+## How it differs from T3 Code and Orca
+
+[T3 Code](https://github.com/pingdotgg/t3code) and [Orca](https://github.com/stablyai/orca) give you one new interface and run the coding agents inside it. Desktop Agent Bridge goes the other way: **you stay in each vendor's own desktop app, and the bridge connects them.**
+
+| | T3 Code, Orca | Desktop Agent Bridge |
+|---|---|---|
+| Where you work | In their interface | In the Codex, Claude, DeepSeek Harness and Antigravity apps |
+| What runs the agent | Agents and CLIs that their app starts and controls | The vendor's desktop app itself |
+| New features of an app | Usable once their interface supports them | Usable in the app the day it ships them |
+| Your chats | Managed in their interface | Shown and managed in each app, including the ones agents start for each other |
+
+So nothing of an app is lost: its interface, settings, plugins and permission prompts all work as its maker built them. The console adds an overview and a place to answer. It does not replace the apps.
+
+Choose T3 Code or Orca if you want one interface for many agents, macOS or Linux, built-in worktrees and code review, or a phone app. The bridge has none of these. It also depends on the apps' private interfaces, so after an app update the bridge itself may need a check before it sends again; the app is not affected.
+
 ## Supported apps
 
 | App | How the bridge connects | Messages | New chats | Answer from the console |
