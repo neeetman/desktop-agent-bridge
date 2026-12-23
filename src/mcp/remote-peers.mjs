@@ -205,7 +205,14 @@ export class RemotePeers {
   }
 
   // ---- protocol 2: requests and responses (§8.5) ----
-  async handleRequest(from, fromName, inner, { verified }) {
+  // A request can be delivered again while its first copy still runs: both wait for that one run.
+  handleRequest(from, fromName, inner, options) {
+    const key = `${from}:${inner?.id}`;
+    this.running ??= new Map();
+    if (!this.running.has(key)) this.running.set(key, this.runRequest(from, fromName, inner, options).finally(() => this.running.delete(key)));
+    return this.running.get(key);
+  }
+  async runRequest(from, fromName, inner, { verified }) {
     let request;
     try { request = checkRequest(inner); } catch { return {}; }
     // An expired request is answered, never run: the sender learns why, and how far apart the clocks are.
@@ -236,6 +243,9 @@ export class RemotePeers {
           if (level === 'owner' || level === 'watch') await this.refreshWaiting();
           result = this.stateSummary({ level: level ?? 'peer' }); break;
         }
+        case 'waiting.read': case 'waiting.answer': case 'approver.offer':
+          if (isController) throw error(403, 'NOT_A_NODE', 'only machines of the mesh may ask for this');
+          result = await this.router.answers.handle(request.method, peer, request.params); break;
         case 'command': {
           if (!isController) throw error(403, 'NOT_A_CONTROLLER', 'only controllers send commands');
           if (!controller) throw error(403, 'CONTROLLER_NOT_AUTHORIZED', 'commands need owner access, granted on this machine with relay access set');
@@ -253,7 +263,7 @@ export class RemotePeers {
         default: throw error(400, 'UNKNOWN_METHOD', `unknown method ${request.method}`);
       }
     } catch (caught) {
-      if (caught.status === 503 && request.method !== 'command') throw caught; // desktop down: the link retries
+      if (caught.status === 503 && !['command', 'waiting.answer'].includes(request.method)) throw caught; // desktop down: the link retries
       outcome = 'error'; failure = { code: caught.code ?? 'ERROR', message: caught.message };
     }
     const response = makeResponse({ request, from: { node: this.self }, outcome, result, error: failure });
@@ -570,7 +580,7 @@ export class RemotePeers {
     });
     if (rpc) {
       const { what, ...params } = body;
-      const method = what === 'thread' ? 'thread.read' : what === 'state' ? 'state.get' : 'threads.list';
+      const method = { thread: 'thread.read', state: 'state.get', waiting: 'waiting.read', answer: 'waiting.answer', approver: 'approver.offer' }[what] ?? 'threads.list';
       const sentAt = Date.now();
       this.sentAt.set(id, sentAt);
       this.queueItem(nodeId, makeRequest({ id, from: { node: this.self }, to: { node: nodeId }, method, params, deadline: sentAt + timeoutMs, sentAt }), timeoutMs);

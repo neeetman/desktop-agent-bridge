@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../core/contracts.mjs';
 import { writeJson, writeStartupJson } from '../lib/json-storage.mjs';
 import { RouterStateStore } from './router-state-store.mjs';
+import { WaitingAnswers } from './waiting-answers.mjs';
 import {publicResult,bridgeHeader,errorData} from '../core/collaboration.mjs';
 import {coordinator} from '../compat/compatibility.mjs';
 import {canaryReceipt} from '../compat/canary-receipts.mjs';
@@ -101,6 +102,7 @@ export class PeerRouter {
     this.healthLogAt=new Map();
     this.callbackForwarder=new CallbackForwarder(this);
     this.remote=new RemotePeers(this,{relayDirectory});
+    this.answers=new WaitingAnswers({router:this,remote:this.remote,directory:path.join(directory,'..','approvals')});
     this.healthMonitor=new HealthMonitor({...healthOptions,initial:this.state.health,request:(...args)=>this.backendRequest(...args),onResult:(row,transition)=>this.recordHealth(row,transition)});
     this.requeueRefused();
     this.store = new RouterStateStore({ file: this.stateFile, state: this.state, ...storeOptions });
@@ -916,6 +918,12 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
           if (level === 'owner' || level === 'watch') await router.remote.refreshWaiting();
           return reply(200, { state: router.remote.stateSummary({ level }) });
         }
+        // The owner's console only; no MCP tool reaches these (docs/multi-node-relay.md §11.7).
+        case '/v1/waiting/read': return reply(200, await router.answers.read(data));
+        case '/v1/waiting/answer': return reply(200, await router.answers.answer(data));
+        case '/v1/approvers/offer': return reply(200, await router.answers.offer(data));
+        case '/v1/approvers/offers': return reply(200, router.answers.offers());
+        case '/v1/approvers/settle': return reply(200, router.answers.settleOffer(data));
         case '/v1/relay/thread': return reply(200, await router.remote.readThread(data));
         case '/v1/relay/threads': {
           if (data.app !== undefined && !['codex','claude','deepseek','antigravity'].includes(data.app)) throw bad(400, 'Unknown app');

@@ -203,7 +203,7 @@ fn only(window: &WebviewWindow, label: &str) -> Result<(), String> {
 const METHODS: &[&str] = &[
     "queue", "delete-message", "maintenance", "desktops", "relay", "relay-exposure", "relay-rename",
     "message-detail", "update", "certify", "setup", "canary-watch", "review-message",
-    "threads", "previews", "icons",
+    "threads", "previews", "icons", "answers",
 ];
 
 #[tauri::command]

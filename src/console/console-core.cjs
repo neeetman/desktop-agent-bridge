@@ -58,7 +58,7 @@ async function localPost(file, route, body, timeoutMs = 30000) {
     signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Error(data.error || "HTTP " + res.status);
+  if (!res.ok) throw Object.assign(Error(data.error || "HTTP " + res.status), { code: data.code, dispatchNotStarted: data.dispatchNotStarted });
   return data;
 }
 function run(executable, args, input, timeout = 180000) {
@@ -476,8 +476,8 @@ async function loadTitles() {
   return value;
 }
 // Chats that wait for their person (a question or an approval), read from the same native
-// thread lists. Read-only: the console points at the chat and never answers in its place.
-const WAITING_APPS = ["codex", "claude", "antigravity"];
+// thread lists. The owner answers them through handlers["answers"].
+const WAITING_APPS = ["codex", "claude", "antigravity", "deepseek"];
 let waiting = { at: 0, value: [], loading: null };
 const waitingRow = (app, thread) => {
   const a = thread?.awaiting;
@@ -572,6 +572,14 @@ function remoteRows(states, self, now = Date.now()) {
   }
   return rows;
 }
+const answers = require("./answers.cjs").createAnswers({ root,
+  router: (route, body, timeoutMs) => localPost("runtime/router/connection.json", route, body, timeoutMs),
+  writeJson: async (file, value) => (await compatModule("compatibility.mjs")).atomicJson(file, value),
+  confirm: (title, detail) => ui.confirm(title, detail),
+  onAnswered: ({ app, threadId, node }) => { if (!node) waiting = { ...waiting, at: 0, value: waiting.value.filter((row) => row.app !== app || row.threadId !== threadId) }; } });
+handlers["answers"] = (action, input) => answers.call(action, input);
+// Another machine asks this one to trust its passkey.
+const approverOffers = async () => (await answers.offers()).map((offer) => ({ item: "approver-offer", ...offer }));
 // Opens the chat in its own app, which comes to the front. The address is built here from a checked
 // ID, never taken from a page. Claude sends claude://code/<session> with no other parameter to its
 // entry window when that is on, and otherwise only focuses. Its needs-input link looks the session up
@@ -606,10 +614,10 @@ function openSession(app, threadId) {
 handlers["threads"] = async (what, app, threadId) => {
   if (what === "open") return openSession(app, threadId);
   if (what === "waiting") {
-    const remote = remoteWaiting().catch(() => []), decisions = localDecisions();
+    const remote = remoteWaiting().catch(() => []), decisions = localDecisions(), offers = approverOffers().catch(() => []);
     if (Date.now() - waiting.at >= 15 * 1000) waiting.loading ??= loadWaiting();
     const local = waiting.loading ?? waiting.value;
-    return [...await local, ...await decisions, ...await remote];
+    return [...await offers, ...await local, ...await decisions, ...await remote];
   }
   if (Date.now() - titles.at < 3 * 60 * 1000) return titles.value;
   titles.loading ??= loadTitles();

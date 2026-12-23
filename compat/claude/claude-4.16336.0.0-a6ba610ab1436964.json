@@ -4,7 +4,7 @@
   "platform": "win32",
   "arch": "x64",
   "app": "claude",
-  "id": "claude-4.16336.0.0-36af5b7242d96e77",
+  "id": "claude-4.16336.0.0-a6ba610ab1436964",
   "packageVersion": "4.16336.0.0",
   "capabilities": [
     "read",
@@ -12,6 +12,8 @@
     "identity"
   ],
   "adapterFiles": [
+    "answer-gate.cjs",
+    "claude-answer.cjs",
     "claude-main-attach.cjs",
     "claude-renderer.mjs",
     "helper-binding.cjs"
@@ -30,7 +32,7 @@
     "executableSha256": "aa4a2a4fabca51f618c2fb92169a1dd4b579ca1485f119b8bfa436485e0f57a3",
     "asarSha256": "ef9f3609d5b27f31b2cf43b205c496270a0e10348f013e6d17bd7871ea4daa4a"
   },
-  "adapterDigest": "9c62100d880efc463ad23e1fd16032c930aba82162c5acfa88f979e818c5cc2f",
+  "adapterDigest": "b5055d2b17d4f23e11439dfe25bb3c0799a8ca9ee5b2578d1e6534e3b254bab8",
   "revoked": false,
   "evidence": {
     "baseline": "Installed Windows desktop and live read-only contract probe, 2026-11-04",

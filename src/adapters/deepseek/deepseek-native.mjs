@@ -1,3 +1,4 @@
+import answerLib from '../../core/answer-gate.cjs';
 import {projectURL} from "../../lib/paths.mjs";
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +15,8 @@ export class DeepSeekNative {
       const message = value.error ?? `DeepSeek native HTTP ${response.status}`;
       const missing = /\bsession\b.*not found/i.test(message);
       if (value.code === 'MODEL_CATALOG_UNSUPPORTED') throw Object.assign(new Error(message), {status: 501, code: value.code, dispatchNotStarted: true, dispatchStage: 'notStarted'});
-      throw Object.assign(new Error(message), missing ? {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'} : {status: response.status});
+      throw Object.assign(new Error(message), missing ? {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'}
+        : {status: response.status, ...(value.code ? {code: value.code} : {}), ...(value.dispatchNotStarted === true ? {dispatchNotStarted: true} : {})});
     }
     return value.result;
   }
@@ -101,6 +103,8 @@ export class DeepSeekTools {
     delete execution.cwd;
     return execution;
   }
+  readWaiting(threadId) { return this.native.request('waiting', { threadId }); }
+  answerWaiting(threadId, input) { return answerLib.submitted(this.native.request('answer', { ...input, threadId })); }
   async call(tool, args) {
     switch (tool) {
       case 'list_workspaces': return { workspaces: (await this.native.request('workspaces')).items.map(w => ({ workspaceId: w.id, name: w.title, path: w.path, sessionCount: w.sessionIds?.length ?? 0 })) };
@@ -111,10 +115,12 @@ export class DeepSeekTools {
       }
       case 'list_threads': {
         const rows = await this.listing();
+        // A plugin from before this method lists the chats without it.
+        const waiting = await this.native.request('waitingSummary').catch(() => ({}));
         const { items: workspaces } = await this.native.request('workspaces');
         return { defaultKind: 'deepseek', pinnedThreads: [], threads: rows.filter(row => !row.parentSessionId).sort((a,b) => b.updatedAt-a.updatedAt).slice(0, args.limit ?? 50).map(row => {
           const w = workspaces.find(w => w.sessionIds?.includes(row.sessionId));
-          return { id: row.sessionId, kind: 'deepseek', hostId: 'local', projectId: w?.id ?? null, workspaceId: w?.id ?? null, workspaceName: w?.title ?? null, workspacePath: w?.path ?? null, title: this.title(row), originCwd: row.cwd, cwd: row.projections?.values?.workingDirectory ?? row.cwd, status: row.running ? 'active' : 'idle', updatedAt: row.updatedAt };
+          return { id: row.sessionId, kind: 'deepseek', hostId: 'local', ...(waiting[row.sessionId] ? { awaiting: waiting[row.sessionId] } : {}), projectId: w?.id ?? null, workspaceId: w?.id ?? null, workspaceName: w?.title ?? null, workspacePath: w?.path ?? null, title: this.title(row), originCwd: row.cwd, cwd: row.projections?.values?.workingDirectory ?? row.cwd, status: row.running ? 'active' : 'idle', updatedAt: row.updatedAt };
         }) };
       }
       case 'read_thread': {

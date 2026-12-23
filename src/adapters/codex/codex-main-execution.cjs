@@ -8,6 +8,7 @@ function install(root,config={}){
  if(reused&&globalThis.__codexExecutionBridge.server.listening)return JSON.stringify({installed:true,reused:true,pid:process.pid});
  if(globalThis.__codexExecutionBridge?.busy)return JSON.stringify({installed:false,reason:'execution bridge busy'});
  globalThis.__codexExecutionBridge?.dispose?.();globalThis.__codexExecutionBridge?.server.close();delete req('node:module')._cache[path.join(adapterRoot,'execution-policy.cjs')];
+ const answerLib=req(path.join(adapterRoot,'answer-gate.cjs')),answers=req(path.join(adapterRoot,'codex-answer.cjs'))(answerLib),gate=answerLib.createGate(path.join(root,'runtime/approvals/approvers.json'));
  const policy=req(path.join(adapterRoot,'execution-policy.cjs')),token=JSON.parse(fs.readFileSync(path.join(root,'runtime/connection.json'),'utf8')).token;
  const api={busy:0,binding:config.binding,revision:manifest.helperRevision},managed=new Set(Object.keys(policy.loadState().threads)),audits=new Map(),disposers=[];api.dispose=()=>disposers.splice(0).forEach(fn=>fn());let creationTail=Promise.resolve();
  function observe(id,c,approval=false){if(!managed.has(id))return;const a=audits.get(id)??{startedAt:new Date().toISOString(),observations:0,approvalRequestEvents:0,waitingOnApprovalEvents:0,statuses:[]};a.observations++;if(approval)a.approvalRequestEvents++;const status=c?.threadRuntimeStatus;if(status){const key=JSON.stringify(status);if(!a.statuses.includes(key))a.statuses.push(key);if(/waitingOnApproval/i.test(key))a.waitingOnApprovalEvents++;}audits.set(id,a);}
@@ -74,9 +75,11 @@ function install(root,config={}){
    if(r.method==='status')return reply({pid:process.pid,binding:api.binding,desktopVersion:runtime.desktopVersion(manifest,req,process),desktopPackageVersion:manifest.version,revision:api.revision,ready:!!await manager(),policyFile:policy.settingsFile()});
    guard?.check(r,{probe:r.method==='maintenance'});
    if(r.method==='maintenance'){const m=await manager(),loaded=await req(path.join(adapterRoot,'helper-binding.cjs')).loadedThreadIds(globalThis.__codexExecutionConnection);for(const id of loaded){const thread=(await m.readThread(id,{includeTurns:false})).thread;if(thread?.status?.type!=='idle'||(await m.getThreadExecutionState(id))?.inProgress||(await m.getConversation(id))?.requests?.length)return reply({authoritative:true,idle:false,binding:api.binding});}return reply({authoritative:true,idle:api.busy===0,binding:api.binding});}
+   if(r.method==='waiting')return reply(await answers.read(await manager(),r.threadId));
+   if(r.method==='answer'){api.busy++;try{return reply(await answers.answer({manager:await manager(),gate},r.answer??{}));}finally{api.busy--;}}
    if(r.method==='read')return reply(await snapshot(r.threadId));if(r.method==='create'){api.busy++;try{const operation=creationTail.then(()=>create(r.args));creationTail=operation.catch(()=>{});return reply(await operation);}finally{api.busy--;}}
    if(['prepare','set_permissions'].includes(r.method)){api.busy++;try{const operation=creationTail.then(()=>r.method==='prepare'?prepare(r.threadId):setPermissions(r.threadId,r.policy));creationTail=operation.catch(()=>{});return reply(await operation);}finally{api.busy--;}}throw Error('Unsupported execution method');
-  }catch(e){reply({error:e.message,status:e.status??500,code:e.code});}
+  }catch(e){reply({error:e.message,status:e.status??500,code:e.code,dispatchNotStarted:e.dispatchNotStarted});}
  });});server.on('error',()=>{});server.listen('\\\\.\\pipe\\codex-gui-bridge-execution');
  api.server=server;globalThis.__codexExecutionBridge=api;return JSON.stringify({installed:true,pid:process.pid});
 }

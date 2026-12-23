@@ -70,17 +70,17 @@ i svg { width: 18px; height: 18px; }
 :root[data-caption="native"] .caption-controls { display: none; }
 :root[data-caption="native"] .titlebar { padding-right: 14px; }
 
-/* ---------- The board page: hive map, cards, and the aside ----------
-   Three tiers by window size (not screen size, so dragging the window edge follows):
+/* ---------- The board page: hive map, 等你决定, and three cards below ----------
+   Two tiers by window size (not screen size, so dragging the window edge follows):
    narrow   one column that scrolls with the window;
-   normal   map over 正在进行 + 动态, the aside on the right, nothing scrolls but card bodies;
-   wide     正在进行 and 动态 stacked on the left, the map in the middle at full height. */
+   normal   the map and 等你决定 share the upper row, same width and height; 正在进行, 动态
+            and the details share the lower one. Nothing scrolls but card bodies. */
 .stage { display: grid; min-height: 0; gap: 12px; padding: 4px 14px 14px;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(300px, 360px);
-  grid-template-rows: minmax(300px, 1.45fr) minmax(170px, 1fr);
-  grid-template-areas: "map map aside" "doing feed aside"; }
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-rows: minmax(300px, 1.35fr) minmax(190px, 1fr);
+  grid-template-areas: "map map map asks asks asks" "doing doing feed feed detail detail"; }
 .a-map { grid-area: map; } .a-doing { grid-area: doing; } .a-feed { grid-area: feed; }
-.a-aside { grid-area: aside; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.a-aside { display: contents; } .a-asks { grid-area: asks; } .a-detail { grid-area: detail; }
 .card { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--panel-glass); border: 1px solid var(--line); border-radius: var(--r-zone); box-shadow: var(--card-shadow); overflow: hidden; }
 .card-head { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 12px 16px 8px; }
 .card-head h2 { font-size: var(--t-m); font-weight: 600; }
@@ -88,9 +88,7 @@ i svg { width: 18px; height: 18px; }
 .card-head .count.accent:not(:empty) { color: var(--accent-ink); background: var(--accent); padding: 0 7px; border-radius: 999px; font-weight: 600; }
 .card-head .muted { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-body { flex: 1; min-height: 0; overflow: auto; padding: 0 10px 10px; scrollbar-width: thin; }
-.asks-card { flex: 0 1 auto; max-height: 48%; }
-.detail-card { flex: 1 1 0; }
-.detail-card .inspector { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.a-detail .inspector { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
 .empty { padding: 18px 12px; }
 
 /* Map card */
@@ -185,7 +183,34 @@ i svg { width: 18px; height: 18px; }
 .ask .sev.bad { background: var(--bad); }
 .ask-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .ask-actions .secondary, .ask-actions .ghost { padding: 4px 10px; font-size: var(--t-s); }
+.ask-actions .primary { padding: 4px 12px; font-size: var(--t-s); }
 .ask-actions .link { margin-left: auto; }
+/* A chat that waits: the whole head folds and unfolds the card. */
+.ask-toggle { display: flex; align-items: baseline; gap: 8px; min-width: 0; width: 100%; padding: 0; text-align: left; }
+.ask-toggle b { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-toggle time { font-size: var(--t-xs); }
+.ask.open .ask-toggle b { white-space: normal; overflow-wrap: anywhere; }
+.chevron { flex: none; align-self: center; width: 7px; height: 7px; margin: 0 3px; border-right: 1.6px solid var(--sub); border-bottom: 1.6px solid var(--sub); transform: rotate(45deg) translate(-2px, -2px); }
+.ask.open .chevron { transform: rotate(-135deg) translate(-2px, -2px); }
+.ask-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; }
+.ask-body, .ask-request { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ask-body { padding: 4px 0 6px; }
+.ask-request + .ask-request { border-top: 1px solid var(--line); padding-top: 10px; }
+.ask-q { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.ask-q legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 0 0 6px; }
+.ask-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-n { color: var(--sub); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.ask-tag { padding: 0 7px; border-radius: 999px; background: var(--layer-3); color: var(--sub); font-size: var(--t-xs); }
+.ask-option { display: flex; align-items: flex-start; gap: 9px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--panel); cursor: pointer; }
+.ask-option:hover { border-color: var(--line-strong); }
+.ask-option:has(input:checked) { border-color: var(--accent); }
+.ask-option input { flex: none; margin: 4px 0 0; accent-color: var(--accent); }
+.ask-option > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.ask-option b { font-weight: 600; }
+.ask-option small { color: var(--sub); font-size: var(--t-s); }
+.ask-q textarea { width: 100%; font-family: var(--font); font-size: var(--t-m); }
+.ask-detail { max-height: 260px; margin: 0; padding: 8px 10px; overflow: auto; border-radius: var(--r-control); background: var(--layer-3); font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-note { padding: 6px 10px; border-radius: var(--r-control); background: var(--layer-3); overflow-wrap: anywhere; }
 
 /* 正在进行 and 动态 */
 .doing, .feed-item, .session-row, .pair-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border-radius: 9px; text-align: left; min-width: 0; }
@@ -219,21 +244,15 @@ i svg { width: 18px; height: 18px; }
 .theme-toggle .sun { display: none; }
 .theme-toggle.is-dark .sun { display: inline; }
 
-/* Wide windows (a maximized 1600+ screen): three columns, the map at full height. */
-@media (min-width: 1600px) and (min-height: 760px) {
-  .stage { grid-template-columns: minmax(300px, 380px) minmax(0, 1fr) minmax(320px, 400px); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "doing map aside" "feed map aside"; }
-}
 /* Narrow or short windows: one column, the window scrolls. */
 @media (max-width: 879px), (max-height: 599px) {
   html, body { height: auto; }
   body { display: block; overflow: visible; min-height: 100vh; }
   .titlebar { position: sticky; top: 0; z-index: 10; height: var(--titlebar); background: var(--canvas); }
-  .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "map" "aside" "doing" "feed"; }
+  .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "map" "asks" "doing" "feed" "detail"; }
   .a-map { height: 360px; }
   .a-doing, .a-feed { max-height: 420px; }
-  .a-aside .card { flex: none; max-height: none; }
-  .a-aside .card-body { max-height: 520px; }
+  .a-asks, .a-detail { max-height: 640px; }
 }
 
 /* ---------- Inspector ---------- */

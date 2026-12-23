@@ -8,6 +8,7 @@ import {withCapability,compatError} from '../../compat/compatibility.mjs';
 const OWN_CAPABILITY={archive:'archive',unarchive:'archive',mcpRetryConnection:'mcp'};
 export async function lifecycle(method, options={}) {
   if(method==='status')return lifecycleWire(method,options);
+  if(method==='answer')return withCapability('claude','answer',selection=>deliver(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}}));
   if(method==='peer')return withCapability('claude','peerSend',selection=>deliver(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}}));
   const capability=method==='native'?OWN_CAPABILITY[options.payload?.nativeMethod]??(['start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','stop'].includes(options.payload?.nativeMethod)?'send':'read'):'identity';
   return withCapability('claude',capability,selection=>{
@@ -40,13 +41,13 @@ export function lifecycleWire(method, { pipe = '\\\\.\\pipe\\claude-gui-bridge-c
   const { token } = JSON.parse(fs.readFileSync(connectionFile, 'utf8'));
   return new Promise((resolve, reject) => {
     const socket = net.connect(pipe); let data = '', connected = false;
-    socket.setTimeout(['native','peer'].includes(method)?65000:5000, () => socket.destroy(new Error('Claude lifecycle timeout; operation outcome may be unknown')));
+    socket.setTimeout(['native','peer','answer'].includes(method)?65000:5000, () => socket.destroy(new Error('Claude lifecycle timeout; operation outcome may be unknown')));
     socket.on('error', error => reject(connected ? error : Object.assign(error, { neverConnected: true })));
     socket.on('close', () => reject(new Error('Claude lifecycle pipe closed; operation outcome may be unknown')));
     socket.on('connect', () => { connected = true; socket.write(JSON.stringify({ ...payload, token, method }) + '\n'); });
     socket.on('data', chunk => {
       data += chunk.toString('utf8');
-      if (data.length > (['native','peer'].includes(method)?8*1024*1024:65536)) return socket.destroy(new Error('Lifecycle response too large'));
+      if (data.length > (['native','peer','answer'].includes(method)?8*1024*1024:65536)) return socket.destroy(new Error('Lifecycle response too large'));
       const index = data.indexOf('\n'); if (index < 0) return;
       try { const result = JSON.parse(data.slice(0, index)); socket.end(); if (result.error) reject(lifecycleError(result)); else resolve(result); }
       catch (error) { reject(error); socket.destroy(); }

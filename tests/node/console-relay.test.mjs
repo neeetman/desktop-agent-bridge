@@ -149,7 +149,7 @@ function mainFixture(root, {confirmed = true} = {}) {
   const context = {
     __dirname: consoleDir, process, console, URL, AbortSignal, Buffer,
     fetch: async () => { throw Error('router offline'); },
-    require, module: {},
+    require: name => require(name.startsWith("./") ? path.join(consoleDir, name) : name), module: {},
     shell: {confirm: async (title, detail) => { dialogs.push({title, detail}); return confirmed; }},
   };
   const source = fs.readFileSync(path.join(consoleDir, 'console-core.cjs'), 'utf8').replace(

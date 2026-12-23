@@ -4,6 +4,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { peerToolsFor } from '../../mcp/peer-catalog.mjs';
 import { callPeerTool } from '../../mcp/peer-call.mjs';
+import gateLib from '../../core/answer-gate.cjs';
+import { deepseekWaiting } from './deepseek-waiting.mjs';
 const tools = peerToolsFor('deepseek');
 
 export const name = 'desktop-session-bridge';
@@ -19,6 +21,7 @@ export async function apply(ctx, config) {
   fs.writeFileSync(path.join(directory, 'scope.json'), JSON.stringify(Object.fromEntries(['sessionController', 'workspaceRegistry', 'tools', 'agents', 'modelController'].map(key => [key, !!ctx.get(key)]))));
   const file = path.join(directory, 'connection.json');
   const token = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)).token : crypto.randomBytes(32).toString('hex');
+  const waiting = deepseekWaiting(ctx, { gate: gateLib.createGate(path.join(config.directory, 'runtime/approvals/approvers.json')) });
   const signal = () => AbortSignal.timeout(60000);
   const methods = {
     list: () => ctx.sessionController.list({}),
@@ -50,6 +53,9 @@ export async function apply(ctx, config) {
       if (typeof models?.catalog === 'function') return models.catalog();
       throw Object.assign(new Error('This DeepSeek Harness exposes no model catalog (neither sessionController.modelCatalog nor modelController.catalog); model selection is unsupported'), { code: 'MODEL_CATALOG_UNSUPPORTED' });
     },
+    waitingSummary: () => waiting.summary(),
+    waiting: args => waiting.read(args),
+    answer: args => waiting.answer(args),
     create: args => ctx.sessionController.create(args),
     rename: args => ctx.sessionController.rename(args),
     selectModel: args => ctx.sessionController.selectModel(args),
@@ -64,9 +70,9 @@ export async function apply(ctx, config) {
       let size = 0; const chunks = [];
       for await (const chunk of request) { size += chunk.length; if (size > 1024 * 1024) return reply(413, { error: 'Request too large' }); chunks.push(chunk); }
       const { method, args = {} } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      if (!Object.hasOwn(methods, method)) return reply(400, { error: 'Unsupported native method' });
+      if (!Object.hasOwn(methods, method)) return reply(400, { error: 'Unsupported native method', code: 'CAPABILITY_UNSUPPORTED', dispatchNotStarted: true });
       return reply(200, { result: await methods[method](args) });
-    } catch (error) { return reply(500, { error: error.message, code: error.code }); }
+    } catch (error) { return reply(error.status ?? 500, { error: error.message, code: error.code, dispatchNotStarted: error.dispatchNotStarted }); }
   });
   const close = () => {
     server.close(); server.closeAllConnections();

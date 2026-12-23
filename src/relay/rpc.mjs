@@ -2,12 +2,12 @@
 // WebCrypto-free and Node-free, so the controller PWA shares it.
 import { fail, isObject, requireString, sha256 } from './encoding.mjs';
 
-export const METHODS = Object.freeze(['threads.list', 'thread.read', 'state.get', 'command']);
+export const METHODS = Object.freeze(['threads.list', 'thread.read', 'state.get', 'command', 'waiting.read', 'waiting.answer', 'approver.offer']);
 export const OUTCOMES = Object.freeze(['ok', 'error', 'unknown']);
 // clockSkewMs: how far apart two members' clocks may be before a request counts as expired.
 export const RPC_LIMITS = Object.freeze({ maxWaitMs: 10 * 60 * 1000, responseGraceMs: 5 * 60 * 1000, cacheMs: 60 * 60 * 1000, clockSkewMs: 60 * 1000 });
 // What each protocol 2 member announces in auth (§6.1.1).
-export const NODE_FEATURES = Object.freeze(['slot', 'rpc', 'command']);
+export const NODE_FEATURES = Object.freeze(['slot', 'rpc', 'command', 'answer']);
 export const CONTROLLER_FEATURES = Object.freeze(['slot', 'rpc']);
 
 const sender = inner => inner.from?.node ?? inner.from?.controller;

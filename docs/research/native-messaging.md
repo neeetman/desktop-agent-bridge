@@ -291,13 +291,26 @@ DeepSeek 不在本次范围内。
 - **统一字段**：各应用的会话列表（`/v1/threads`）每行可带 `awaiting: {kind: "input" | "approval", question?, options?, tool?, title?, prompt?}`。`src/core/contracts.mjs` 的 `threadAwaiting` 负责归一，形状不认识就不给。
 - **Claude**：`claude-native.mjs` 的 `claudeAwaiting` 按 7.1 的规则从 `getSessionList` 的会话视图里取。提问（`AskUserQuestion`、MCP elicitation）给问题和选项；审批只给 `toolName` 和 `title`，不给 `input`；宿主对话框只给名字；轮次结束后的 `blocked`/`need_input` 给 `needs_action`。不读 `wrap_up` 的按钮，也不读 `answerBox`。没有改动主进程附着代码，档案不用重新启用。
 - **Codex**（26.1215.2850.0）：app-server 的会话状态是 `{type:"active", activeFlags:[…]}`。在等提问回答时标志是 `waitingOnUserInput`，在等审批时是 `waitingOnApproval`（桌面版代码 `app-server-host.js`：`userInput`/`optionPicker`/`setupCodexStep` 对应前者，`approval`/`mcpServerElicitation`/`permissionRequest` 对应后者）。桌面版自带的 `list_threads` 工具每行已经有 `status` 和 `activeFlags`，所以只读这两个字段就够，不需要改 Codex 辅助代码。问题文字和选项在 `item/tool/requestUserInput` 这个服务端请求里，只有渲染层持有，`read_thread` 的条目里也没有，所以 Codex 的提示只有类别，没有问题文字。
-- **控制台**：「等你」列表多一类卡片：哪个应用、哪个会话、在等回答还是批准，有问题文字和选项就显示，另有“打开这个会话”按钮（Codex 用 `codex://threads/<id>`，Claude 用 `claude://code/needs-input?session=<id>`）。控制台不代答。数据每 20 秒读一次，缓存 15 秒，沿用已有的 `threads` 方法，两个外壳的方法清单不变。
+- **控制台**：「等你」列表多一类卡片：哪个应用、哪个会话、在等回答还是批准，有问题文字和选项就显示，另有“打开这个会话”按钮（Codex 用 `codex://threads/<id>`，Claude 用 `claude://code/needs-input?session=<id>`）。卡片可以展开作答，接口见第 7.5 节，授权规则见 [multi-node-relay.md](../multi-node-relay.md) 第 11.7 节。列表每 20 秒读一次，缓存 15 秒，沿用已有的 `threads` 方法；作答用单独的 `answers` 方法。
 - **手机（中继）**：`threads.list` 只对 `owner` 级控制端多给 `awaiting` 的类别，不给问题文字；其他节点看不到。手机端界面还不存在，推送提醒也还没做。
 - **还没在实机上看到的**：会话真正停在提问或审批时的读数（Codex 的 `activeFlags`、Claude 的 `pendingToolPermissions`），以及两个打开链接的实际效果。Claude 的 `needs-input` 链接只在应用的“入口”设置打开时生效。
 
 **隐私和边界**：`pendingToolPermissions[].input` 可能含有命令、路径或文件内容。控制台只显示 `toolName`、`title`、`description`，不显示 `input`，`AskUserQuestion` 的问题和选项例外。这些信息如果要经中继送到手机，即使端到端加密也是把会话内容带出本机，应该作为单独的设置项，默认只发“有会话在等你”。`requestId` 只用于去重和跳转，不提供任何回答它的接口。
 
 **顺带发现**：`claude-main-attach.cjs` 的 `maintenance` 判断空闲时原先只检查 `session.pendingPermissionRequest`。这个字段在 19.39161.4 的主进程会话对象上已经不存在，待审批请求改由权限代理持有。现在的判断保留旧字段，同时检查 `getSessionList` 返回的 `pendingToolPermissions` 和六个待确认对话框；读不到会话列表时报错，不判定为空闲。`src/compat/canary-native.cjs` 和 `canary-operations.cjs` 在验收流程里判断测试会话是否空闲时，原先也只看 `pendingPermissionRequest`。现在改用同一套判断（`claudeBusy`）：渲染层 `getSession` 视图上的 `pendingToolPermissions` 和待确认对话框，加上主进程会话对象上的旧字段，任一存在就算忙。
+
+### 7.5 作答（2026-12-23 起）
+
+控制台不再只读：可以展开看完整的问题和选项，并直接作答；审批要用通行密钥逐条签名。规则见 `docs/multi-node-relay.md` 第 11.7 节。各应用使用的接口：
+
+| 应用 | 读取 | 提交 |
+|---|---|---|
+| Claude 19.56994 | `getSession().pendingToolPermissions`；结尾的提问取 `answerBox` | `LocalSessions.respondToToolPermission(requestId, "once" \| "deny", updatedInput)`，`AskUserQuestion` 的答案写进 `updatedInput.answers[问题]`；结尾的提问用 `sendMessage` |
+| Codex 26.1215 | 会话管理器的 `getConversation().requests` | `replyWithUserInputResponse`、`replyWithCommandExecutionApprovalDecision`、`replyWithFileChangeApprovalDecision`、`replyWithPermissionsRequestApprovalResponse` |
+| Antigravity | `GetCascadeTrajectorySteps` 里等待中的步骤 | `HandleCascadeUserInteraction` |
+| DeepSeek Harness | 宿主事件 `user-questions/request`、`approval/request` | 同一事件的返回值；已转入后台的提问用 `userQuestions.answer` |
+
+Codex 的 `item/tool/requestOptionPicker`、MCP elicitation，以及 Claude 宿主自己的对话框（信任文件夹等）没有核实过参数形状，仍然只能在应用里处理。
 
 ## 8. 实机验收结果（2026-12-21）
 

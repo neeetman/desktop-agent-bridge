@@ -69,11 +69,11 @@
         <div class="card-body" id="feed"></div>
       </section>
       <aside class="a-aside">
-        <section class="card asks-card" aria-labelledby="asks-title">
+        <section class="card a-asks" aria-labelledby="asks-title">
           <header class="card-head"><h2 id="asks-title">等你决定</h2><span class="count accent" id="ask-count"></span></header>
           <div class="card-body" id="asks"></div>
         </section>
-        <section class="card detail-card">
+        <section class="card a-detail">
           <div id="inspector" class="card-body inspector" aria-label="详情" aria-live="polite"></div>
         </section>
       </aside>
@@ -215,6 +215,14 @@
 
         <section data-view="settings" hidden>
           <section class="panel">
+            <div class="panel-head">
+              <div><h2>批准用的 Windows Hello</h2>
+                <p class="muted">批准操作，以及回答另一台机器上的会话，都要用这里登记的 Windows Hello 确认。</p></div>
+              <button class="secondary" id="passkey-enroll">登记这台电脑</button>
+            </div>
+            <div id="passkeys"></div>
+          </section>
+          <section class="panel">
             <div class="panel-head"><h2>外观</h2></div>
             <div class="row-setting">
               <span><strong>主题</strong><small id="theme-note">强调色跟随系统；托盘面板随之切换</small></span>
@@ -253,6 +261,7 @@
     <script src="bridge-tauri.js"></script>
     <script src="hive-model.js"></script>
     <script src="hive-view.js"></script>
+    <script src="answer-card.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

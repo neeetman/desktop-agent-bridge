@@ -158,9 +158,10 @@ test('a new Claude build sends only when every method the bridge calls is there'
   assert.deepEqual(JSON.parse(/JSON\.stringify\((\["getSessionList".*?\])\)/.exec(source)[1]),[...methods,...CLAUDE_EXTRA_METHODS]);
   // Reconnecting MCP and archiving are separate: missing ones cost only themselves.
   const all=[...methods,...CLAUDE_EXTRA_METHODS],caps=list=>interfaceCapabilities('claude',{connected:true,methods:list,sessionMap:true});
-  assert.deepEqual(caps(all),['read','send','identity','mcp','archive']);
-  assert.deepEqual(caps(all.filter(m=>m!=='unarchive')),['read','send','identity','mcp']);
-  assert.deepEqual(caps(all.filter(m=>m!=='mcpRetryConnection')),['read','send','identity','archive']);
+  assert.deepEqual(caps(all),['read','send','identity','mcp','archive','answer']);
+  assert.deepEqual(caps(all.filter(m=>m!=='respondToToolPermission')),['read','send','identity','mcp','archive']);
+  assert.deepEqual(caps(all.filter(m=>m!=='unarchive')),['read','send','identity','mcp','answer']);
+  assert.deepEqual(caps(all.filter(m=>m!=='mcpRetryConnection')),['read','send','identity','archive','answer']);
 });
 
 test('the interface check accepts exactly the builds without a usable package',async()=>{

@@ -16,7 +16,7 @@ function mainFixture() {
     require(name) {
       if(name === 'node:fs/promises')return {readFile:async()=>{throw Object.assign(Error('missing'),{code:'ENOENT'});}};
       if(name === 'node:child_process')return {execFile(_exe,_args,_options,callback){complete=callback;return {stdin:{on(){},end(){}}};}};
-      return require(name);
+      return require(name.startsWith('./')?fileURLToPath(new URL(name,consoleRoot)):name);
     },
   };
   vm.runInNewContext(fs.readFileSync(new URL('console-core.cjs',consoleRoot),'utf8')+

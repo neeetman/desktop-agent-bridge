@@ -4,6 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {withCapability} from '../../compat/compatibility.mjs';
 import {DELEGATION_NOTICE_LEAD} from '../../mcp/delegations.mjs';
+import answerLib from '../../core/answer-gate.cjs';
+import claudeAnswer from './claude-answer.cjs';
+
+const answers = claudeAnswer(answerLib);
 
 // Host prompts of the Claude desktop that stop a chat until its person answers (19.39161.4).
 const CLAUDE_PENDING_PROMPTS = ['pendingRefusalFallbackPrompt', 'pendingAutoModeServerFallbackPrompt', 'pendingSendToProjectRemoteControlOffer', 'pendingLanyardConsent', 'pendingViolinBowPrompt', 'pendingCwdTrustPrompt'];
@@ -45,11 +49,11 @@ const serverSession = x => [x.bridgeSessionId, Array.isArray(x.bridgeSessionIds)
 
 // A turn that ends on a question in plain text, with no buttons, leaves no answer box: Claude files
 // it as review_ready. Its last line is the question when it ends with a question mark.
-export function closingQuestion(messages) {
+export function closingQuestion(messages, whole = false) {
   const last = [...(messages ?? [])].reverse().find(row => row?.type === 'assistant' && Array.isArray(row.message?.content) && row.message.content.some(item => item?.type === 'text'));
   const text = last?.message.content.filter(item => item?.type === 'text').map(item => item.text).join('\n') ?? '';
   const line = text.split(/\r?\n/).map(row => row.replace(/[*_`#>]+/g, '').trim()).filter(Boolean).at(-1);
-  return line && /[?？]$/.test(line) ? clip(line) : undefined;
+  return line && /[?？]$/.test(line) ? (whole ? line : clip(line)) : undefined;
 }
 const QUESTION_LOOKUPS = 6;
 
@@ -150,7 +154,54 @@ export class ClaudeTools {
   provider = 'claude';
   transport = 'claude-desktop-native-main-renderer-rpc';
   callerThread = 'claude-desktop-native-controller';
-  constructor(connectionFile) { this.native = new ClaudeNative(connectionFile); this.questions = new Map(); }
+  constructor(connectionFile, { approversFile = fileURLToPath(projectURL('runtime/approvals/approvers.json')) } = {}) {
+    this.native = new ClaudeNative(connectionFile); this.questions = new Map(); this.gate = answerLib.createGate(approversFile);
+    // Chats whose closing question was answered here: it stays in the session until the next turn starts.
+    this.closed = new Map();
+  }
+  async waitingSession(threadId) {
+    const session = await this.native.request('getSession', [threadId]);
+    if (!session) throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true});
+    return session;
+  }
+  // The question a finished turn ends on. Its answer is an ordinary message in the chat.
+  async closing(session) {
+    if (session.isRunning || session.turnRunning) return null;
+    const box = session.answerBox && typeof session.answerBox === 'object' ? session.answerBox : null, summary = session.postTurnSummary;
+    const text = value => typeof value === 'string' && value.trim() ? value.trim() : null;
+    let question = text(box?.ask);
+    const labels = question && Array.isArray(box.actions) ? [...new Set(box.actions.map(action => text(action?.label)).filter(Boolean))] : [];
+    if (!question && ['blocked', 'need_input'].includes(summary?.status_category)) question = text(summary.needs_action) ?? text(summary.status_detail);
+    if (!question && summary?.status_category === 'review_ready')
+      question = closingQuestion((await this.native.request('getTranscriptTail', [session.sessionId, 30]))?.messages, true);
+    if (!question) return null;
+    const current = { type: 'closing', chat: session.sessionId, turn: box?.afterUuid ?? summary?.summarizes_uuid ?? session.lastActivityAt ?? null, question, labels };
+    const sent = this.closed.get(session.sessionId);
+    if (sent?.digest === answerLib.digest(current)) return sent.unconfirmed ? { sent: true, current, questions: [] } : null;
+    return { current, questions: [{ id: 'q1', header: null, question, multiSelect: false, allowText: true, options: labels.map(label => ({ label, description: null })) }] };
+  }
+  async readWaiting(threadId) {
+    const session = await this.waitingSession(threadId), requests = answers.pending(session).map(answers.describe);
+    for (const key of CLAUDE_PENDING_PROMPTS) if (session[key])
+      requests.push(answerLib.describe({ requestId: key, current: { key }, kind: 'approval', title: key.replace(/^pending/, '').replace(/Prompt$/, ''), unsupported: 'app_dialog' }));
+    if (!requests.length) {
+      const closing = await this.closing(session);
+      if (closing) requests.push(answerLib.describe({ requestId: 'closing', current: closing.current, kind: 'input', questions: closing.questions,
+        ...(closing.sent ? { title: closing.current.question, unsupported: 'sent_unconfirmed' } : {}) }));
+    }
+    return { requests };
+  }
+  async answerWaiting(threadId, input) {
+    if (input.requestId !== 'closing') return answerLib.submitted(this.native.request('answer', [{ ...input, threadId }]));
+    const session = await this.waitingSession(threadId), closing = answers.pending(session).length ? null : await this.closing(session);
+    this.gate.authorize({ app: 'claude', threadId, requestId: 'closing', current: closing?.sent ? undefined : closing?.current, digest: input.digest, answer: input.answer, proof: input.proof, needsProof: input.requireProof === true });
+    const [row] = answerLib.checkAnswers(closing.questions, input.answer);
+    // Marked first: a second click must not become a second message.
+    this.closed.set(threadId, { digest: input.digest });
+    try { await answerLib.submitted(this.native.request('sendMessage', [threadId, row.text || row.selected[0]])); }
+    catch (error) { if (answerLib.refused(error)) this.closed.delete(threadId); else this.closed.set(threadId, { digest: input.digest, unconfirmed: true }); throw error; }
+    return { status: 'answered' };
+  }
   // The closing question of idle review_ready chats, read from their last turn; cached per turn.
   async closingQuestions(sessions) {
     const wanted = sessions.filter(x => !x.turnRunning && !x.isRunning && !claudeAwaiting(x) && x.postTurnSummary?.status_category === 'review_ready');

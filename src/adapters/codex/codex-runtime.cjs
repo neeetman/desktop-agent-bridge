@@ -129,12 +129,14 @@ function disposeClient(client){try{client?.[Symbol.dispose]?.();}catch{}}
 function creationInputs(){return {hasDesktopRuntime:true,hasLocalRuntime:true,hasDeveloperInstructions:true,isBrowserRuntime:false,usesDesktopMcp:true,everydayWork:false,sidebarSectionToolsEnabled:true,readDynamicTools:async()=>({kind:'dynamic',tools:[]})};}
 // One awaited manager API for both layouts. Creation and resume inputs are supplied here:
 // from the in-process manager's settings before 26.1117, by the app server host itself after.
+const unsupportedReply=()=>Object.assign(Error('This Codex build has no such reply method'),{code:'ANSWER_UNSUPPORTED',status:501,dispatchNotStarted:true});
 function legacyFacade(m){
  const inputs=async()=>({...creationInputs(),usesDesktopMcp:m.settings.usesDesktopMcp,readDynamicTools:m.settings.readDynamicTools});
  return {kind:'in-process',hostId:m.hostId,get disposed(){return !!m.disposed;},
   readThread:(id,options)=>m.readThread(id,options),getConversation:async id=>m.getConversation(id),getThreadExecutionState:async id=>m.getThreadExecutionState(id),
   startConversation:args=>m.startConversation(args,{readThreadCreationInputs:inputs}),
   resumeConversation:args=>m.resumeConversation(args,{readResumeInputs:async({model,cwd})=>m.settings.readSettings(model,cwd)}),
+  reply:async(method,id,requestId,response)=>{if(typeof m[method]!=='function')throw unsupportedReply();return m[method](id,requestId,response);},
   updateThreadSettingsForNextTurn:(id,settings)=>m.updateThreadSettingsForNextTurn(id,settings),setThreadTitle:(id,title)=>m.setThreadTitle(id,title),
   getThreadProjectAssignment:async id=>m.getThreadProjectAssignment(id),
   observe:(onState,onApproval)=>[m.addConversationStateCallback(onState),m.addApprovalRequestListener(e=>onApproval(e.conversationId??e.threadId,m.getConversation(e.conversationId??e.threadId)))],
@@ -147,6 +149,7 @@ function rpcFacade(client){
   readThread:call((id,options)=>client.readThread(id,options)),getConversation:call(id=>client.getConversation(id)),getThreadExecutionState:call(id=>client.getThreadExecutionState(id)),
   startConversation:call(args=>client.startConversation(args,{readThreadCreationInputs:async()=>creationInputs()})),
   resumeConversation:call(args=>client.resumeConversation(args)),
+  reply:async(method,id,requestId,response)=>{if(typeof client[method]!=='function')throw unsupportedReply();return call((...args)=>client[method](...args))(id,requestId,response);},
   updateThreadSettingsForNextTurn:call((id,settings)=>client.updateThreadSettingsForNextTurn(id,settings)),setThreadTitle:call((id,title)=>client.setThreadTitle(id,title)),
   // Project assignment lives in the host's workspace storage, which the client does not expose.
   getThreadProjectAssignment:async()=>null,

@@ -1,23 +1,25 @@
 const fs=require('node:fs'),path=require('node:path');
 const same=(a,b)=>!!a&&!!b&&['installationId','root','credentialEpoch','generation','activationEpoch','profileDigest','adapterDigest'].every(key=>a[key]===b[key]);
 const error=(code,message)=>Object.assign(Error(message),{code,status:503});
+// The guard runs before any native call: what it refuses was never handed over.
+const refuse=(code,message)=>Object.assign(error(code,message),{dispatchNotStarted:true});
 function createGuard(root,app,binding){
- if(!binding)throw error('IDENTITY_MISMATCH','Installation binding is required');
+ if(!binding)throw refuse('IDENTITY_MISMATCH','Installation binding is required');
  function check(request,{probe=false}={}){
-  if(!same(request.binding,binding))throw error('IDENTITY_MISMATCH','Native helper installation/generation binding mismatch');
+  if(!same(request.binding,binding))throw refuse('IDENTITY_MISMATCH','Native helper installation/generation binding mismatch');
   const state=JSON.parse(fs.readFileSync(path.join(root,'runtime/updates/state.json'),'utf8')),row=state.apps[app];
-  if(!row)throw error('CONFIG_EPOCH_CHANGED','Compatibility state is unavailable');
-  if(row.transition){if(!probe||!(same(row.transition.binding,binding)||row.transition.phase==='waitingIdle'&&same(row.binding,binding)))throw error('REFRESH_DEFERRED_BUSY','Adapter activation is in progress');}
-  else if(!same(row.binding,binding)||row.phase==='blocked')throw error('CONFIG_EPOCH_CHANGED','Native helper selection is stale');
-  if(!probe&&(!Number.isFinite(request.expiresAt)||request.expiresAt<=Date.now()))throw error('REQUEST_EXPIRED','Native request expired before execution');
+  if(!row)throw refuse('CONFIG_EPOCH_CHANGED','Compatibility state is unavailable');
+  if(row.transition){if(!probe||!(same(row.transition.binding,binding)||row.transition.phase==='waitingIdle'&&same(row.binding,binding)))throw refuse('REFRESH_DEFERRED_BUSY','Adapter activation is in progress');}
+  else if(!same(row.binding,binding)||row.phase==='blocked')throw refuse('CONFIG_EPOCH_CHANGED','Native helper selection is stale');
+  if(!probe&&(!Number.isFinite(request.expiresAt)||request.expiresAt<=Date.now()))throw refuse('REQUEST_EXPIRED','Native request expired before execution');
  }
  function replacement(previous){
   if(!previous)return false;
   const old=previous.binding??previous.state?.binding;
   if(same(old,binding))return true;
-  if(!old||old.installationId!==binding.installationId||old.root!==binding.root)throw error('IDENTITY_MISMATCH','Existing helper belongs to an old installation; restart the desktop during maintenance');
+  if(!old||old.installationId!==binding.installationId||old.root!==binding.root)throw refuse('IDENTITY_MISMATCH','Existing helper belongs to an old installation; restart the desktop during maintenance');
   const state=JSON.parse(fs.readFileSync(path.join(root,'runtime/updates/state.json'),'utf8')),transition=state.apps[app]?.transition;
-  if(transition?.phase!=='attaching'||!same(transition.binding,binding))throw error('REFRESH_DEFERRED_BUSY','Use idle compatibility activation before replacing a live helper');
+  if(transition?.phase!=='attaching'||!same(transition.binding,binding))throw refuse('REFRESH_DEFERRED_BUSY','Use idle compatibility activation before replacing a live helper');
   return false;
  }
  check({binding},{probe:true});

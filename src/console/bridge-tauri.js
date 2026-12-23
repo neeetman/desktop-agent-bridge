@@ -43,6 +43,7 @@
     threads: (...args) => call("threads", ...args),
     previews: (ids) => call("previews", ids),
     icons: () => call("icons"),
+    answers: (action, input) => call("answers", action, input),
   };
   // The frameless window has no native caption: the title bar drags and double-click zooms.
   window.addEventListener("DOMContentLoaded", () => {

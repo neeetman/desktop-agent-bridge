@@ -7,6 +7,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {projectURL} from '../../lib/paths.mjs';
+import answerLib from '../../core/answer-gate.cjs';
 
 export const SUMMARY_COLUMNS = ['conversation_id', 'title', 'preview', 'step_count', 'last_modified_time', 'workspace_uris',
   'status', 'project_id', 'agent_name', 'parent_conversation_id', 'nesting_depth', 'killed', 'not_fully_idle'];
@@ -289,6 +291,43 @@ export function antigravityAwaiting(steps) {
     title: clipText(spec.actionDescription) ?? clipText(spec.reason) ?? clipText(detail.commandLine) ?? clipText(detail.proposedCommandLine) ?? clipText(spec.url) ?? clipText(detail.url)});
 }
 
+// Interactions whose answer is one confirm flag. The rest are answered in Antigravity itself.
+const CONFIRMED = new Set(['runCommand', 'openBrowserUrl', 'readUrlContent', 'executeBrowserJavascript', 'executeBrowserJavaScript', 'mcp']);
+const waitingStep = steps => [...(Array.isArray(steps) ? steps : [])].reverse()
+  .find(item => item?.status === 'CORTEX_STEP_STATUS_WAITING' && item.requestedInteraction && typeof item.requestedInteraction === 'object') ?? null;
+// The waiting step as the console shows it, and how its answer is written.
+export function antigravityRequest(steps) {
+  const step = waitingStep(steps), source = step?.metadata?.sourceTrajectoryStepInfo;
+  if (!step) return null;
+  const requested = step.requestedInteraction, [kind, spec] = Object.entries(requested).find(([, value]) => value && typeof value === 'object') ?? [];
+  // A zero index is left out of the hub's JSON.
+  const stepIndex = source?.stepIndex ?? 0, located = typeof source?.trajectoryId === 'string' && !!source.trajectoryId;
+  const detail = kind && step[kind] && typeof step[kind] === 'object' ? step[kind] : null;
+  const current = {trajectoryId: source?.trajectoryId ?? null, stepIndex, requested, detail, toolCall: step.metadata?.toolCall ?? null};
+  const requestId = `${source?.trajectoryId ?? 'unknown'}:${stepIndex}`;
+  const list = Array.isArray(spec?.questions) ? spec.questions : [];
+  if (kind === 'askQuestion') {
+    const known = located && list.length && list.every(item => typeof item?.question === 'string' && (item.options ?? []).every(option => typeof option?.id === 'string' && typeof option.text === 'string') &&
+      new Set((item.options ?? []).map(option => option.text)).size === (item.options ?? []).length);
+    const questions = known ? list.map((item, index) => ({id: 'q' + (index + 1), header: null, question: item.question, multiSelect: item.isMultiSelect === true, allowText: true,
+      options: (item.options ?? []).map(option => ({label: option.text, description: null}))})) : [];
+    return {requestId, current, questions, kind: 'input', view: answerLib.describe({requestId, current, kind: 'input', questions, title: 'askQuestion', unsupported: known ? undefined : 'unknown_shape'}),
+      interaction: answer => ({askQuestion: {responses: answerLib.checkAnswers(questions, answer).map((row, index) => ({question: list[index].question, options: list[index].options ?? [], isMultiSelect: list[index].isMultiSelect === true,
+        selectedOptionIds: row.selected.map(label => list[index].options.find(option => option.text === label).id), ...(row.text ? {writeInResponse: row.text} : {})}))}})};
+  }
+  const answerable = located && (kind === 'permission' || CONFIRMED.has(kind)), line = detail?.proposedCommandLine ?? detail?.commandLine;
+  // Without the command, or anything that says what is asked, the person would confirm it unseen.
+  const shown = kind === 'runCommand' ? typeof line === 'string' && !!line : !!(Object.keys(spec ?? {}).length || Object.keys(detail ?? {}).length);
+  const view = answerLib.describe({requestId, current, kind: kind === 'elicitation' ? 'input' : 'approval', title: spec?.actionDescription ?? spec?.reason ?? kind ?? null,
+    detail: answerLib.explain({kind, request: spec, ...(detail ? {step: detail} : {}), ...(current.toolCall ? {tool: current.toolCall.name, arguments: current.toolCall.argumentsJson} : {})}),
+    unsupported: !answerable ? 'unknown_shape' : shown ? undefined : 'incomplete'});
+  return {requestId, current, kind: 'approval', view, interaction: answer => {
+    const allow = answerLib.checkDecision(answer) === 'allow';
+    if (kind === 'permission') return {permission: {allow, scope: 'PERMISSION_SCOPE_ONCE'}};
+    return {[kind]: {confirm: allow, ...(kind === 'runCommand' && typeof line === 'string' ? {proposedCommandLine: line, submittedCommandLine: line} : {})}};
+  }};
+}
+
 export class AntigravityNative {
   constructor({paths = antigravityPaths(), fetchImpl = fetch, alive = pidAlive, spawnImpl = spawn, contractTtlMs = 600000} = {}) {
     Object.assign(this, {paths, fetchImpl, alive, spawnImpl, contractTtlMs});
@@ -300,7 +339,8 @@ export class AntigravityNative {
     if (!hub) throw Object.assign(notStarted('APP_NOT_RUNNING', 'Antigravity is not running (no live Language Server Hub); the message stays queued'), {hubChecks: checked});
     return hub;
   }
-  // The hub's own RPC, the one Antigravity's window uses (Connect, JSON). Read-only callers only.
+  // The hub's own RPC, the one Antigravity's window uses (Connect, JSON). The one caller that
+  // writes is answerWaiting, behind its gate.
   async rpc(method, body, {hub, timeoutMs = 5000} = {}) {
     hub ??= await this.liveHub();
     const response = await this.fetchImpl(`http://localhost:${hub.httpPort}/exa.language_server_pb.LanguageServerService/${method}`, {
@@ -314,6 +354,13 @@ export class AntigravityNative {
   async awaiting(threadId, stepCount = 0, options = {}) {
     const {steps} = await this.rpc('GetCascadeTrajectorySteps', {cascadeId: threadId, stepOffset: Math.max(0, Number(stepCount) - 8)}, options);
     return antigravityAwaiting(steps);
+  }
+  async waiting(threadId) {
+    if (!/^[0-9a-f-]{36}$/i.test(threadId)) throw fail(400, 'Antigravity conversation IDs are UUIDs');
+    const row = await this.withSummaries(db => db.prepare('select step_count from conversation_summaries where conversation_id = ?').get(threadId));
+    if (!row) throw fail(404, 'Antigravity conversation not found', {code: 'THREAD_NOT_FOUND'});
+    const {steps} = await this.rpc('GetCascadeTrajectorySteps', {cascadeId: threadId, stepOffset: Math.max(0, Number(row.step_count) - 8)}, {timeoutMs: 15000});
+    return antigravityRequest(steps);
   }
   agentapi(args, hub, options = {}) {
     if (!fs.existsSync(this.paths.languageServer)) return Promise.reject(notStarted('ANTIGRAVITY_NOT_INSTALLED', 'Antigravity language_server.exe not found'));
@@ -379,6 +426,18 @@ export class AntigravityTools {
   transport = 'antigravity-language-server-agentapi';
   callerThread = 'antigravity-desktop-agentapi';
   effortValues = [];
+  async readWaiting(threadId) { const request = await this.native.waiting(threadId); return {requests: request ? [request.view] : []}; }
+  async answerWaiting(threadId, {requestId, digest, answer, proof, requireProof}) {
+    const find = async () => { const request = await this.native.waiting(threadId); return request?.requestId === requestId ? request : null; };
+    const request = await find();
+    this.gate.authorize({app: 'antigravity', threadId, requestId, current: request?.current, digest, answer, proof, needsProof: requireProof === true || request?.kind !== 'input'});
+    if (!request.view.answerable) throw answerLib.fail('ANSWER_UNSUPPORTED', 'Answer this request in Antigravity itself', 501);
+    const interaction = {trajectoryId: request.current.trajectoryId, stepIndex: request.current.stepIndex, ...request.interaction(answer)};
+    const hub = await this.native.liveHub();
+    try { await this.native.rpc('HandleCascadeUserInteraction', {conversationId: threadId, interaction}, {hub, timeoutMs: 20000}); }
+    catch (error) { throw answerLib.unknown(error); }
+    return answerLib.confirmGone(async () => !(await find()));
+  }
   executionCapabilities() {
     return {
       executionFields: ['title', 'model', 'taskVersion'],
@@ -390,6 +449,7 @@ export class AntigravityTools {
   }
   constructor(options = {}) {
     this.native = options.native ?? new AntigravityNative(options);
+    this.gate = options.gate ?? answerLib.createGate(fileURLToPath(projectURL('runtime/approvals/approvers.json')));
     this.spillDirectory = options.spillDirectory ?? null;
     this.log = options.log ?? (entry => console.warn(JSON.stringify({at: new Date().toISOString(), ...entry})));
     this.awaitingFailures = new Map();

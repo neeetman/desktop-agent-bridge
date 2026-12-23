@@ -4,7 +4,7 @@
   "platform": "win32",
   "arch": "x64",
   "app": "codex",
-  "id": "codex-26.1215.2850.0-636b51878dab1396-caps-4f6ccbd0",
+  "id": "codex-26.1215.2850.0-46d9541aa2231d65-caps-4f6ccbd0",
   "packageVersion": "26.1215.2850.0",
   "capabilities": [
     "read",
@@ -16,6 +16,8 @@
     "archive"
   ],
   "adapterFiles": [
+    "answer-gate.cjs",
+    "codex-answer.cjs",
     "codex-main-execution.cjs",
     "codex-main-mcp.cjs",
     "codex-runtime.cjs",
@@ -30,7 +32,7 @@
       "asarSha256": "636b51878dab139640cfa0ec43fec228f7db9db53ced572a3db8e188374afee0",
       "connectionModule": ".vite/build/early-bootstrap-134-97e327d8de95d3cf.js",
       "connectionModuleId": 61135,
-      "helperRevision": "e62517a4106b643f",
+      "helperRevision": "99d8d5bd640d8537",
       "connectionClass": "C$",
       "registryModuleId": 61135,
       "registryClass": "FN"
@@ -43,16 +45,16 @@
       "connectionModule": ".vite/build/early-bootstrap-134-97e327d8de95d3cf.js",
       "connectionModuleId": 61135,
       "reloadOnAttach": false,
-      "helperRevision": "25a5758e638219e8",
+      "helperRevision": "091d6ae08384bb02",
       "connectionClass": "C$"
     }
   },
   "hashes": {
     "executableSha256": "b21d85ce8491691393e66eaf99e82cce40ef4c7c91920af28ff720f9c2f9f8a3",
-    "asarSha256": "636b51878dab139640cfa0ec43fec228f7db9db53ced572a3db8e188374afee0",
-    "chromeSha256": "dd64fe90799f41d17156e95a5a4b662f5da7c3cee258ae62257a31c1bc205f39"
+    "chromeSha256": "dd64fe90799f41d17156e95a5a4b662f5da7c3cee258ae62257a31c1bc205f39",
+    "asarSha256": "636b51878dab139640cfa0ec43fec228f7db9db53ced572a3db8e188374afee0"
   },
-  "adapterDigest": "a3e2e84a1764a1baf7fffdbd2d3b043cdc556c7cf47e98907c2cdb2a2382d3d8",
+  "adapterDigest": "36134d8daecc12bb32797dd835452fc4d117fd605ec8d2b2bd04915350845957",
   "revoked": false,
   "evidence": {
     "baseline": "Native probes and three addressed MCP receipts on dedicated desktop chats",
@@ -112,6 +114,7 @@
       "mcp",
       "archive"
     ],
-    "seed": "codex-26.1117.4957.0-cd08b89b35409491-rpc"
+    "seed": "codex-26.1117.4957.0-cd08b89b35409491-rpc",
+    "liveUpdateValidation": false
   }
 }

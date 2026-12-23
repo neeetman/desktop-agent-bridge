@@ -465,13 +465,25 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
         const task = reportTask(await dispatch(input, req.headers['idempotency-key']));
         return json(res, task.httpStatus??(task.status === 'unknown' ? 502 : task.status === 'failed' ? task.errorStatus??400 : 202), { ...task, callback: task.threadId ? callback(task.threadId) : null, taskCallback: signals.taskCallback(task) });
       }
-      const session = url.pathname.match(/^\/v1\/(?:sessions|threads)\/([^/]+)(?:\/(messages|watch|wake|settings|permissions))?$/);
+      const session = url.pathname.match(/^\/v1\/(?:sessions|threads)\/([^/]+)(?:\/(messages|watch|wake|settings|permissions|waiting))?$/);
       if (session) {
         const threadId = decodeURIComponent(session[1]);
         if(req.method==='POST'&&session[2]==='permissions'){
           if(!tools.setPermissions)throw fail(400,'Permission updates are only supported for managed Codex threads');
           const input=await body(req);if(!input.sandboxMode||Object.keys(input).some(key=>!['sandboxMode','approvalPolicy','writableRoots'].includes(key)))throw fail(400,'Explicit sandboxMode and permission fields only are required');
           return json(res,200,await tools.setPermissions(threadId,input));
+        }
+        // What the chat waits on, and the owner's answer (docs/multi-node-relay.md §11.7). The adapter
+        // re-reads the request and checks the passkey itself; nothing here vouches for a caller.
+        if (session[2] === 'waiting') {
+          if (!tools.readWaiting || !tools.answerWaiting) throw fail(501, 'This backend cannot answer waiting requests');
+          if (req.method === 'GET') return json(res, 200, await tools.readWaiting(threadId));
+          if (req.method === 'POST') {
+            const { requestId, digest, answer, proof, requireProof } = await body(req);
+            nonempty(requestId, 'requestId'); nonempty(digest, 'digest');
+            if (!answer || typeof answer !== 'object' || Array.isArray(answer)) throw fail(400, 'answer must be an object');
+            return json(res, 200, await tools.answerWaiting(threadId, { requestId, digest, answer, proof, requireProof: requireProof === true }));
+          }
         }
         if (req.method === 'GET' && session[2] === 'settings') {
           if (!tools.readSettings) throw fail(501, 'Settings IPC unavailable');

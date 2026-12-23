@@ -1,5 +1,6 @@
 export function certifiedCapabilities(app, checks) {
   const result = ["read", "send"];
+  const answers = app === "claude" && checks?.answer?.status === "passed" && checks.answer.evidence?.method === "respondToToolPermission" ? ["answer"] : [];
   for (const name of ["create", "permissions", "fullAccess", "mcp", "peerSend", "archive"]) {
     const row = checks?.[name];
     if (row?.status !== "passed") continue;
@@ -48,21 +49,22 @@ export function certifiedCapabilities(app, checks) {
       throw Error("Missing archive readback evidence");
     result.push(name);
   }
-  return result;
+  return [...result, ...answers];
 }
 // What the bridge calls in each desktop. A new build that still has all of it can use the
 // existing adapter: the version number itself decides nothing.
 export const CLAUDE_READ_METHODS = ["getSessionList", "getSession", "getTranscriptTail", "getTranscriptPage", "getDetectedProjects"];
 export const CLAUDE_WRITE_METHODS = ["sendMessage", "start", "setModel", "setEffort"];
 // Optional: a build without them still sends.
-export const CLAUDE_EXTRA_METHODS = ["mcpRetryConnection", "archive", "unarchive"];
+export const CLAUDE_EXTRA_METHODS = ["mcpRetryConnection", "archive", "unarchive", "respondToToolPermission"];
 export function interfaceCapabilities(app, probe) {
   if (probe?.connected !== true) return [];
   if (app === "claude") {
     const has = (names) => names.every((name) => probe.methods?.includes(name));
     if (!has([...CLAUDE_READ_METHODS, ...CLAUDE_WRITE_METHODS])) return ["read"];
     return ["read", "send", ...(probe.sessionMap === true ? ["identity"] : []),
-      ...(has(["mcpRetryConnection"]) ? ["mcp"] : []), ...(has(["archive", "unarchive"]) ? ["archive"] : [])];
+      ...(has(["mcpRetryConnection"]) ? ["mcp"] : []), ...(has(["archive", "unarchive"]) ? ["archive"] : []),
+      ...(has(["respondToToolPermission"]) ? ["answer"] : [])];
   }
   // Codex publishes a schema for each tool: the arguments the bridge passes must exist,
   // and nothing it does not pass may be required.
@@ -80,7 +82,9 @@ export function generated(profile) {
   );
 }
 export function checkExecutionOperation(caps, method, input, allowFullAccess = false) {
-  if (method === "read") return;
+  // Answering starts no work and sets no policy: the helper checks each request, and approvals
+  // need the owner's passkey there.
+  if (["read", "waiting", "answer"].includes(method)) return;
   const permitted =
     method === "set_permissions"
       ? caps.includes("permissions")
@@ -120,6 +124,11 @@ export function verifyFullAccess(method, result) {
 }
 export async function probeCapabilities(app, call, checkBuild, save, creationEvidence) {
   const checks = {};
+  // Presence only: a real answer needs a request that waits for its person.
+  if (app === "claude") {
+    const probe = await call("probe").catch(() => null);
+    if (probe?.methods?.includes("respondToToolPermission")) checks.answer = { status: "passed", evidence: { method: "respondToToolPermission" } };
+  }
   if (creationEvidence) {
     checks.create = { status: "passed", evidence: creationEvidence };
     certifiedCapabilities(app, checks);

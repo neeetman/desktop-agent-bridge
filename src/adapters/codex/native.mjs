@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {codexModelCatalog,resolveSelection,matchRegisteredCwd} from '../../core/collaboration.mjs';
 import policy from '../../core/execution-policy.cjs';
+import answerLib from '../../core/answer-gate.cjs';
 import {registeredLocation} from '../../core/worktree-location.mjs';
 import {ensureExecution,executionRpc} from './codex-execution.mjs';
 import {withCapability,compatError} from '../../compat/compatibility.mjs';
@@ -255,6 +256,8 @@ export class DesktopTools {
     await this.checkExecutionReady();
     return execution;
   }
+  async readWaiting(threadId){await this.checkExecutionReady();return this.executionRuntime.executionRpc('waiting',{threadId});}
+  async answerWaiting(threadId,input){await this.checkExecutionReady();return answerLib.submitted(this.executionRuntime.executionRpc('answer',{answer:{...input,threadId}}));}
   async checkExecutionReady(){
     try{return await this.executionRuntime.ensureExecution();}
     catch(error){throw Object.assign(error,{status:503,code:error.code??'EXECUTION_PREFLIGHT_FAILED',dispatchNotStarted:true});}

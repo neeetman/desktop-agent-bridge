@@ -24,4 +24,5 @@ contextBridge.exposeInMainWorld("bridge", {
   threads: (...args) => ipcRenderer.invoke("bridge:threads", ...args),
   previews: (ids) => ipcRenderer.invoke("bridge:previews", ids),
   icons: () => ipcRenderer.invoke("bridge:icons"),
+  answers: (action, input) => ipcRenderer.invoke("bridge:answers", action, input),
 });

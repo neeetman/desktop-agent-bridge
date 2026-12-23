@@ -32,6 +32,6 @@ export async function executionWire(method,params={}){
  return new Promise((resolve,reject)=>{let data='',done=false;const socket=net.connect('\\\\.\\pipe\\codex-gui-bridge-execution');
   socket.setTimeout(['status','maintenance'].includes(method)?10000:90000,()=>socket.destroy(new Error('Native execution request timed out; inspect before retrying')));socket.on('error',reject);socket.on('close',()=>{if(!done)reject(new Error('Native execution pipe closed; operation outcome unknown'));});
   socket.on('connect',()=>socket.write(JSON.stringify({...params,method,token})+'\n'));
-  socket.on('data',chunk=>{data+=chunk.toString('utf8');if(data.length>8*1024*1024)return socket.destroy(new Error('Execution response too large'));const index=data.indexOf('\n');if(index<0)return;done=true;try{const result=JSON.parse(data.slice(0,index));socket.end();if(result.error)reject(Object.assign(new Error(result.error),{status:result.status,code:result.code}));else resolve(result);}catch(e){socket.destroy();reject(e);}});
+  socket.on('data',chunk=>{data+=chunk.toString('utf8');if(data.length>8*1024*1024)return socket.destroy(new Error('Execution response too large'));const index=data.indexOf('\n');if(index<0)return;done=true;try{const result=JSON.parse(data.slice(0,index));socket.end();if(result.error)reject(Object.assign(new Error(result.error),{status:result.status,code:result.code,dispatchNotStarted:result.dispatchNotStarted}));else resolve(result);}catch(e){socket.destroy();reject(e);}});
  });
 }

@@ -117,6 +117,7 @@ const state = {
   setup: null, setupError: "", setupLoading: false,
   relay: null, relayError: "", crossOnly: false, exposureDraft: null, exposureRestrict: false, exposureBase: null,
   // The board: session names, first lines of messages, app icons, and the camera (null = fit all).
+  askOpen: new Set(), askView: new Map(), askDraft: new Map(), askDone: new Map(),
   titles: {}, previews: {}, icons: {}, glyphs: {}, cam: null, camView: null, level: "normal", scheme: null,
 };
 let watching = false;
@@ -507,16 +508,18 @@ function focusMachine(id) {
 }
 
 // Things that wait for the owner: messages whose outcome nobody knows, and apps in trouble.
-// (Permission prompts from the apps are not read yet.)
+// A chat just answered stays in the lists for a moment, until its app reports the next state.
+const answered = (w) => { const done = state.askDone.get(AnswerCard.keyOf(w)); return !!done && done.until > Date.now() && done.signature === AnswerCard.signature(w); };
 function asks() {
   const out = [];
   for (const row of state.rows) if (Hive?.ISSUE.includes(row.stage) && !row.review) out.push({ type: "check", row });
   for (const id of appIds()) { const d = diagnose(id); if (["warn", "bad"].includes(d.tone)) out.push({ type: "app", id, d }); }
   // Row kinds this page does not know (a newer console host) are skipped, never fatal.
   for (const w of state.waiting) {
-    if (w?.item === "decision") out.push({ type: "remote-decision", r: w });
+    if (w?.item === "approver-offer" && w.approver) out.unshift({ type: "offer", o: w });
+    else if (w?.item === "decision") out.push({ type: "remote-decision", r: w });
     else if (w?.item === "check") out.push({ type: "remote-check", r: w });
-    else if (!w?.item && w?.awaiting && typeof w.awaiting === "object") out.push({ type: "waiting", w });
+    else if (!w?.item && w?.awaiting && typeof w.awaiting === "object" && !answered(w)) out.push({ type: "waiting", w });
   }
   if (state.queueError) out.push({ type: "router" });
   return out;
@@ -525,10 +528,11 @@ function routeText(row) {
   const side = (address) => { const t = sessionTitle(address); return (address?.app === "bridge" ? "桥接" : appName(address?.app ?? "?")) + (address?.node ? "（" + nodeName(address.node) + "）" : "") + (t ? " · " + t : address?.threadId ? " · " + shortId(address.threadId) : ""); };
   return side(row.from) + " → " + side(row.to);
 }
+const ASKS_SHOWN = 40;
 function renderAsks() {
   const list = asks();
   $("ask-count").textContent = list.length || "";
-  $("asks").innerHTML = !list.length ? '<p class="empty">没有等你决定的事。</p>' : list.slice(0, 6).map((item) => {
+  drawAsks(!list.length ? '<p class="empty">没有等你决定的事。</p>' : list.slice(0, ASKS_SHOWN).map((item) => {
     if (item.type === "check") {
       const r = item.row;
       return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(rowTitle(r)) + "</b><time>" + esc(ago(r.createdAt)) + "</time></header>" +
@@ -538,14 +542,15 @@ function renderAsks() {
         '<button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">忽略</button><button class="link" data-id="' + esc(r.id) + '">详情</button></div></article>';
     }
     if (item.type === "waiting") return waitingCard(item.w);
+    if (item.type === "offer") return offerCard(item.o);
     if (item.type === "remote-decision" || item.type === "remote-check") return remoteCard(item);
     if (item.type === "app") return '<article class="ask"><header><span class="sev ' + item.d.tone + '"></span><b>' + esc(appName(item.id) + "：" + (item.d.issue?.title ?? item.d.label)) + "</b></header>" +
       '<p class="muted small">' + esc(item.d.issue?.next ?? "") + '</p><div class="ask-actions">' + (item.d.issue?.actions?.[0] ? actionButtons(item.id, [{ ...item.d.issue.actions[0], primary: false }]) : "") +
       '<button class="link" data-cell="|' + esc(item.id) + '">在蜂巢盘里看</button></div></article>';
     return '<article class="ask"><header><span class="sev bad"></span><b>消息路由不可用</b></header><p class="muted small">' + esc(state.queueError) + "</p></article>";
-  }).join("") + (list.length > 6 ? '<button class="link" data-page="messages">还有 ' + (list.length - 6) + " 件，到消息台账查看</button>" : "");
+  }).join("") + (list.length > ASKS_SHOWN ? '<p class="muted small">还有 ' + (list.length - ASKS_SHOWN) + " 件，处理完上面的会接着显示。</p>" : ""));
 }
-// A chat that waits for its person. Read-only: the answer is given in the chat's own app.
+// A chat that waits for its person: folded, the question; opened, every option and the answer.
 const WAITING_TEXT = { input: "在等你回答", approval: "在等你批准" };
 // Another machine's long-unanswered decision or message to check, from the state it sends. Shown
 // only: the decision is answered by the chat it asks, the message is checked on that machine's console.
@@ -566,17 +571,164 @@ function remoteCard(item) {
     '<p class="muted small">请在 ' + esc(r.node?.name || "那台机器") + " 的控制台核对并记结论。</p></article>";
 }
 function waitingCard(w) {
-  const a = w.awaiting, name = w.title || shortId(w.threadId);
+  const a = w.awaiting, name = w.title || shortId(w.threadId), key = AnswerCard.keyOf(w), open = state.askOpen.has(key);
   const what = a.question ?? (a.kind === "approval" ? [a.tool, a.detail].filter(Boolean).join("：") || (a.prompt ? "应用内确认（" + a.prompt + "）" : "") : "");
-  const options = a.options?.length ? '<ol class="muted small">' + a.options.map((o) => "<li>" + esc(o) + "</li>").join("") + "</ol>" : "";
-  // w.node: a chat on another machine, from the state that machine sends (it can only be answered there).
+  // w.node: a chat on another machine, from the state that machine sends.
   const where = w.node ? (w.node.name || shortId(w.node.id)) + " 上的 " : "";
-  return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(where + appName(w.app) + " · " + name + "：" + WAITING_TEXT[a.kind]) + "</b>" +
-    (w.updatedAt ? "<time>" + esc(ago(typeof w.updatedAt === "number" ? new Date(w.updatedAt < 1e12 ? w.updatedAt * 1000 : w.updatedAt).toISOString() : w.updatedAt)) + "</time>" : "") + "</header>" +
-    (what ? '<p class="small">' + esc(what) + "</p>" : "") + options +
-    '<p class="muted small">请在 ' + esc(where + appName(w.app)) + " 里作答，控制台不代答。</p>" +
-    '<div class="ask-actions">' + (OPENS_CHAT.has(w.app) && !w.node ? '<button class="secondary" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
+  const time = w.updatedAt ? "<time>" + esc(ago(typeof w.updatedAt === "number" ? new Date(w.updatedAt < 1e12 ? w.updatedAt * 1000 : w.updatedAt).toISOString() : w.updatedAt)) + "</time>" : "";
+  return '<article class="ask wait' + (open ? " open" : "") + '" data-ask="' + esc(key) + '"><button class="ask-toggle" data-ask-toggle aria-expanded="' + open + '"><span class="sev warn"></span><b>' +
+    esc(where + appName(w.app) + " · " + name + "：" + WAITING_TEXT[a.kind]) + "</b>" + time + '<i class="chevron" aria-hidden="true"></i></button>' +
+    (open ? '<div class="ask-body">' + AnswerCard.body(w, state.askView.get(key), state.askDraft, esc) + "</div>" : what ? '<p class="small ask-summary">' + esc(what) + "</p>" : "") +
+    '<div class="ask-actions">' + (open ? "" : '<button class="secondary" data-ask-toggle>' + (a.kind === "approval" ? "查看并批准" : "查看并回答") + "</button>") +
+    (OPENS_CHAT.has(w.app) && !w.node ? '<button class="' + (open ? "ghost" : "secondary") + '" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
     '<button class="link" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button></div></article>';
+}
+function offerCard(o) {
+  const name = o.approver.name, node = nodeName(o.nodeId) || o.nodeName || shortId(o.nodeId), at = ' data-node="' + esc(o.nodeId) + '" data-credential="' + esc(o.approver.credentialId) + '"';
+  return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(node + " 请求信任它的 Windows Hello") + "</b><time>" + esc(ago(o.at)) + "</time></header>" +
+    '<p class="small">同意后，在 ' + esc(name) + " 上用 Windows Hello 确认，就能回答和批准这台机器上的会话。不是你自己发起的就忽略。</p>" +
+    '<div class="ask-actions"><button class="primary" data-offer="accept"' + at + '>用 Windows Hello 同意</button><button class="ghost" data-offer="decline"' + at + ">忽略</button></div></article>";
+}
+
+/* Answering a waiting chat (docs/multi-node-relay.md §11.7) */
+const askRow = (key) => state.waiting.find((w) => w.awaiting && AnswerCard.keyOf(w) === key);
+const bridgeAnswers = async (action, input) => {
+  if (typeof window.bridge.answers !== "function") return { error: { code: "SHELL_TOO_OLD", message: "控制台程序需要更新" } };
+  try { return (await window.bridge.answers(action, input)) ?? {}; } catch (error) { return { error: { code: "ERROR", message: error.message } }; }
+};
+const askTarget = (w) => ({ app: w.app, threadId: w.threadId, ...(w.node ? { node: w.node.id } : {}) });
+function askView(key, change) { state.askView.set(key, { ...state.askView.get(key), ...change }); renderAsks(); }
+async function readAsk(key, note = "") {
+  const w = askRow(key);
+  if (!w) return;
+  const turn = Symbol("read");
+  state.askView.set(key, { ...state.askView.get(key), turn, note, error: null, action: null, signature: AnswerCard.signature(w) });
+  renderAsks();
+  const result = await bridgeAnswers("read", askTarget(w));
+  if (state.askView.get(key)?.turn !== turn) return;
+  askView(key, result.error ? { error: result.error, requests: null } : { requests: result.requests ?? [] });
+}
+function toggleAsk(key) {
+  if (state.askOpen.delete(key)) return renderAsks();
+  state.askOpen.add(key);
+  void readAsk(key);
+}
+const PASSKEY_CANCELLED = new Set(["NotAllowedError", "AbortError"]);
+const passkeyError = (error) => PASSKEY_CANCELLED.has(error.name) ? "没有确认，什么都没有提交。" : "Windows Hello 没有完成：" + error.message;
+async function submitAsk(key, request, answer) {
+  const w = askRow(key), view = state.askView.get(key);
+  if (!w || !request || !answer || view?.busy) return;
+  let proof;
+  askView(key, { busy: true, note: "", action: null });
+  if (request.proof || w.node) {
+    if (!AnswerCard.passkey.supported()) return askView(key, { busy: false, note: "这个控制台窗口用不了 Windows Hello，请在应用里处理，或改用新版控制台程序。" });
+    const known = await bridgeAnswers("approvers");
+    if (known.error) return askView(key, { busy: false, note: AnswerCard.errorText(known.error) });
+    const own = known.approvers.filter((item) => item.local && item.rpId === location.hostname);
+    if (!own.length) return askView(key, { busy: false, action: "enroll", note: "批准和跨机器回答要先登记这台电脑的 Windows Hello，只需一次。" });
+    askView(key, { note: "请在 Windows Hello 窗口里确认…" });
+    try { proof = await AnswerCard.passkey.sign(AnswerCard.answerStatement(w, request, answer), own.map((item) => item.credentialId)); }
+    catch (error) { return askView(key, { busy: false, note: passkeyError(error) }); }
+  }
+  askView(key, { note: "正在提交…" });
+  const result = await bridgeAnswers("answer", { ...askTarget(w), requestId: request.requestId, digest: request.digest, answer, proof });
+  if (!result.error) {
+    state.askDraft.delete(AnswerCard.draftKey(w, request));
+    state.askView.delete(key);
+    // Several requests can wait in one chat: look again before the card goes.
+    const left = request.requestId === "closing" ? {} : await bridgeAnswers("read", askTarget(w));
+    if (left.requests?.length) return askView(key, { requests: left.requests, note: "已提交。这个会话还有下一个要回答的。" });
+    state.askOpen.delete(key);
+    state.askDone.set(key, { signature: AnswerCard.signature(w), until: Date.now() + 30 * 1000 });
+    toast("已提交，会话会继续。");
+    render();
+    return void loadWaiting();
+  }
+  if (["WAITING_GONE", "WAITING_CHANGED"].includes(result.error.code)) { askView(key, { busy: false }); return void readAsk(key, AnswerCard.errorText(result.error)); }
+  if (result.error.code === "PROOF_UNTRUSTED" && w.node) return askView(key, { busy: false, action: "offer", note: "那台机器还不信任这台电脑的 Windows Hello。发出请求后，要在那台机器的控制台上同意一次。" });
+  // After an unknown outcome the buttons stay locked until the owner reads the chat again.
+  if (result.error.code === "ANSWER_UNKNOWN") return askView(key, { busy: false, requests: null, error: result.error });
+  askView(key, { busy: false, note: AnswerCard.errorText(result.error) });
+}
+async function enrollPasskey() {
+  if (!AnswerCard.passkey.supported()) return "这个控制台窗口用不了 Windows Hello。";
+  const known = await bridgeAnswers("approvers");
+  if (known.error) return AnswerCard.errorText(known.error);
+  const own = known.approvers.filter((item) => item.local && item.rpId === location.hostname).map((item) => item.credentialId);
+  if (own.length) return "这台电脑已经登记过了。";
+  if (known.approvers.length) return "列表里有别的 Windows Hello，但没有这台电脑的。请先到设置里移除它们，再登记。";
+  try {
+    const result = await bridgeAnswers("enroll", { approver: await AnswerCard.passkey.register(known.machine, own) });
+    return result.error ? AnswerCard.errorText(result.error) : "登记好了，现在可以批准了。";
+  } catch (error) { return passkeyError(error); }
+}
+async function settleOffer(button) {
+  const { node: nodeId, credential: credentialId, offer: action } = button.dataset, row = state.waiting.find((w) => w.item === "approver-offer" && w.nodeId === nodeId && w.approver.credentialId === credentialId);
+  if (!row) return;
+  let proof;
+  if (action === "accept") {
+    if (!AnswerCard.passkey.supported()) return toast("这个控制台窗口用不了 Windows Hello。");
+    const known = await bridgeAnswers("approvers"), own = (known.approvers ?? []).filter((item) => item.local && item.rpId === location.hostname);
+    if (!own.length) return toast("先在设置里登记这台电脑的 Windows Hello，再同意。");
+    try { proof = await AnswerCard.passkey.sign(AnswerCard.approverStatement(row.approver), own.map((item) => item.credentialId)); } catch (error) { return toast(passkeyError(error)); }
+  }
+  const result = await bridgeAnswers(action, { nodeId, credentialId, proof });
+  toast(result.error ? AnswerCard.errorText(result.error) : action === "accept" ? "已信任。" : "已忽略。");
+  void loadPasskeys(); void loadWaiting();
+}
+async function loadPasskeys() {
+  const known = await bridgeAnswers("approvers"), rows = known.approvers ?? [];
+  $("passkey-enroll").disabled = rows.some((item) => item.local && item.rpId === location.hostname);
+  $("passkeys").innerHTML = known.error ? '<p class="detail-error">' + esc(AnswerCard.errorText(known.error)) + "</p>" : !rows.length ? '<p class="muted">还没有登记。</p>'
+    : rows.map((item) => '<div class="row-setting"><span><strong>' + esc(item.name) + "</strong><small>" + (item.local ? "这台电脑" : "另一台机器") + (item.addedAt ? " · " + esc(ago(item.addedAt)) + "登记" : "") + '</small></span><button class="secondary" data-passkey-remove="' + esc(item.credentialId) + '">移除</button></div>').join("");
+}
+// Draft answers live in state: the list is drawn again whenever anything on the page changes.
+// What is on screen can be older than the state (see drawAsks): an answer counts only for the
+// request that was shown, by its digest.
+function draftFrom(element) {
+  const key = element.closest("[data-ask]")?.dataset.ask, shown = element.closest("[data-ask-request]")?.dataset;
+  const w = askRow(key), request = shown && state.askView.get(key)?.requests?.find((item) => item.requestId === shown.askRequest && item.digest === shown.askDigest);
+  if (!w || !request) return null;
+  const at = AnswerCard.draftKey(w, request);
+  if (!state.askDraft.has(at)) state.askDraft.set(at, {});
+  return { key, request, draft: state.askDraft.get(at) };
+}
+$("asks").addEventListener("change", (e) => {
+  const id = e.target.dataset?.askPick, found = id && draftFrom(e.target);
+  if (!found) return;
+  const q = found.request.questions.find((item) => item.id === id), label = q.options[Number(e.target.dataset.askOption)].label, mine = (found.draft[id] ??= {});
+  if (q.multiSelect) mine.selected = e.target.checked ? [...(mine.selected ?? []), label] : (mine.selected ?? []).filter((item) => item !== label);
+  else { mine.selected = [label]; mine.text = ""; }
+  renderAsks();
+});
+$("asks").addEventListener("input", (e) => {
+  const id = e.target.dataset?.askWrite, found = id && draftFrom(e.target);
+  if (!found) return;
+  const q = found.request.questions.find((item) => item.id === id), mine = (found.draft[id] ??= {});
+  mine.text = e.target.value;
+  drawAsks.last = null; // the page now differs from what was drawn
+  // The page is not drawn again while someone types: change just what the text decides.
+  if (!q.multiSelect && mine.text.trim()) { mine.selected = []; e.target.closest("fieldset").querySelectorAll("input").forEach((input) => { input.checked = false; }); }
+  const submit = e.target.closest("[data-ask-request]").querySelector("[data-ask-submit]");
+  if (submit) submit.disabled = !AnswerCard.collect(found.request, found.draft);
+});
+// Drawing the list again under a pressed mouse button would lose the click, and under a text
+// field the text being composed: it waits for both.
+let askPressed = false, asksDirty = false;
+const askHeld = () => askPressed || (document.activeElement?.tagName === "TEXTAREA" && document.activeElement.closest("#asks"));
+const flushAsks = () => setTimeout(() => { if (asksDirty && !askHeld()) renderAsks(); }, 0);
+$("asks").addEventListener("pointerdown", () => { askPressed = true; });
+$("asks").addEventListener("focusout", flushAsks);
+for (const name of ["pointerup", "pointercancel"]) document.addEventListener(name, () => { setTimeout(() => { askPressed = false; flushAsks(); }, 0); });
+function drawAsks(html) {
+  if (html === drawAsks.last) { asksDirty = false; return; }
+  if (askHeld()) { asksDirty = true; return; }
+  const focus = document.activeElement?.closest?.("#asks") ? document.activeElement : null, card = focus?.closest("[data-ask]")?.dataset.ask;
+  const same = focus && ["askPick", "askOption", "askToggle", "askDecide", "askSubmit"].filter((name) => focus.dataset[name] !== undefined).map((name) => [name, focus.dataset[name]]);
+  asksDirty = false; drawAsks.last = html;
+  $("asks").innerHTML = html;
+  // Keyboard focus stays where it was.
+  if (card && same.length) [...$("asks").querySelectorAll("[data-ask] button, [data-ask] input")].find((node) => node.closest("[data-ask]").dataset.ask === card && same.every(([name, value]) => node.dataset[name] === value))?.focus();
 }
 // Apps whose links open one chat (console-core SESSION_LINKS). Antigravity has none yet.
 const OPENS_CHAT = new Set(["codex", "claude"]);
@@ -1298,6 +1450,7 @@ function page(name, options = {}) {
   render();
   if (name === "setup" && !state.setupLoading) void loadSetup();
   if (name === "relay") void loadRelay();
+  if (name === "settings") void loadPasskeys();
 }
 
 /* ---------- Events ---------- */
@@ -1367,6 +1520,24 @@ document.addEventListener("click", (e) => {
   if (copy) return void window.bridge.copy(copy.dataset.copyText).then(() => toast("已复制"), (err) => toast(err.message));
   const open = pick("[data-open-thread]");
   if (open) return void window.bridge.threads("open", open.dataset.openApp, open.dataset.openThread).catch((err) => toast(err.message));
+  const ask = pick("[data-ask]")?.dataset.ask;
+  if (pick("[data-passkey-enroll]")) return void enrollPasskey().then((note) => { if (ask) askView(ask, { note, action: null }); });
+  const offerTo = pick("[data-passkey-offer]");
+  if (offerTo) return void bridgeAnswers("offer", { node: offerTo.dataset.passkeyOffer }).then((r) => askView(ask, { action: null, note: r.error ? AnswerCard.errorText(r.error) : r.status === "trusted" ? "那台机器已经信任了，请再提交一次。" : "已发出。到那台机器的控制台同意后，再回来提交。" }));
+  const offer = pick("[data-offer]");
+  if (offer) return void settleOffer(offer);
+  const forget = pick("[data-passkey-remove]");
+  if (forget) return void bridgeAnswers("remove", { credentialId: forget.dataset.passkeyRemove }).then((r) => { if (r.error) toast(AnswerCard.errorText(r.error)); void loadPasskeys(); });
+  if (ask) {
+    if (pick("[data-ask-toggle]")) return toggleAsk(ask);
+    if (pick("[data-ask-reload]")) return void readAsk(ask);
+    const decide = pick("[data-ask-decide]");
+    if (decide || pick("[data-ask-submit]")) {
+      const found = draftFrom(e.target);
+      if (!found) { toast("请求的内容变了，请再看一遍。"); return flushAsks(); }
+      return void submitAsk(ask, found.request, decide ? { decision: decide.dataset.askDecide } : AnswerCard.collect(found.request, found.draft));
+    }
+  }
   const remove = pick("[data-delete]");
   if (remove) return void deleteMessage(remove);
   const archive = pick("[data-review-archive]"), clear = pick("[data-review-clear]");
@@ -1567,7 +1738,10 @@ async function loadWaiting() {
   try {
     const list = await window.bridge.threads("waiting");
     const rows = Array.isArray(list) ? list : [];
-    if (JSON.stringify(rows) !== JSON.stringify(state.waiting)) { state.waiting = rows; render(); }
+    if (JSON.stringify(rows) !== JSON.stringify(state.waiting)) {
+      state.waiting = rows; render();
+      for (const key of state.askOpen) { const w = askRow(key), view = state.askView.get(key); if (w && view && !view.busy && view.signature !== AnswerCard.signature(w)) void readAsk(key); }
+    }
   } catch {} finally { waitingLoading = false; }
 }
 /* ---------- Names and icons for the board ---------- */
@@ -1657,6 +1831,7 @@ function schemeChanged() {
   // Codex ships a light and a dark mark.
   render();
 }
+$("passkey-enroll").addEventListener("click", () => void enrollPasskey().then((note) => { toast(note); void loadPasskeys(); }));
 $("theme-toggle").addEventListener("click", () => void applyTheme(darkScheme() ? "light" : "dark"));
 if (typeof matchMedia === "function") matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", schemeChanged);
 

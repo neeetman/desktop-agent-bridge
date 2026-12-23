@@ -16,7 +16,7 @@
 非目标：
 
 - 同一台机器上的同应用通信（Claude↔Claude、Codex↔Codex）继续使用各自 harness 的原生会话功能，不经过本协议。
-- 不替代任何桌面应用的工具权限弹窗。任何远程路径（包括控制端）都不能批准工具权限。
+- 不自动批准任何工具权限。节点、会话、委托和决策答案都不能批准；只有机器的主人看过那一条请求，并用通行密钥为它单独签名，才能从别处作答（第 11.7 节）。
 - 不自动重放结果未知的原生派发。
 - 不传输文件附件（以后可以扩展，见第 14 节）。
 
@@ -463,7 +463,8 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 | `exposure.update` | passkey + UV | |
 | `link.pause` / `link.resume` | passkey + UV | 暂停或恢复该节点的中继链路 |
 | `roster.update` | passkey + UV | 见第 4、5 节 |
-| 批准工具权限、修改 Codex 沙箱或审批策略、建立委托 | **不支持** | 只能在本机操作 |
+| 批准工具权限 | 不走控制端命令 | 只走第 11.7 节的逐条签名 |
+| 修改 Codex 沙箱或审批策略、建立委托 | **不支持** | 只能在本机操作 |
 
 ### 11.3 节点的校验
 
@@ -524,6 +525,51 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 - 可委托的事项：`release`、`promotion`、`acceptance-exception`、`shared-runtime-release`、`worker-pr-merge`，以及只能逐行点名的 `delete-data`（删除数据）、`external-message`（对外发消息）、`account-security`（修改账号或安全设置）。花钱和批准工具权限不能委托：工具权限提示只由本人在应用里或用通过 passkey 验证的控制端作答。
 - 委托只改变收件会话对裁定的认定，不绕过任何应用自己的权限提示。
 
+### 11.7 替等人的会话作答（逐条授权）
+
+会话停在提问或审批时，主人可以在任意一台机器的控制台里作答。答案由会话所在的机器通过应用自己的接口提交，和在应用里点按钮走同一条路。
+
+**读取。** `waiting.read {app, threadId}` 返回该会话此刻的请求：
+
+```json
+{ "requests": [ { "requestId": "…", "digest": "<sha256>", "kind": "input", "title": null, "detail": null,
+  "questions": [ { "id": "q1", "header": "…", "question": "…", "multiSelect": false, "allowText": true,
+    "options": [ { "label": "…", "description": "…" } ] } ],
+  "answerable": true, "proof": false } ] }
+```
+
+- `digest` 是应用原始请求的规范化 JSON 的 SHA-256。提问和审批的全文都在里面，内容有任何变化，它都会变。
+- `kind` 为 `approval` 时没有 `questions`，`detail` 是完整的命令或参数。答案只有 `allow`（只允许这一次）和 `deny`；不提供“总是允许”。
+- 认不出形状的请求返回 `answerable:false` 和原因，只能在应用里处理。
+
+**作答。** `waiting.answer {app, threadId, requestId, digest, answer, proof?}`，`answer` 为 `{"decision":"allow"|"deny"}` 或 `{"answers":[{"id","selected":[…],"text":"…"}]}`。
+
+| 情况 | 需要的授权 |
+|---|---|
+| 在会话所在机器的控制台里回答提问 | 点击提交 |
+| 从另一台机器回答提问 | 通行密钥逐条签名 |
+| 批准或拒绝工具权限、计划、应用的授权确认（不论在哪台机器上操作） | 通行密钥逐条签名 |
+
+`proof` 是一次 WebAuthn 断言（必须带用户验证 UV，例如 Windows Hello），challenge 为：
+
+```text
+sha256({"purpose":"dab.answer/1","app","threadId","requestId","digest","answer","nonce","issuedAt","expiresAt"})
+```
+
+- 有效期不超过 2 分钟，`nonce` 只能用一次。
+- **验证的位置**：Claude 和 Codex 在应用进程内的接入代码里验证，DeepSeek Harness 在插件里，Antigravity 在适配服务里。它们自己重新读取请求、重新计算 `digest`，再验证签名；控制台、路由和中继都不能替它们说“已验证”。
+- 应用里的请求已经不在时返回 `WAITING_GONE`，内容变了返回 `WAITING_CHANGED`，都不提交。
+- 提交后没有得到确认时返回 `ANSWER_UNKNOWN`，不自动重发。
+- 受保护会话不能从其他机器读取或作答。
+
+**谁的签名有效。** 每台机器在 `runtime/approvals/approvers.json` 里保存自己信任的通行密钥公钥：
+
+- 第一把在本机控制台里登记；之后每增加一把，都要用已登记的本机密钥签名确认。
+- 另一台机器的控制台可以提交自己的公钥（`approver.offer`），在本机主人确认之前不起作用。
+- challenge 为 `sha256({"purpose":"dab.approver/1","approver",…})`，绑定要加入的那把公钥。
+
+**边界。** MCP 工具里没有作答功能，节点之间的消息、决策和委托也不能触发它。但能以主人的 Windows 账号任意运行代码的程序，可以改这个文件、改桥接的代码，或者直接操作桌面应用；这一层防的是会话用现成的接口给自己放行，不是防已经控制了该账号的恶意程序。
+
 ## 12. 状态、提醒与推送（协议 2）
 
 ### 12.1 状态槽 `state`
@@ -549,7 +595,7 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 - `waiting` 是本机各应用里在等人作答或审批的会话（`kind` 为 `input` 或 `approval`），只在 `watch` 与 `owner` 级别出现。节点最多每 20 秒重新列一次各应用的会话。
 - 上面是 `owner` 和 `watch` 级别控制端看到的内容；其他级别按第 11.5 节裁剪，`body.access` 标明级别。
 - `queue.attention` 只列 7 天内结果不明或失败、且这台机器的主人还没记结论的消息；记过结论的只留在计数里。
-- 桌面控制台用本机的软件控制端登录中继（`src/relay/controller-watch.mjs`，只读，不落盘），把其他机器状态里的 `waiting` 并进“等你决定”，标明机器名；这些会话只能在那台机器上作答。
+- 桌面控制台用本机的软件控制端登录中继（`src/relay/controller-watch.mjs`，只读，不落盘），把其他机器状态里的 `waiting` 并进“等你决定”，标明机器名；作答按第 11.7 节：答案送到会话所在的机器，由那台机器核对后提交。
 - 会话之间的决策由被问的会话回答。“等你决定”只列问了 30 分钟到 7 天、还没有回答的决策，本机的和其他机器的用同一条规则，都只显示不作答；需检查的消息也一样，各台机器看到的范围相同。
 - 控制端用外层 `createdAt` 和内层 `generatedAt` 显示“这是多久之前的状态”，节点离线时界面照样能看到最后一份。
 
@@ -648,7 +694,7 @@ relay-link 与 router 之间的本机接口（都需 router token）：`/v1/rela
 | 首次入网被中间人攻击 | 被替换名册 | 二维码中的 `enrollCode` 只走屏幕和摄像头，用 HMAC 绑定名册 |
 | 节点被入侵 | 该节点能以 peer 身份读取其他机器上所有未受保护的会话并给它们发消息，并冒称它上面的任意会话，从而用上别处为那些会话写的委托（第 11.6 节） | 只把自己的机器加入名册；敏感会话设为受保护，或打开 `restrictNodes`；peer 无人工授权；只给可信机器上的会话写委托；控制端吊销该节点 |
 | 手机丢失 | 拿到手机的人仍需通过生物识别才能使用 passkey | 用备用控制端吊销；授权有效期短 |
-| 会话被提示注入，诱导发送恶意消息 | 对方收到 peer 消息 | peer 内容不能产生授权；跨机建任务需人工批准；工具权限永远只能在本机批准 |
+| 会话被提示注入，诱导发送恶意消息 | 对方收到 peer 消息 | peer 内容不能产生授权；跨机建任务需人工批准；工具权限只能由主人逐条签名批准（第 11.7 节），签名绑定那一条请求的内容 |
 | 消息重复执行 | 同一任务做两次 | 幂等键带节点；`unknown` 不自动重发；人工重发需显式确认风险 |
 | 中继给新设备提供旧的状态槽 | 新设备看到过时的状态 | 槽信封由节点签名且带 `seq`；已见过更大 `seq` 的设备会丢弃旧的；界面显示状态的生成时间 |
 | 中继看到 `notify` 与 `slot` | 知道某节点何时有待处理事项 | 这是推送所必需的最少元数据；内容、类别和数量（推送里的 n 经加密）都不可见 |

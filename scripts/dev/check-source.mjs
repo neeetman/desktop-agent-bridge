@@ -7,7 +7,7 @@ import {Compatibility,adapterDigest} from '../../src/compat/compatibility.mjs';
 
 const root=fileURLToPath(projectURL(''));
 const groups={
-  'codex-execution-compatibility.json':['codex-main-execution.cjs','execution-policy.cjs','codex-runtime.cjs','helper-binding.cjs'],
+  'codex-execution-compatibility.json':['codex-main-execution.cjs','execution-policy.cjs','codex-runtime.cjs','helper-binding.cjs','codex-answer.cjs','answer-gate.cjs'],
   'codex-mcp-compatibility.json':['codex-main-mcp.cjs','codex-runtime.cjs','helper-binding.cjs'],
 };
 for(const [manifest,files] of Object.entries(groups)){

@@ -14,6 +14,8 @@ The **多机** (machines) view shows whether this machine has joined a relay mes
 
 Closing the console sends it to the Windows notification area. Left-click its icon to reopen it, or right-click for queue counts and **Quit console**. The console and its tray panel follow the system light or dark theme and accent colour, and use the Mica and acrylic backdrops on Windows 11.
 
+**Chats waiting for you.** 等你决定 on the board lists the chats that stopped at a question or a permission prompt, on this machine and, for machines that give this one `watch` or `owner`, on the others. Unfold a card to see everything it asks and answer there. Approvals, and any answer to a chat on another machine, are confirmed with Windows Hello each time. Register this computer once under Settings; another machine has to accept its passkey once on its own console. Requests in a form the bridge has not verified say so and are answered in the app. [Rules](docs/multi-node-relay.md)
+
 The app icons on the board come from the apps installed on this machine. To use other pictures, put them at `runtime/console/icons/<app>.png` (or `<app>-dark.png` and `<app>-light.png` for the two themes; `<app>` is `claude`, `codex`, `deepseek` or `antigravity`) and reopen the console. That folder stays out of Git: each app's icon is its owner's trademark.
 
 [English](README.md) | [简体中文](README.zh-CN.md)

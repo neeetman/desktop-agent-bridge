@@ -79,8 +79,8 @@ function rendererFixture(bridge) {
       loginStartup: async () => false, onMaximized() {}, windowAction: async () => false, theme: async () => ({}),
       canaryWatch: async () => ({enabled: false, attempts: {}}), maintenance: async () => null, ...bridge}}};
   vm.createContext(context);
-  for (const file of ['hive-model.js', 'hive-view.js', 'renderer.js'])
-    vm.runInContext(fs.readFileSync(new URL(file, consoleRoot), 'utf8') + (file === 'renderer.js' ? '\nglobalThis.api={select,page,state};' : ''), context);
+  for (const file of ['hive-model.js', 'hive-view.js', 'answer-card.js', 'renderer.js'])
+    vm.runInContext(fs.readFileSync(new URL(file, consoleRoot), 'utf8') + (file === 'renderer.js' ? '\nglobalThis.api={select,page,state,toggleAsk};' : ''), context);
   return {element, api: () => context.api};
 }
 
@@ -204,13 +204,15 @@ test('another machine shows every app it reported, even with no traffic yet', ()
   assert.deepEqual(remote.cells.map(key => key.split('|')[1]).sort(), ['antigravity', 'claude', 'codex']);
 });
 
-test('a chat that waits for its person shows in the asks with its question and an open button, and nothing to answer with', async () => {
+test('a chat that waits for its person shows its question, unfolds to every option, and sends the chosen answer', async () => {
   const waiting = [
     {app: 'claude', threadId: 'local_bbbb2222-y', title: '发布检查', updatedAt: Date.now(), awaiting: {kind: 'input', question: '要合并到 main 吗？', options: ['合并', '先不合']}},
     {app: 'codex', threadId: '01a27991-718c-7261-905c-07a2b70a4e1e', title: '录制线', updatedAt: Math.floor(Date.now() / 1000), awaiting: {kind: 'approval'}},
   ];
   const asked = [];
+  const question = {id: 'q1', header: null, question: '要合并到 main 吗？', multiSelect: false, allowText: true, options: [{label: '合并', description: '用 merge'}, {label: '先不合', description: null}]};
   const f = rendererFixture({
+    answers: async () => ({requests: [{requestId: 'r', digest: 'd', kind: 'input', answerable: true, proof: false, questions: [question]}]}),
     queue: async () => ({messages: []}),
     threads: async (what) => { asked.push(what); return what === 'waiting' ? waiting : {}; },
     previews: async () => ({}), icons: async () => ({}),
@@ -222,9 +224,14 @@ test('a chat that waits for its person shows in the asks with its question and a
   const asks = f.element('asks').innerHTML;
   assert.match(asks, /发布检查：在等你回答/);
   assert.match(asks, /要合并到 main 吗？/);
-  assert.match(asks, /<li>合并<\/li><li>先不合<\/li>/);
   assert.match(asks, /录制线：在等你批准/);
   assert.match(asks, /data-open-app="codex" data-open-thread="01a27991-718c-7261-905c-07a2b70a4e1e"/);
-  assert.doesNotMatch(asks, /data-quick-review|data-answer/, 'the console offers no way to answer in the chat\'s place');
+  assert.doesNotMatch(asks, /data-ask-submit|data-ask-decide/, 'a folded card has nothing to press by accident');
   assert.equal((asks.match(/：在等你/g) ?? []).length, 2);
+  f.api().toggleAsk('|claude|local_bbbb2222-y');
+  for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve));
+  const opened = f.element('asks').innerHTML;
+  assert.match(opened, /合并<\/b><small>用 merge/);
+  assert.match(opened, /data-ask-submit disabled/, 'nothing is sent before something is chosen');
+  assert.doesNotMatch(opened, /style=/);
 });
