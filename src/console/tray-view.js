@@ -6,6 +6,7 @@ const fresh = (at) => !!at && Date.now() - new Date(at).getTime() < 15 * 60 * 10
 const RELAY = { not_enrolled: ["idle", "等待入网"], link_stopped: ["bad", "链路未运行"], link_starting: ["warn", "链路启动中"], offline: ["warn", "中继离线"], connected: ["remote", "已连接"] };
 function summary(row) {
   if (row.service !== undefined) return !row.service ? ["bad", "服务离线"] : row.desktop ? ["ok", "服务在线"] : ["idle", "服务在线 · 桌面未打开"];
+  if (row.running === false) return ["idle", "未运行"];
   if (row.phase === "blocked") return ["bad", "未知构建"];
   if (row.phase === "not_installed") return ["idle", "未安装"];
   if (row.phase === "contract_mismatch") return ["bad", "接口契约不符"];

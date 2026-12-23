@@ -736,7 +736,8 @@ async function trayStatus() {
   const {messages}=await queueWithReviews();
   const apps=Object.entries(lastSnapshot?.apps??{}).map(([app,row])=>({app,phase:row.phase,
     monitor:lastSnapshot.monitors?.[app]?.state??null,health:lastSnapshot.health?.[app]?.status??null,
-    healthAt:lastSnapshot.health?.[app]?.checkedAt??null,bridgeService:row.contract?!!row.service?.ok:undefined}));
+    healthAt:lastSnapshot.health?.[app]?.checkedAt??null,bridgeService:row.contract?!!row.service?.ok:undefined,
+    running:row.contract?undefined:!!(row.runningBuild?.pid||lastSnapshot.supervisor?.apps?.[app]?.pid)}));
   if(lastSnapshot)apps.push({app:"deepseek",service:lastSnapshot.deepseek===true,desktop:!!lastSnapshot.supervisor?.apps?.deepseek?.pid});
   const relay=lastRelay&&lastRelay.phase!=="not_initialized"?{phase:lastRelay.phase,online:lastRelay.online,total:lastRelay.nodes.length}:null;
   return {label:"路由在线",apps,relay,pending:messages.filter(m=>relayView.PENDING_STAGES.includes(m.stage)).length,

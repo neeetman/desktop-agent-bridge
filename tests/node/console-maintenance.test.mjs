@@ -110,3 +110,32 @@ test('console renders V8 retry state, Antigravity service name, and stale health
   assert.match(element('probes').innerHTML,/探测样本已超过 15 分钟/);
   assert.doesNotMatch(element('probes').innerHTML,/探测 失败/);
 });
+
+test('a service that waits for a closed app is no fault; the same state with the app open is',async()=>{
+  const draw=async(codexPid,extra={})=>{
+    const elements=new Map(),element=id=>{
+      if(!elements.has(id))elements.set(id,{value:'',textContent:'',innerHTML:'',hidden:false,dataset:{},classList:{toggle(){},add(){},remove(){}},style:{setProperty(){}},
+        setAttribute(){},addEventListener(){},scrollTo(){},scrollIntoView(){},querySelectorAll:()=>[],querySelector:selector=>element(id+selector)});
+      return elements.get(id);
+    };
+    const context={document:{hidden:false,getElementById:element,querySelector:element,querySelectorAll:()=>[],addEventListener(){}},setInterval(){},setTimeout(){},clearTimeout(){},
+      window:{scrollTo(){},bridge:{loginStartup:async()=>false,onMaximized(){},windowAction:async()=>false,theme:async()=>({}),queue:async()=>({messages:[]}),
+        desktops:async()=>({apps:{codex:{phase:'selected',profileId:'p',runningBuild:codexPid?{pid:codexPid}:null}},profiles:[],
+          supervisor:{startedAt:new Date().toISOString(),lastTickAt:Date.now(),recoveries:0,apps:{codex:{pid:codexPid}},services:{router:{pid:1,state:'healthy'},
+            'codex-mcp':{pid:2,state:'incompatible',lastError:'Exactly one codex desktop main process is required'},...extra}}}),
+        canaryWatch:async()=>({enabled:false,attempts:{}}),maintenance:async()=>null}}};
+    vm.runInNewContext(fs.readFileSync(new URL('renderer.js',consoleRoot),'utf8'),context);
+    for(let i=0;i<4;i++)await new Promise(setImmediate);
+    return id=>element(id).innerHTML;
+  };
+  const closed=await draw(null);
+  assert.match(closed('supervisor'),/后台服务运行正常[\s\S]*1 个服务在等应用打开/);
+  assert.match(closed('services'),/应用未打开/);
+  assert.doesNotMatch(closed('services'),/版本不兼容|Exactly one/);
+  assert.match(closed('lamps'),/1 \/ 1 正常/);
+  const open=await draw(9);
+  assert.match(open('supervisor'),/1 个后台服务不在正常状态/);
+  assert.match(open('services'),/版本不兼容[\s\S]*Exactly one/);
+  const crashing=await draw(null,{codex:{pid:null,state:'recovering'}});
+  assert.match(crashing('supervisor'),/1 个后台服务不在正常状态/,'a service that keeps failing is reported even while its app is closed');
+});

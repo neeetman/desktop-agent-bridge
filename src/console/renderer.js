@@ -90,8 +90,11 @@ const SERVICE_STATES = {
   healthy: ["运行正常", "ok"], starting: ["启动中", "info"], recovering: ["恢复中", "info"], waiting: ["等待", "idle"], waiting_for_native: ["等待桌面", "idle"],
   incompatible: ["版本不兼容", "warn"], attachment_error: ["附着失败", "bad"], awaiting_native_callback: ["等待附着重试", "warn"],
   waiting_for_native_callback: ["等待附着重试", "warn"], closed_by_user: ["用户已关闭", "idle"], running: ["运行中", "ok"],
-  stopping: ["停止中", "info"], port_busy: ["端口被占用", "warn"], not_joined: ["未入网", "idle"],
+  stopping: ["停止中", "info"], port_busy: ["端口被占用", "warn"], not_joined: ["未入网", "idle"], app_closed: ["应用未打开", "idle"],
 };
+// The desktop app a service attaches to or serves. While that app is closed the service has nothing to do.
+const SERVICE_APP = { codex: "codex", "codex-mcp": "codex", claude: "claude", "claude-attach": "claude", deepseek: "deepseek", antigravity: "antigravity" };
+const WAITS_FOR_APP = ["waiting", "waiting_for_native", "incompatible", "attachment_error", "awaiting_native_callback", "waiting_for_native_callback"];
 const STEP_NAMES = { service_http: "服务 HTTP", native_threads: "原生会话查询" };
 const stages = {
   queued: "已入队", waiting_for_adapter: "等待版本适配", waiting_for_contract: "接口验证待恢复", waiting_for_connection: "等待连接恢复",
@@ -166,6 +169,15 @@ function appRunning(id) {
   if (probeGated(id)) return !!row.hub;
   if (!row && !sup) return null;
   return !!(row?.runningBuild?.pid || sup?.pid);
+}
+// Background services as the owner should read them: one that only waits for a closed app is no fault
+// and is counted apart. A service that is itself starting over still counts as not normal.
+function serviceStates(sup) {
+  const rows = Object.entries(sup?.services ?? {}).map(([name, s]) =>
+    WAITS_FOR_APP.includes(s.state) && SERVICE_APP[name] && appRunning(SERVICE_APP[name]) === false ? [name, { ...s, state: "app_closed", lastError: null }] : [name, s]);
+  const count = (test) => rows.filter(([, s]) => test(s.state)).length;
+  const idle = count((x) => x === "app_closed"), healthy = count((x) => x === "healthy"), due = rows.length - idle;
+  return { rows, idle, healthy, due, unhealthy: due - healthy, text: healthy + " / " + due + " 正常" };
 }
 function capabilityStates(id) {
   const snap = state.snapshot ?? {}, row = snap.apps?.[id] ?? {}, cert = snap.certifications?.[id];
@@ -791,16 +803,15 @@ function renderCompat() {
 function renderHealth() {
   const snap = state.snapshot ?? {}, sup = snap.supervisor;
   $("app-grid").innerHTML = appIds().map(appCard).join("");
-  const services = Object.entries(sup?.services ?? {});
-  const unhealthy = services.filter(([, s]) => s.state !== "healthy").length;
+  const services = serviceStates(sup), unhealthy = services.unhealthy;
   $("supervisor").innerHTML =
     '<div class="headline ' + (!sup ? "bad" : unhealthy ? "warn" : "ok") + '"><span class="glyph">' + icon(!sup || unhealthy ? "alert" : "check") + "</span><div><b>" +
     (!sup ? "监督器不可用" : unhealthy ? unhealthy + " 个后台服务不在正常状态" : "后台服务运行正常") + "</b><small>" +
-    (sup ? "监督器启动于 " + time(sup.startedAt) + "，最近巡检 " + ago(sup.lastTickAt) + (sup.paused ? " · 已暂停" : "") : "无法读取监督器状态") + "</small></div></div>" +
-    '<div class="kpi"><span>后台服务</span><b>' + (services.length - unhealthy) + "<small> / " + services.length + " 正常</small></b></div>" +
+    (sup ? "监督器启动于 " + time(sup.startedAt) + "，最近巡检 " + ago(sup.lastTickAt) + (sup.paused ? " · 已暂停" : "") + (services.idle ? " · " + services.idle + " 个服务在等应用打开" : "") : "无法读取监督器状态") + "</small></div></div>" +
+    '<div class="kpi"><span>后台服务</span><b>' + services.healthy + "<small> / " + services.due + " 正常</small></b></div>" +
     '<div class="kpi"><span>累计自动恢复</span><b>' + (sup?.recoveries ?? "—") + "</b></div>" +
     '<div class="kpi"><span>消息路由</span><b>' + (state.queueError ? "离线" : "在线") + "</b></div>";
-  $("services").innerHTML = services.map(([name, s]) => {
+  $("services").innerHTML = services.rows.map(([name, s]) => {
     const [label, tone] = SERVICE_STATES[s.state] ?? [s.state ?? "未知", "idle"];
     return "<tr><td><b>" + esc(SERVICES[name] ?? name) + '</b> <span class="uid">' + esc(name) + "</span></td><td>" + badge(tone, label) + '</td><td class="mono">' + esc(s.pid ?? "—") + "</td><td>" + esc(s.restarts ?? 0) + '</td><td class="err">' + esc(s.lastError ?? "") + "</td></tr>";
   }).join("") || '<tr><td colspan="5" class="empty">没有服务数据</td></tr>';
@@ -1150,11 +1161,11 @@ function renderNav() {
   const snap = state.snapshot, c = counts(), phase = relayPhase();
   const ids = appIds(), diagnoses = ids.map(diagnose);
   const appIssues = diagnoses.filter((d) => ["warn", "bad"].includes(d.tone));
-  const services = Object.values(snap?.supervisor?.services ?? {}), unhealthy = services.filter((s) => s.state !== "healthy").length;
+  const services = serviceStates(snap?.supervisor);
   const pending = setupPending(state.setup);
   $("lamps").innerHTML =
     lamp("messages", state.queueError ? "bad" : c.issue ? "warn" : "ok", "路由", state.queueError ? "离线" : c.issue ? c.issue + " 条需检查" : c.pending ? c.pending + " 条在途" : "在线") +
-    lamp("health", !snap ? "idle" : !snap.supervisor ? "bad" : unhealthy ? "warn" : "ok", "服务", !snap ? "检查中" : !snap.supervisor ? "监督器不可用" : services.length - unhealthy + " / " + services.length + " 正常") +
+    lamp("health", !snap ? "idle" : !snap.supervisor ? "bad" : services.unhealthy ? "warn" : "ok", "服务", !snap ? "检查中" : !snap.supervisor ? "监督器不可用" : services.text) +
     lamp("compat", !snap ? "idle" : appIssues.some((d) => d.tone === "bad") ? "bad" : appIssues.length ? "warn" : "ok", "适配", !snap ? "检查中" : appIssues.length ? appIssues.length + " 个应用需处理" : ids.length + " 个应用就绪") +
     lamp("setup", state.setupError || state.setup?.errors?.length ? "bad" : !state.setup ? "idle" : pending ? "warn" : "ok", "接入", state.setupError ? "无法检查" : !state.setup ? "检查中" : pending ? pending + " 项待更新" : "当前版本") +
     lamp("relay", !phase ? "idle" : phase.tone, "中继", state.relayError ? "无法读取" : !phase ? "读取中" : joined() && state.relay.phase === "connected" ? state.relay.online + " / " + state.relay.nodes.length + " 台在线" : phase.label);
@@ -1336,9 +1347,9 @@ function inspectMachine(id) {
   const icons = boardIcons(), cells = m.cells.map((key) => model.cells.find((c) => c.key === key)).filter((c) => c.app)
     .map((c) => '<button class="pair-row" data-cell="' + esc(c.key) + '">' + avatar(c.app, icons) + "<span>" + esc(appName(c.app)) + "</span><b>" + c.today + "</b></button>").join("");
   if (m.local) {
-    const sup = state.snapshot?.supervisor, services = Object.values(sup?.services ?? {}), unhealthy = services.filter((x) => x.state !== "healthy").length;
+    const sup = state.snapshot?.supervisor;
     return inspHead("本机", esc(m.name), badge(state.queueError ? "bad" : "ok", state.queueError ? "路由离线" : "在线")) +
-      '<dl class="facts"><dt>队列</dt><dd>' + state.rows.length + " 条消息，" + counts().pending + " 条在途</dd><dt>后台服务</dt><dd>" + (sup ? services.length - unhealthy + " / " + services.length + " 正常，累计自动恢复 " + (sup.recoveries ?? 0) + " 次" : "无法读取监督器") + "</dd></dl>" +
+      '<dl class="facts"><dt>队列</dt><dd>' + state.rows.length + " 条消息，" + counts().pending + " 条在途</dd><dt>后台服务</dt><dd>" + (sup ? serviceStates(sup).text + "，累计自动恢复 " + (sup.recoveries ?? 0) + " 次" : "无法读取监督器") + "</dd></dl>" +
       '<div class="pairs">' + cells + '</div><div class="detail-actions"><button class="secondary" data-page="messages">消息台账</button><button class="secondary" data-page="health">健康与服务</button></div>';
   }
   const rules = (state.relay?.exposure?.rules ?? []).filter((rule) => rule.peers.includes("*") || rule.peers.includes(id) || rule.peers.includes(m.name));
