@@ -5,15 +5,20 @@ _bridge_sys.path.insert(0, str(_BridgePath(__file__).resolve().parents[1] / 'lib
 from bridge_paths import ROOT, source_file
 import hashlib, re
 
+PLUGIN_FILES=['deepseek-plugin.mjs', 'deepseek-waiting.mjs', 'answer-gate.cjs', 'peer-catalog.mjs', 'peer-call.mjs']
 MARKER='# desktop-session-bridge managed entry'
 
 
 def plugin_sources(root):
     """The Host release is self-contained, independent of the repository layout."""
     sources = {}
-    for name in ['deepseek-plugin.mjs', 'peer-catalog.mjs', 'peer-call.mjs']:
+    for name in PLUGIN_FILES:
         source = source_file(root, name).read_text(encoding='utf8')
-        source = re.sub(r"from (['\"])[^'\"]*/(peer-(?:catalog|call)\.mjs)\1", lambda match: "from './" + match.group(2) + "'", source)
+        # Every file of the release sits in one folder.
+        source = re.sub(r"from (['\"])\.{1,2}/[^'\"]*?([^'\"/]+)\1", lambda match: "from './" + match.group(2) + "'", source)
+        for wanted in re.findall(r"from '\./([^']+)'", source):
+            if wanted not in PLUGIN_FILES:
+                raise RuntimeError(f'{name} imports {wanted}, which is not part of the plugin release')
         sources[name] = source.encode('utf8')
     return sources
 
