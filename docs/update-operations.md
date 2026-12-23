@@ -65,7 +65,7 @@ desktop-agent-bridge compat refresh-mcp --app codex
 desktop-agent-bridge compat refresh-mcp --app claude --thread "<精确空闲会话ID>" --server desktop-bridge
 ```
 
-Codex 当前使用全局 reload：有任何配置的 protected 会话、活动/待审批线程或不能确认的原生状态时拒绝。Claude 只请求指定空闲会话的 mcpReconnect。原生刷新请求成功仍需该会话再调用 bridge_self 核验实际 clientRevision/toolCatalogDigest。
+Codex 当前使用全局 reload：有任何配置的 protected 会话、活动/待审批线程或不能确认的原生状态时拒绝。Claude 只请求指定空闲会话的 mcpRetryConnection（与应用内的「重新连接」相同，已连接的本地 stdio 服务也会重启）。原生刷新请求成功仍需该会话再调用 bridge_self 核验实际 clientRevision/toolCatalogDigest。
 
 Claude 页面 reload/quit 不作为自动恢复手段。进程和 HTTP 失败仍由独立看门狗恢复；未知构建或协议不匹配不会通过反复刷新来修复。
 

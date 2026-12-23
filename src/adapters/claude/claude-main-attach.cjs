@@ -64,12 +64,12 @@ function install(config) {
         if(request.method!=='status')guard?.check(request,{probe:['maintenance','sessions','identity'].includes(request.method)});
         if (request.method === 'status') socket.end(JSON.stringify({...status(),binding:config.binding}) + '\n');
         else if (request.method === 'native') {
-          const allowed = new Set(['getSessionList','getSession','getTranscriptTail','getTranscriptPage','getDetectedProjects','getDefaultEffort','start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','stop']);
+          const allowed = new Set(['getSessionList','getSession','getTranscriptTail','getTranscriptPage','getDetectedProjects','getDefaultEffort','start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','mcpRetryConnection','archive','unarchive','stop']);
           if (!allowed.has(request.nativeMethod) || !Array.isArray(request.args)) throw new Error('Unsupported native API method or arguments');
           if (!Number.isFinite(request.expiresAt) || request.expiresAt <= Date.now()) throw new Error('Native request expired; refusing delayed execution');
           const target = webContents.getAllWebContents().find(eligible);
           if (!target) throw new Error('Claude app page unavailable');
-          if(guard&&['mcpReconnect','stop'].includes(request.nativeMethod)){const check=await target.executeJavaScript(`(async()=>{const s=await window['claude.web'].LocalSessions.getSession(${JSON.stringify(request.args[0])});return Boolean(s&&!s.isRunning&&!s.turnRunning);})()`,true);if(!check)throw Object.assign(Error('Worker refresh is deferred while its native session is busy'),{code:'REFRESH_DEFERRED_BUSY',status:503});}
+          if(guard&&['mcpReconnect','mcpRetryConnection','archive','stop'].includes(request.nativeMethod)){const check=await target.executeJavaScript(`(async()=>{const s=await window['claude.web'].LocalSessions.getSession(${JSON.stringify(request.args[0])});return Boolean(s&&!s.isRunning&&!s.turnRunning);})()`,true);if(!check)throw Object.assign(Error('Worker refresh is deferred while its native session is busy'),{code:'REFRESH_DEFERRED_BUSY',status:503});}
           const expression = `(async()=>{const api=window['claude.web']?.LocalSessions;if(!api)throw new Error('Claude LocalSessions API unavailable');return JSON.stringify({result:await api[${JSON.stringify(request.nativeMethod)}](...${JSON.stringify(request.args)})});})()`;
           const value = await target.executeJavaScript(expression, true);
           socket.end(value + '\n');

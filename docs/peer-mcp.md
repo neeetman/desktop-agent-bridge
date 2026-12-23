@@ -67,7 +67,7 @@ Codex、Claude 和 Antigravity 使用 `peer-client.mjs` 的 stdio MCP；DeepSeek
 
 返回结果的 `workspace` 字段说明用了哪个工作区（`source` 为 `creator`、`explicit` 或 `none`）。
 
-`archiveWhenDone: true` 让新会话在任务成功完成后自动归档；失败、中断或需要处理的任务不归档。目前只有 Codex 有原生归档，其他应用会把任务的 `archive.status` 记为 `unsupported`。
+`archiveWhenDone: true` 让新会话在任务成功完成后自动归档；失败、中断或需要处理的任务不归档。Codex 和 Claude 有原生归档（Claude 需要当前适配包含 `archive`）；其他应用会把任务的 `archive.status` 记为 `unsupported`。
 
 Codex 支持登记项目及其现有本地 worktree 目录的严格匹配；不提供创建新 git worktree 或 cloud 环境的桥接操作。已有会话保持项目归属。
 

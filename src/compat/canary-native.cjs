@@ -86,7 +86,7 @@ function attach(config, operations) {
       // Names only; nothing is called. certify.mjs decides what they allow.
       const methods = await page[0].executeJavaScript(
         '(()=>{const api=window["claude.web"].LocalSessions;return ' +
-          JSON.stringify(["getSessionList", "getSession", "getTranscriptTail", "getTranscriptPage", "getDetectedProjects", "sendMessage", "start", "setModel", "setEffort"]) +
+          JSON.stringify(["getSessionList", "getSession", "getTranscriptTail", "getTranscriptPage", "getDetectedProjects", "sendMessage", "start", "setModel", "setEffort", "mcpRetryConnection", "archive", "unarchive"]) +
           '.filter(k=>typeof api[k]==="function")})()',
       );
       return { connected: true, version: app.getVersion(), methods, sessionMap: typeof manager.sessions?.values === "function" };

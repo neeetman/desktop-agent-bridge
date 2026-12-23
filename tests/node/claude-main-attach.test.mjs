@@ -30,6 +30,11 @@ test('Claude RPC returns asynchronous native results without a control session o
   const f=fixture();const result=await f.request({token:'test-token',method:'native',nativeMethod:'getSessionList',args:[],expiresAt:Date.now()+5000});
   assert.equal(result.result.sessions[0].title,'中文回执');assert.deepEqual(f.calls,['read']);
 });
+test('Claude RPC reconnects MCP and archives through the native methods',async()=>{
+  const f=fixture();
+  for(const nativeMethod of ['mcpRetryConnection','archive','unarchive'])
+    assert.doesNotMatch((await f.request({token:'test-token',method:'native',nativeMethod,args:['id'],expiresAt:Date.now()+5000}))?.error??'',/Unsupported native/);
+});
 test('Claude RPC refuses unrelated web origins',async()=>{
   const f=fixture('https://example.com/epitaxy/local_test');
   const result=await f.request({token:'test-token',method:'native',nativeMethod:'getSessionList',args:[],expiresAt:Date.now()+5000});

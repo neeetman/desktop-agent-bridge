@@ -39,7 +39,7 @@ export function validateProfile(profile){
   if(!Array.isArray(profile.adapterFiles)||!profile.adapterFiles.length||!Array.isArray(profile.capabilities)||!profile.capabilities.length||!profile.manifests||!profile.evidence?.baseline)throw compatError('INVALID_PROFILE','Profile lacks adapter, capabilities, manifests or evidence');
   if(!/^[a-f0-9]{64}$/.test(profile.adapterDigest??''))throw compatError('INVALID_PROFILE','Invalid adapter digest');
   for(const key of profile.app==='codex'?['executableSha256','chromeSha256','asarSha256']:['executableSha256','asarSha256'])if(!/^[a-f0-9]{64}$/.test(profile.hashes?.[key]??''))throw compatError('INVALID_PROFILE','Invalid desktop hash');
-  const allowed=expanded?['read','send','create','permissions','fullAccess','mcp','peerSend','archive']:profile.app==='codex'?['read','send','settings','execution','mcp']:['read','send','identity'];
+  const allowed=expanded?['read','send','create','permissions','fullAccess','mcp','peerSend','archive']:profile.app==='codex'?['read','send','settings','execution','mcp']:profile.evidence?.stage==='interface-verified'?['read','send','identity','mcp','archive']:['read','send','identity'];
   if(profile.capabilities.some(item=>!allowed.includes(item))||new Set(profile.capabilities).size!==profile.capabilities.length)throw compatError('INVALID_PROFILE','Unknown or duplicate capability');
   for(const file of profile.adapterFiles)safeFile(ROOT,file);
   for(const manifest of Object.values(profile.manifests))for(const [key,value] of Object.entries(profile.hashes))if(manifest[key]!==value)throw compatError('INVALID_PROFILE','Manifest/profile desktop hashes disagree');
@@ -97,7 +97,7 @@ export class Compatibility {
         :rows.some(c=>!generated(c.profile)&&!c.profile.revoked&&c.profile.app===row.profile.app&&runtimeAdapterDigest(c.adapterRoot,c.profile.adapterFiles)===rowRuntime);
       // Implicit revocation: the build itself is not known bad, only the
       // adapter it was generated from is gone; discovery may re-derive it.
-      if(!validSeed&&!row.profile.revoked){row.profile={...row.profile,revoked:true};row.staleSeed=true;}
+      if(!validSeed&&!row.profile.revoked){row.original=row.profile;row.profile={...row.profile,revoked:true};row.staleSeed=true;}
     }
     return rows;
   }
@@ -133,6 +133,12 @@ export class Compatibility {
     const files={executableSha256:executable,asarSha256:path.join(path.dirname(executable),'resources/app.asar'),...(app==='codex'?{chromeSha256:path.join(path.dirname(executable),'chrome.dll')}:{})};
     return {files,stamp:canonical(Object.entries(files).map(([key,file])=>{const s=fs.statSync(file,{bigint:true});return [key,path.resolve(file),String(s.ino),String(s.size),String(s.mtimeNs),String(s.ctimeNs)];}))};
   }
+  // The bridge's own adapter files a new package would be made from. When they change, a
+  // build checked with the older files is worth checking again.
+  seedAdapter(app){
+    const digests=this.profiles().filter(({profile,adapterRoot})=>profile.app===app&&!generated(profile)&&!profile.revoked&&adapterRoot===this.root).map(row=>row.profile.adapterDigest);
+    return digests.length?digest([...new Set(digests)].sort().join()).slice(0,16):null;
+  }
   evaluate(app,inventory,state,requestedId){
     const processes=inventory.processes.filter(row=>row.app===app);
     if(processes.some(row=>row.accessDenied))throw compatError('PROCESS_SNAPSHOT_UNAVAILABLE',`Cannot inspect ${app} desktop process (access denied)`);
@@ -160,9 +166,13 @@ export class Compatibility {
     const sticky=old.generation===generation&&old.binding?.generation===generation?old.profileId:undefined;
     let chosen=matches.find(row=>row.profile.id===(requestedId??sticky))??(!requestedId?preferred:undefined);
     if(!chosen)throw compatError('BUILD_UNSUPPORTED',`No validated ${app} profile matches the running desktop bytes`,{runningBuild:{...processInfo,hashes},fileStamp:stamp,generation});
-    const {profile,adapterRoot}=chosen;if(profile.revoked)throw compatError('PROFILE_REVOKED','Selected compatibility profile was revoked');
+    // A bridge update that changes the adapter retires the packages made from the older files,
+    // but the helper already in this process keeps running from its verified snapshot until
+    // the desktop restarts or another package is activated.
+    const outdated=!!chosen.staleSeed&&!requestedId&&sticky===chosen.profile.id;
+    const {adapterRoot}=chosen,profile=outdated?chosen.original:chosen.profile;if(profile.revoked)throw compatError('PROFILE_REVOKED','Selected compatibility profile was revoked');
     if(adapterDigest(adapterRoot,profile.adapterFiles)!==profile.adapterDigest)throw compatError('ADAPTER_STALE','Adapter bytes no longer match the validated profile');
-    return {profile,adapterRoot,profileDigest:digest(canonical(profile)),generation,fileStamp:stamp,runningBuild:{...processInfo,hashes,packageVersion:profile.packageVersion,observedPackageVersion:processInfo.executable.match(/_(\d+(?:\.\d+){2,3})_/)?.[1]??null},installedBuild:inventory.installed.find(row=>row.app===app)??null};
+    return {profile,adapterRoot,...outdated?{outdated:true}:{},profileDigest:digest(canonical(profile)),generation,fileStamp:stamp,runningBuild:{...processInfo,hashes,packageVersion:profile.packageVersion,observedPackageVersion:processInfo.executable.match(/_(\d+(?:\.\d+){2,3})_/)?.[1]??null},installedBuild:inventory.installed.find(row=>row.app===app)??null};
   }
   save(state,event){if(event){state.journal.push({at:new Date(this.now()).toISOString(),...event});state.journal=state.journal.slice(-1000);}atomicJson(this.file,state);}
   // Nearly every call finds the selection unchanged: same desktop process, profile
@@ -291,9 +301,10 @@ export class Compatibility {
       try {
         const row=this.evaluate(name,inventory,state),previous=state.apps[name];
         const current=previous?.generation===row.generation&&previous.profileDigest===row.profileDigest?previous:null;
-        apps[name]={runningBuild:row.runningBuild,installedBuild:row.installedBuild,profileId:row.profile.id,profileDigest:row.profileDigest,adapterDigest:row.profile.adapterDigest,capabilities:this.effectiveCapabilities(row),evidenceStage:row.profile.evidence?.stage??null,phase:current?.phase??'notAttached',probe:current?.probe??null,circuits:current?.circuits??{},transition:current?.transition??null};
+        apps[name]={runningBuild:row.runningBuild,installedBuild:row.installedBuild,profileId:row.profile.id,profileDigest:row.profileDigest,adapterDigest:row.profile.adapterDigest,capabilities:this.effectiveCapabilities(row),evidenceStage:row.profile.evidence?.stage??null,...row.outdated?{outdatedAdapter:true}:{},seedAdapter:this.seedAdapter(name),phase:current?.phase??'notAttached',probe:current?.probe??null,circuits:current?.circuits??{},transition:current?.transition??null};
       } catch(error) {
         apps[name]={phase:'blocked',installedBuild:inventory.installed.find(row=>row.app===name)??null,runningBuild:error.runningBuild??null,code:error.code??'DIAGNOSTIC_ERROR',error:error.message};
+        try{apps[name].seedAdapter=this.seedAdapter(name);}catch{}
       }
     }
     const workerDirectory = path.join(this.root,'runtime/router/mcp-workers');

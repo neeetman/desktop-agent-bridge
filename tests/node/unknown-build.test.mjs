@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   locate,
   discover,
@@ -303,6 +303,53 @@ test("a certified Claude package stays valid when discovery added the peer deliv
   fs.appendFileSync(path.join(root, seed.adapterFiles[0]), "/* changed */");
   assert.equal(row().staleSeed, true);
   assert.equal(row().profile.revoked, true);
+});
+test("a running desktop keeps its package when a bridge update changes the adapter, until it restarts", async (t) => {
+  const { sourcePath } = await import("../../src/lib/paths.mjs");
+  const bundled = new Compatibility().root;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "outdated-adapter-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const catalog = JSON.parse(fs.readFileSync(sourcePath(bundled, "compat/catalog.json"), "utf8"));
+  const seed = JSON.parse(fs.readFileSync(sourcePath(bundled, catalog.profiles.find((f) => f.includes("claude-4.16336"))), "utf8"));
+  const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value)); };
+  write(path.join(root, "compat/seed.json"), seed);
+  write(path.join(root, "compat/catalog.json"), { schemaVersion: 1, profiles: ["compat/seed.json"] });
+  write(path.join(root, "runtime/claude-relay/connection.json"), { token: "fixture" });
+  const pack = path.join(root, "candidate"), adapterRoot = path.join(pack, "adapter");
+  for (const name of seed.adapterFiles) for (const target of [root, adapterRoot]) {
+    fs.mkdirSync(target, { recursive: true });
+    fs.copyFileSync(sourcePath(bundled, name), path.join(target, name));
+  }
+  const executable = path.join(root, "desktop/claude.exe");
+  write(executable, "exe"); write(path.join(root, "desktop/resources/app.asar"), "asar");
+  const sha = (value) => createHash("sha256").update(value).digest("hex");
+  const hashes = { executableSha256: sha("exe"), asarSha256: sha("asar") }, runId = randomUUID();
+  const profile = { ...structuredClone(seed), id: "claude-9.9.9.0-test-api-" + runId.slice(0, 8), packageVersion: "9.9.9.0", hashes, capabilities: ["read", "send"] };
+  Object.assign(profile.manifests.claude, hashes);
+  profile.evidence = { baseline: "test", stage: "interface-verified", runId, seed: seed.id,
+    probe: { connected: true, sessionMap: false, methods: ["getSessionList", "getSession", "getTranscriptTail", "getTranscriptPage", "getDetectedProjects", "sendMessage", "start", "setModel", "setEffort"] } };
+  write(path.join(pack, "profile.json"), profile);
+  const running = { app: "claude", pid: 7, createdAt: "first", executable };
+  const service = new Compatibility(root, { inventory: async () => ({ installed: [], processes: [{ ...running }] }), alive: () => true });
+  await service.importPackage(pack);
+  const before = await service.resolve("claude", "send");
+  await service.report("claude", before.binding, "attached");
+  const adapter = (await service.doctor("claude")).apps.claude.seedAdapter;
+
+  // The update replaces the adapter and the catalog entry made from it.
+  fs.appendFileSync(path.join(root, seed.adapterFiles[0]), "/* changed */");
+  write(path.join(root, "compat/seed.json"), { ...seed, id: "claude-4.16336.0.0-next", adapterDigest: adapterDigest(root, seed.adapterFiles) });
+  const after = await service.resolve("claude", "send", { lease: true });
+  assert.deepEqual(after.binding, before.binding);
+  await service.release(after.leaseId);
+  const row = (await service.doctor("claude")).apps.claude;
+  assert.equal(row.outdatedAdapter, true);
+  assert.equal(row.phase, "attached");
+  assert.notEqual(row.seedAdapter, adapter);
+  // It is not selected for a new process, nor on request.
+  await assert.rejects(service.plan("claude", profile.id), { code: "PROFILE_REVOKED" });
+  running.createdAt = "second";
+  await assert.rejects(service.resolve("claude", "send"), { code: "BUILD_UNSUPPORTED" });
 });
 test("validation receipt requires the addressed chat, open run, unexpired nonce and explicit ack before reply", (t) => {
   const directory = fs.mkdtempSync(

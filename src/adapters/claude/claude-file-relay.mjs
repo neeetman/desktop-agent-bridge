@@ -13,12 +13,12 @@ const directory = path.resolve(process.argv[2] ?? sourcePath(root, 'runtime', 'c
 fs.mkdirSync(directory, { recursive: true });
 const credentialsFile = path.join(directory, 'connection.json');
 const token = fs.existsSync(credentialsFile) ? JSON.parse(fs.readFileSync(credentialsFile, 'utf8')).token : crypto.randomBytes(32).toString('hex');
-const allowed = ['getSessionList', 'getSession', 'getTranscriptTail', 'getTranscriptPage', 'getDetectedProjects', 'getDefaultEffort', 'start', 'sendMessage', 'setModel', 'setEffort', 'warmSession', 'updateSession', 'mcpReconnect', 'stop'];
+const allowed = ['getSessionList', 'getSession', 'getTranscriptTail', 'getTranscriptPage', 'getDetectedProjects', 'getDefaultEffort', 'start', 'sendMessage', 'setModel', 'setEffort', 'warmSession', 'updateSession', 'mcpReconnect', 'mcpRetryConnection', 'archive', 'unarchive', 'stop'];
 const heartbeat = path.join(directory, 'heartbeat.json');
 const requestFile = path.join(directory, 'request.json');
 const responseFile = path.join(directory, 'response.json');
 const queue = new NativeQueue();
-const writes=new Set(['peerSend','start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','stop']);
+const writes=new Set(['peerSend','start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','mcpRetryConnection','archive','unarchive','stop']);
 const mainTransport = JSON.parse(fs.readFileSync(sourcePath(root,'claude-attach-compatibility.json'),'utf8')).transport === 'main-renderer-rpc';
 const connected = async () => {
   if(mainTransport){try{return (await lifecycle('status')).records.some(row=>row.attaches>0&&!row.error);}catch{return false;}}

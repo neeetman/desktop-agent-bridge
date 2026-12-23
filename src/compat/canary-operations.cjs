@@ -411,16 +411,13 @@ module.exports = function operations(config, req) {
       if (!live?.query || claudeAwaitingUser(live))
         throw Error("DEFERRED: idle Claude worker unavailable");
       once(method);
-      const result = await renderer("mcpReconnect", [
+      const result = await renderer("mcpRetryConnection", [
         threadId,
         "desktop-bridge",
+        { evenConnected: true },
       ]);
       if (result?.error || result?.queued)
-        throw Error(
-          result?.error?.includes("Click Connect first")
-            ? "DEFERRED: Claude requires Connect for this server"
-            : result.error || "DEFERRED: reconnect queued",
-        );
+        throw Error(result.error || "DEFERRED: reconnect queued");
       const servers = await live.query.mcpServerStatus();
       if (
         !servers.some(

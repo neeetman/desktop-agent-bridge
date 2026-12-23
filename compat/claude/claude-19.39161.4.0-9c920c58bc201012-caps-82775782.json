@@ -4,7 +4,7 @@
   "platform": "win32",
   "arch": "x64",
   "app": "claude",
-  "id": "claude-19.39161.4.0-9fd1807ade83febb-caps-82775782",
+  "id": "claude-19.39161.4.0-9c920c58bc201012-caps-82775782",
   "packageVersion": "19.39161.4.0",
   "capabilities": [
     "read",
@@ -31,7 +31,7 @@
     "executableSha256": "e8483010ca1afa3dbba5ed0dd6cc5b513a0841d8cc32ce1dc4850e4672c17139",
     "asarSha256": "d17010089baf67a4d707b3bc9f412cf6c7d2e7a753ac73fbb290ce641df9874c"
   },
-  "adapterDigest": "3cdbd8c4d4e58f9f626dee373d7b178e866ec273beccb5abc612a795a1fa2cb7",
+  "adapterDigest": "9c62100d880efc463ad23e1fd16032c930aba82162c5acfa88f979e818c5cc2f",
   "revoked": false,
   "evidence": {
     "baseline": "Native probes and three addressed MCP receipts on dedicated desktop chats",

@@ -54,12 +54,15 @@ export function certifiedCapabilities(app, checks) {
 // existing adapter: the version number itself decides nothing.
 export const CLAUDE_READ_METHODS = ["getSessionList", "getSession", "getTranscriptTail", "getTranscriptPage", "getDetectedProjects"];
 export const CLAUDE_WRITE_METHODS = ["sendMessage", "start", "setModel", "setEffort"];
+// Optional: a build without them still sends.
+export const CLAUDE_EXTRA_METHODS = ["mcpRetryConnection", "archive", "unarchive"];
 export function interfaceCapabilities(app, probe) {
   if (probe?.connected !== true) return [];
   if (app === "claude") {
     const has = (names) => names.every((name) => probe.methods?.includes(name));
     if (!has([...CLAUDE_READ_METHODS, ...CLAUDE_WRITE_METHODS])) return ["read"];
-    return ["read", "send", ...(probe.sessionMap === true ? ["identity"] : [])];
+    return ["read", "send", ...(probe.sessionMap === true ? ["identity"] : []),
+      ...(has(["mcpRetryConnection"]) ? ["mcp"] : []), ...(has(["archive", "unarchive"]) ? ["archive"] : [])];
   }
   // Codex publishes a schema for each tool: the arguments the bridge passes must exist,
   // and nothing it does not pass may be required.

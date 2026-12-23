@@ -147,7 +147,7 @@ test('an empty GitHub lookup tries the read fallback once, and a read-only build
 });
 
 test('a new Claude build sends only when every method the bridge calls is there',async()=>{
-  const {interfaceCapabilities,CLAUDE_READ_METHODS,CLAUDE_WRITE_METHODS}=await import('../../src/compat/capability-checks.mjs');
+  const {interfaceCapabilities,CLAUDE_READ_METHODS,CLAUDE_WRITE_METHODS,CLAUDE_EXTRA_METHODS}=await import('../../src/compat/capability-checks.mjs');
   const methods=[...CLAUDE_READ_METHODS,...CLAUDE_WRITE_METHODS];
   assert.deepEqual(interfaceCapabilities('claude',{connected:true,methods,sessionMap:true}),['read','send','identity']);
   assert.deepEqual(interfaceCapabilities('claude',{connected:true,methods,sessionMap:false}),['read','send']);
@@ -155,7 +155,31 @@ test('a new Claude build sends only when every method the bridge calls is there'
   assert.deepEqual(interfaceCapabilities('claude',{connected:false,methods}),[]);
   // The in-page probe asks for exactly these names.
   const source=fs.readFileSync(new URL('../../src/compat/canary-native.cjs',import.meta.url),'utf8');
-  assert.deepEqual(JSON.parse(/JSON\.stringify\((\["getSessionList".*?\])\)/.exec(source)[1]),methods);
+  assert.deepEqual(JSON.parse(/JSON\.stringify\((\["getSessionList".*?\])\)/.exec(source)[1]),[...methods,...CLAUDE_EXTRA_METHODS]);
+  // Reconnecting MCP and archiving are separate: missing ones cost only themselves.
+  const all=[...methods,...CLAUDE_EXTRA_METHODS],caps=list=>interfaceCapabilities('claude',{connected:true,methods:list,sessionMap:true});
+  assert.deepEqual(caps(all),['read','send','identity','mcp','archive']);
+  assert.deepEqual(caps(all.filter(m=>m!=='unarchive')),['read','send','identity','mcp']);
+  assert.deepEqual(caps(all.filter(m=>m!=='mcpRetryConnection')),['read','send','identity','archive']);
+});
+
+test('a bridge update that changes the adapter gets the build checked once more',async()=>{
+  let now=1e12,probes=0;const activations=[];
+  const hashes={asarSha256:'d'.repeat(64)},key='claude:'+'d'.repeat(16);
+  let row={runningBuild:{hashes},profileId:'claude-old',capabilities:['read','send'],evidenceStage:'interface-verified',seedAdapter:'one'};
+  const deps={doctor:async()=>({apps:{claude:row}}),fetchShared:async()=>({status:'missing'}),
+    fallback:async()=>({profileId:'claude-new-'+(++probes),capabilities:['read','send','mcp']}),
+    activate:async(app,id)=>{activations.push(id);throw Error('{"code":"REFRESH_DEFERRED_PROTECTED"}');},
+    notify:()=>{},save:()=>{},now:()=>now,certifying:false};
+  const prefs={fetches:{[key]:{nextAt:now+20*60000,notified:true,fallback:{interfaces:true,status:'attached',profileId:'claude-old'}}}};
+  // The current adapter is still in use: nothing to do.
+  await fetchUnknownBuilds(prefs,deps);assert.equal(probes,0);
+  row={...row,outdatedAdapter:true,seedAdapter:'two'};
+  await fetchUnknownBuilds(prefs,deps);assert.equal(probes,1);assert.equal(prefs.fetches[key].fallback.status,'waiting');
+  now+=60000;await fetchUnknownBuilds(prefs,deps);assert.equal(probes,1);
+  // Restarted before the check: the old package no longer matches, so it is checked at once.
+  row={code:'BUILD_UNSUPPORTED',runningBuild:{hashes},seedAdapter:'three'};
+  await fetchUnknownBuilds(prefs,deps);assert.equal(probes,2);assert.equal(activations.at(-1),'claude-new-2');
 });
 
 test('a build stuck at reading is probed again once, and a deferred switch is retried without a new probe',async()=>{

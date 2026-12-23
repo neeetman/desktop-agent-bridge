@@ -119,3 +119,24 @@ test('a crashed Claude page is a known-unsent refusal; other native errors stay 
   }
   assert.deepEqual({ ...lifecycleError({ error: 'x', code: 'C', status: 400, dispatchNotStarted: true }) }, { code: 'C', status: 400, dispatchNotStarted: true });
 });
+
+test('Claude archives an idle chat once and confirms it', async () => {
+  const session = { sessionId: 's', isArchived: false, turnRunning: true }, calls = [];
+  const tools = new ClaudeTools();
+  tools.native = { request: async (method, args) => {
+    calls.push(method);
+    if (method === 'getSession') return args[0] === 's' ? { ...session } : null;
+    session.isArchived = method === 'archive';
+  } };
+  const quick = { waitMs: 1, attempts: 2 };
+  // A running chat is left alone.
+  await assert.rejects(tools.archiveThread('s', true, 'local', quick), { code: 'THREAD_BUSY' });
+  assert.ok(!calls.includes('archive'));
+  session.turnRunning = false;
+  await tools.archiveThread('s', true, 'local', quick);
+  await tools.archiveThread('s', true, 'local', quick);
+  assert.equal(calls.filter(name => name === 'archive').length, 1);
+  await tools.archiveThread('s', false, 'local', quick);
+  assert.equal(session.isArchived, false);
+  await assert.rejects(tools.archiveThread('gone'), { code: 'THREAD_NOT_FOUND' });
+});

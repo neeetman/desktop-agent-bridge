@@ -105,7 +105,9 @@ export async function relayCommand(args,{directory=sourcePath(ROOT,'runtime/rela
 }
 export async function refreshClaudeMcp(thread,server='desktop-bridge',request=lifecycle){
  if(!thread||thread.startsWith('--')||!server||server.startsWith('--'))throw compatError('INVALID_ARGUMENT','Claude refresh requires --thread with an exact idle session ID and --server with an MCP server name');
- const nativeResult=await request('native',{payload:{nativeMethod:'mcpReconnect',args:[thread,server]}});
+ // mcpReconnect only serves servers signed in through Connect. This is the call behind the
+ // app's own Reconnect; evenConnected restarts a local (stdio) server that is still connected.
+ const nativeResult=await request('native',{payload:{nativeMethod:'mcpRetryConnection',args:[thread,server,{evenConnected:true}]}});
  if(nativeResult.result?.error)throw compatError('NATIVE_RECONNECT_FAILED',nativeResult.result.error);
  if(nativeResult.result?.queued)return {requested:true,deferred:true,nativeResult,workerVerificationRequired:true};
  return {requested:true,nativeResult,workerVerificationRequired:true};

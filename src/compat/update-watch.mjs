@@ -151,11 +151,14 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
   for (const [app, row] of Object.entries(apps)) {
     const hashes = row?.runningBuild?.hashes;
     const unsupported = row?.code === "BUILD_UNSUPPORTED";
-    if (!(unsupported || provisional(row)) || !hashes?.asarSha256) continue;
+    if (!(unsupported || provisional(row) || row?.outdatedAdapter) || !hashes?.asarSha256) continue;
     const key = app + ":" + hashes.asarSha256.slice(0, 16), previous = prefs.fetches[key];
     // A record left by the older probe has never had its interfaces checked: do that now, not at its next look.
-    const unchecked = previous && (unsupported || readOnly(row)) && deps.fallback && !previous.fallback?.interfaces;
-    if (previous?.done || (previous && !unchecked && now < (previous.nextAt ?? 0))) continue;
+    // The same goes for one made with adapter files that a bridge update has since replaced.
+    const due = (made) => (unsupported || readOnly(row) || row.outdatedAdapter) && deps.fallback &&
+      (!made?.interfaces || (row.seedAdapter && made.adapter !== row.seedAdapter));
+    const unchecked = previous && due(previous.fallback);
+    if ((previous?.done && !unchecked) || (previous && !unchecked && now < (previous.nextAt ?? 0))) continue;
     const name = app === "codex" ? "Codex" : app === "claude" ? "Claude" : app;
     const record = { at: new Date(now).toISOString(), nextAt: now + policy.retryAfterMs };
     let result;
@@ -173,10 +176,10 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
     } else {
       prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false, fallback: previous?.fallback };
       const entry = prefs.fetches[key];
-      // One probe per build; a failed probe is not repeated on its own. Records without
+      // One probe per build and adapter; a failed probe is not repeated on its own. Records without
       // "interfaces" are from the older probe, which could only ever allow reading.
-      if ((unsupported || readOnly(row)) && deps.fallback && !entry.fallback?.interfaces) {
-        entry.fallback = { interfaces: true, at: record.at };
+      if (due(entry.fallback)) {
+        entry.fallback = { interfaces: true, at: record.at, ...(row.seedAdapter ? { adapter: row.seedAdapter } : {}) };
         try {
           const made = await deps.fallback(app);
           Object.assign(entry.fallback, { status: "made", profileId: made.profileId, sends: made.capabilities?.includes("send") === true });

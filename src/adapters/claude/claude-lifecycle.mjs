@@ -4,10 +4,12 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import {withCapability,compatError} from '../../compat/compatibility.mjs';
+// Methods a build must have been checked for separately from sending.
+const OWN_CAPABILITY={archive:'archive',unarchive:'archive',mcpRetryConnection:'mcp'};
 export async function lifecycle(method, options={}) {
   if(method==='status')return lifecycleWire(method,options);
   if(method==='peer')return withCapability('claude','peerSend',selection=>deliver(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}}));
-  const capability=method==='native'?['start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','stop'].includes(options.payload?.nativeMethod)?'send':'read':'identity';
+  const capability=method==='native'?OWN_CAPABILITY[options.payload?.nativeMethod]??(['start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','stop'].includes(options.payload?.nativeMethod)?'send':'read'):'identity';
   return withCapability('claude',capability,selection=>{
     if(selection.profile.evidence.stage==='messaging-verified' && capability==='send' && options.payload.nativeMethod!=='sendMessage')
       throw compatError('CAPABILITY_UNSUPPORTED','This profile is validated for existing-chat messaging only');

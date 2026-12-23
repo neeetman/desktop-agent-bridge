@@ -200,6 +200,22 @@ export class ClaudeTools {
     if (!session) throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
     return { settings: { model: session.model, reasoningEffort: session.effort ?? null, cwd: session.cwd, environmentId: session.startedFromEnvironmentId ?? null, permissionMode: session.permissionMode, cliVersion: session.processCliVersion ?? null } };
   }
+  // Archives only an idle chat, and confirms it. The turn that just ended may still be
+  // settling when a task completes, so wait for it briefly.
+  async archiveThread(threadId, archived = true, _hostId, { waitMs = 500, attempts = 20 } = {}) {
+    let session;
+    for (let attempt = 0; ; attempt++) {
+      session = await this.native.request('getSession', [threadId]);
+      if (!session) throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND'});
+      if ((session.isArchived === true) === archived) return;
+      if (!archived || !(session.isRunning || session.turnRunning)) break;
+      if (attempt >= attempts) throw Object.assign(new Error('Claude chat is still running; it was not archived'), {status: 409, code: 'THREAD_BUSY'});
+      await new Promise(resolve => setTimeout(resolve, waitMs));
+    }
+    await this.native.request(archived ? 'archive' : 'unarchive', [threadId]);
+    const after = await this.native.request('getSession', [threadId]);
+    if ((after?.isArchived === true) !== archived) throw new Error('Claude did not confirm the archive change');
+  }
   // A Claude Code session starts in any directory: a cwd is used as the session's folder,
   // which is what loads that project's CLAUDE.md, skills, memory and permissions.
   async prepareExecution(execution, { threadId } = {}) {
