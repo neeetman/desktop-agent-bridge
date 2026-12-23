@@ -6,7 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
-import { FrameReader, frame, unwrapTool, PipeRpc, DesktopTools } from '../../src/adapters/codex/native.mjs';
+import { FrameReader, frame, unwrapTool, PipeRpc, DesktopTools, bridgeInputIds } from '../../src/adapters/codex/native.mjs';
 import { startBridge } from '../../src/core/bridge.mjs';
 import { normalizeExecution } from '../../src/core/contracts.mjs';
 
@@ -499,4 +499,39 @@ test('archiveWhenDone archives the created chat only after its task completes', 
     assert.deepEqual(archived, [[bridge.state.tasks[gone.data.id].threadId, true, 'local']]);
     assert.equal(bridge.state.tasks[kept.data.id].archive, undefined);
   } finally { await bridge.close(); removeTestDirectory(stateDir); }
+});
+
+test('a timed-out notification is settled by its own message ID in the chat, and never sent again', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bridge-reconcile-'));
+  const id = crypto.randomUUID(), old = Date.now() - 60000, lookups = [];
+  const task = (key, prompt) => ({ id: key, threadId: 'worker', hostId: 'local', status: 'unknown', operation: 'peer_notification', createdAt: new Date(old).toISOString(), prompt, error: 'timeout' });
+  fs.writeFileSync(path.join(stateDir, 'state.json'), JSON.stringify({ schemaVersion: 1, token: 'fixture-secret', watches: {}, idempotency: {},
+    tasks: { arrived: task('arrived', `[bridge ${JSON.stringify({ messageId: id })}]\nhi`), lost: task('lost', `[bridge ${JSON.stringify({ messageId: 'other' })}]\nhi`) } }));
+  const tools = { close() {}, async call(name) { assert.fail(`unexpected ${name}`); }, async findDeliveredInput(input) { lookups.push(input); return input.messageIds.includes(id); } };
+  const bridge = await startBridge({ tools, stateDir, port: 0, pollMs: 10, enableIpc: false });
+  try {
+    for (let n = 0; n < 100 && lookups.length < 2; n++) await new Promise(r => setTimeout(r, 10));
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(lookups.length, 2, 'each task is looked up once until its next delay');
+    assert.equal(bridge.state.tasks.arrived.status, 'completed'); assert.equal(bridge.state.tasks.arrived.completionEvidence, 'native-input-accepted');
+    assert.equal(bridge.state.tasks.lost.status, 'unknown', 'not finding it proves nothing');
+  } finally { await bridge.close(); removeTestDirectory(stateDir); }
+});
+
+test('only a real bridge input counts as delivery evidence, also deep inside a long turn', async () => {
+  const header = `[bridge ${JSON.stringify({ messageId: 'm1', kind: 'reply' })}]`;
+  const delegation = { type: 'functionCallOutput', namespace: 'codex_app', name: 'send_message_to_thread', output: { text: `<codex_delegation>\n  <source_thread_id>x</source_thread_id>\n  <input>${header}\nhello</input>` } };
+  assert.deepEqual(bridgeInputIds(delegation), ['m1']);
+  assert.deepEqual(bridgeInputIds({ type: 'userMessage', content: [{ type: 'text', text: `${header}\nhello` }] }), ['m1']);
+  assert.deepEqual(bridgeInputIds({ ...delegation, name: 'shell' }), []);
+  assert.deepEqual(bridgeInputIds({ type: 'commandExecution', output: header }), []);
+  const tools = new DesktopTools('test', 'caller'), calls = [], now = Date.now();
+  tools.rawCall = async (tool, args) => {
+    calls.push([tool, args]);
+    if (args.itemCursor) return { items: args.itemCursor === 'b' ? [delegation] : [], nextItemCursor: args.itemCursor === 'a' ? 'b' : null };
+    return { thread: {}, turns: [{ startedAt: now / 1000 - 7200, items: [], nextItemCursor: 'a' }], page: { nextCursor: 'older' } };
+  };
+  assert.equal(await tools.findDeliveredInput({ threadId: 't', messageIds: ['m1'], since: now }), true);
+  calls.length = 0; assert.equal(await tools.findDeliveredInput({ threadId: 't', messageIds: ['m2'], since: now }), false);
+  assert.equal(calls.length, 3, 'turns older than the send are not paged'); assert.ok(calls.every(([tool]) => tool === 'read_thread'));
 });

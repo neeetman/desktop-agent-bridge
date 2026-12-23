@@ -773,3 +773,20 @@ test('batch followers catch up with their lead after a restart, and never outliv
     } finally { restored.close(); }
   } finally { try { f.close(); } catch {} }
 });
+
+test('a delivery proven later leaves the unknown state without another send', async () => {
+ const f=fixture();let settled=false,posts=0;
+ try {
+  const message=await f.router.send({from,to,text:'slow input'});
+  f.router.backendRequest=async(app,route,method,...rest)=>{
+   if(method==='POST'){posts++;return {id:'t1',status:'unknown',error:'Native request timeout'};}
+   if(route.startsWith('/v1/dispatch-record'))return {taskId:'t1',status:settled?'completed':'unknown'};
+   if(route.startsWith('/v1/tasks/'))return {status:'completed',completionEvidence:'native-input-accepted'};
+   return f.backendRequest(app,route,method,...rest);
+  };
+  await f.tick();await f.tick();assert.equal(f.router.delivery(message).stage,'unknown');
+  settled=true;f.router.reconcileAt.clear();await f.tick();await f.tick();
+  assert.equal(f.router.delivery(message).stage,'delivered');assert.equal(f.router.state.jobs[message.id].status,'completed');
+  assert.equal(f.router.delivery(message).reason,null);assert.equal(posts,1);
+ } finally { f.close(); }
+});

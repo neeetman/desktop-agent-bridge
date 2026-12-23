@@ -90,7 +90,8 @@ test('a build with no package anywhere is attached for reading only, after a liv
     const service={locked:fn=>fn(),alive:()=>false};
     const lock=path.join(folder,'runner.json');
     let closed=0,calls=[];
-    const made=await readFallback('codex',{service,lock,discoverBuild:async()=>candidate(),check:async()=>{},
+    const toolSchemas=async()=>{throw Error('tool pipe unavailable');};
+    const made=await readFallback('codex',{service,lock,toolSchemas,discoverBuild:async()=>candidate(),check:async()=>{},
       open:async(c,thread,runId,ms)=>{assert.equal(thread,undefined);assert.ok(ms<=120000);return {call:async m=>{calls.push(m);return {connected:true,transport:'rpc'};},close:()=>closed++};}});
     assert.deepEqual(calls,['probe']);assert.equal(closed,1);assert.ok(!fs.existsSync(lock));
     assert.match(made.profileId,/-read-[a-f0-9]{8}$/);assert.equal(made.seed,seed.id);
@@ -99,6 +100,21 @@ test('a build with no package anywhere is attached for reading only, after a liv
     validateProfile(written);
     // Anything beyond reads is refused for this kind of package.
     assert.throws(()=>validateProfile({...written,capabilities:['read','send']}),/reads only/);
+    // With tool schemas that accept what the bridge passes, the same build also sends.
+    fs.rmSync(path.join(folder,'profile.json'));
+    const open=async()=>({call:async()=>({connected:true}),close:()=>{}});
+    const tool=(name,keys,required)=>({name,inputSchema:{type:'object',required,properties:Object.fromEntries(keys.map(k=>[k,true]))}});
+    const read=tool('read_thread',['threadId','hostId','turnLimit'],['threadId']),write=tool('send_message_to_thread',['threadId','hostId','prompt'],['threadId','prompt']);
+    const run=tools=>readFallback('codex',{service,lock,open,discoverBuild:async()=>candidate(),check:async()=>{},toolSchemas:async()=>tools});
+    const api=await run([read,write]);assert.match(api.profileId,/-api-[a-f0-9]{8}$/);
+    const full=JSON.parse(fs.readFileSync(path.join(folder,'profile.json'),'utf8'));
+    assert.deepEqual(full.capabilities,['read','send']);assert.equal(full.evidence.stage,'interface-verified');validateProfile(full);
+    // Capabilities must follow from the recorded probe.
+    assert.throws(()=>validateProfile({...full,capabilities:['read','send','execution']}),/does not cover/);
+    assert.throws(()=>validateProfile({...full,evidence:{...full.evidence,probe:{...full.evidence.probe,tools:[read]}}}),/does not cover/);
+    // A renamed or newly required argument keeps the build at reads.
+    for(const changed of [tool('send_message_to_thread',['threadId','hostId','text'],['threadId']),tool('send_message_to_thread',['threadId','hostId','prompt','intent'],['threadId','prompt','intent'])])
+      assert.deepEqual((await run([read,changed])).capabilities,['read']);
     // A probe that fails leaves nothing behind and releases the lock.
     fs.rmSync(path.join(folder,'profile.json'));
     await assert.rejects(readFallback('codex',{service,lock,discoverBuild:async()=>candidate(),check:async()=>{},
@@ -128,6 +144,32 @@ test('an empty GitHub lookup tries the read fallback once, and a read-only build
     fallback:async()=>{fallbacks++;throw Error('No compatible baseline adapter available');}};
   reply={status:'missing'};const p2={};await fetchUnknownBuilds(p2,failing);now+=31*60000;await fetchUnknownBuilds(p2,failing);
   assert.equal(fallbacks,2);assert.equal(Object.values(p2.fetches)[0].fallback.status,'failed');
+});
+
+test('a new Claude build sends only when every method the bridge calls is there',async()=>{
+  const {interfaceCapabilities,CLAUDE_READ_METHODS,CLAUDE_WRITE_METHODS}=await import('../../src/compat/capability-checks.mjs');
+  const methods=[...CLAUDE_READ_METHODS,...CLAUDE_WRITE_METHODS];
+  assert.deepEqual(interfaceCapabilities('claude',{connected:true,methods,sessionMap:true}),['read','send','identity']);
+  assert.deepEqual(interfaceCapabilities('claude',{connected:true,methods,sessionMap:false}),['read','send']);
+  for(const missing of methods)assert.deepEqual(interfaceCapabilities('claude',{connected:true,methods:methods.filter(m=>m!==missing),sessionMap:true}),['read']);
+  assert.deepEqual(interfaceCapabilities('claude',{connected:false,methods}),[]);
+  // The in-page probe asks for exactly these names.
+  const source=fs.readFileSync(new URL('../../src/compat/canary-native.cjs',import.meta.url),'utf8');
+  assert.deepEqual(JSON.parse(/JSON\.stringify\((\["getSessionList".*?\])\)/.exec(source)[1]),methods);
+});
+
+test('a build stuck at reading is probed again once, and a deferred switch is retried without a new probe',async()=>{
+  let now=1e12,probes=0,blocked=true;const activations=[],notes=[];
+  const hashes={asarSha256:'e'.repeat(64)},row={runningBuild:{hashes},profileId:'claude-read',capabilities:['read']};
+  const deps={doctor:async()=>({apps:{claude:row}}),fetchShared:async()=>({status:'missing'}),
+    fallback:async()=>{probes++;return {profileId:'claude-api',capabilities:['read','send']};},
+    activate:async(app,id)=>{activations.push(id);if(blocked)throw Error('{"error":"Protected chats block helper replacement","code":"REFRESH_DEFERRED_PROTECTED"}');},
+    notify:title=>notes.push(title),save:()=>{},now:()=>now,certifying:false};
+  const key='claude:'+'e'.repeat(16),prefs={fetches:{[key]:{notified:true,fallback:{status:'failed',error:'old probe'}}}};
+  await fetchUnknownBuilds(prefs,deps);assert.equal(probes,1);assert.equal(prefs.fetches[key].fallback.status,'waiting');
+  now+=31*60000;blocked=false;await fetchUnknownBuilds(prefs,deps);
+  assert.equal(probes,1);assert.deepEqual(activations,['claude-api','claude-api']);assert.equal(prefs.fetches[key].fallback.status,'attached');
+  now+=31*60000;await fetchUnknownBuilds(prefs,deps);assert.equal(activations.length,2);
 });
 
 test('automatic validation still treats a read-only build as unknown',async()=>{

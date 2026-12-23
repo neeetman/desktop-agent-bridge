@@ -96,6 +96,7 @@ export class PeerRouter {
     }
     this.backendRequest = backendRequest ?? this.nativeRequest.bind(this);
     this.busy = new Set(); this.replyLocks=new Map();this.openReplyGroups=new Set();this.state.health??={};this.state.healthSubscribers??={};
+    this.reconcileAt = new Map();
     this.coalesce = coalesce; this.lastPairDispatch = new Map(); this.pendingBatches = new Map();
     this.healthLogAt=new Map();
     this.callbackForwarder=new CallbackForwarder(this);
@@ -645,7 +646,30 @@ export class PeerRouter {
     job.status = 'queued'; job.lastError = 'Router state could not be saved; dispatch postponed until it can';
     job.lastErrorCode = 'STATE_NOT_DURABLE'; this.save();
   }
+  // The backend may later find proof that a delivery with an unknown outcome did arrive
+  // (bridge.mjs reconcileUnknown). Ask for its record once a minute; this never sends.
+  async reconcileUnknown(now = Date.now()) {
+    const due = Object.values(this.state.jobs).filter(job => {
+      const message = this.state.messages[job.id];
+      return job.status === 'unknown' && !job.relay && !job.batchLead && !job.needsLookup && !job.resumeDecisionId && message && !message.review && !message.archivedAt &&
+        now - Date.parse(message.createdAt) < 25 * 3600000 && now >= (this.reconcileAt.get(job.id) ?? 0);
+    });
+    await Promise.all(due.map(async job => {
+      this.reconcileAt.set(job.id, now + 60000);
+      let record;
+      try { record = await this.backendRequest(this.state.messages[job.id].to.app, '/v1/dispatch-record?key=' + encodeURIComponent('peer-router:' + job.id)); } catch { return; }
+      if (!record?.taskId || record.status !== 'completed' || job.status !== 'unknown') return;
+      const message = this.mutable(job.id); if (!message || message.review) return;
+      job.taskId = record.taskId; job.status = 'delivered'; delete job.error; delete job.errorCode;
+      message.deliveredAt ??= new Date().toISOString();
+      if (!message.replyMessageId) message.status = message.consumption?.acknowledgedAt ? 'consumed' : 'delivered';
+      this.reconcileAt.delete(job.id);
+      if (job.batch) this.syncBatch(job);
+      this.save();
+    }));
+  }
   async tick() {
+      await this.reconcileUnknown();
       try { this.remote.tick(); } catch (error) { console.error(`remote tick failed: ${error.message}`); }
       const candidates = new Map();
       // Answers unblock paused tasks and may overtake older unsent notifications.

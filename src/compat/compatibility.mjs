@@ -2,7 +2,7 @@ import {projectURL,sourcePath} from "../lib/paths.mjs";
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {generated,certifiedCapabilities} from './capability-checks.mjs';
+import {generated,certifiedCapabilities,interfaceCapabilities} from './capability-checks.mjs';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
@@ -28,6 +28,8 @@ export function validateProfile(profile){
   // A read fallback borrows the closest validated adapter for a build nobody has
   // validated: a structural match plus one live read-only probe, and nothing but reads.
   if(profile.evidence?.stage==='read-verified' && (canonical(profile.capabilities)!==canonical(['read'])||!/^[a-f0-9-]{36}$/i.test(profile.evidence.runId??'')||typeof profile.evidence.seed!=='string'||profile.evidence.probe?.connected!==true))throw compatError('INVALID_PROFILE','A read fallback covers reads only, after a live read probe');
+  // The same borrowed adapter, on a build whose live interfaces all match what the bridge calls.
+  if(profile.evidence?.stage==='interface-verified' && (!/^[a-f0-9-]{36}$/i.test(profile.evidence.runId??'')||typeof profile.evidence.seed!=='string'||!profile.capabilities?.includes('send')||canonical(interfaceCapabilities(profile.app,profile.evidence.probe))!==canonical(profile.capabilities)))throw compatError('INVALID_PROFILE','Interface evidence does not cover these capabilities');
   if(profile.evidence?.stage==='messaging-verified' && (!Array.isArray(profile.capabilities)||profile.capabilities.length!==2||!['read','send'].every(cap=>profile.capabilities.includes(cap))))throw compatError('INVALID_PROFILE','Messaging evidence only covers read and send');
   const expanded=profile.evidence?.stage==='capability-verified';
   const checkStatuses=['passed','deferred','failed','skipped','unsupported'];
@@ -101,6 +103,8 @@ export class Compatibility {
   }
   effectiveCapabilities(selected){
     const capabilities=[...selected.profile.capabilities];
+    // Claude's version 1 profiles start chats under "send"; name it so the console shows it.
+    if(selected.profile.app==='claude'&&selected.profile.evidence?.stage==='interface-verified')return [...capabilities,'create'];
     if(selected.profile.app!=='codex'||capabilities.includes('fullAccess'))return capabilities;
     const matching=this.profiles().find(({profile,adapterRoot})=>
       !profile.revoked && profile.app==='codex' && profile.capabilities.includes('fullAccess') &&
@@ -287,7 +291,7 @@ export class Compatibility {
       try {
         const row=this.evaluate(name,inventory,state),previous=state.apps[name];
         const current=previous?.generation===row.generation&&previous.profileDigest===row.profileDigest?previous:null;
-        apps[name]={runningBuild:row.runningBuild,installedBuild:row.installedBuild,profileId:row.profile.id,profileDigest:row.profileDigest,adapterDigest:row.profile.adapterDigest,capabilities:this.effectiveCapabilities(row),phase:current?.phase??'notAttached',probe:current?.probe??null,circuits:current?.circuits??{},transition:current?.transition??null};
+        apps[name]={runningBuild:row.runningBuild,installedBuild:row.installedBuild,profileId:row.profile.id,profileDigest:row.profileDigest,adapterDigest:row.profile.adapterDigest,capabilities:this.effectiveCapabilities(row),evidenceStage:row.profile.evidence?.stage??null,phase:current?.phase??'notAttached',probe:current?.probe??null,circuits:current?.circuits??{},transition:current?.transition??null};
       } catch(error) {
         apps[name]={phase:'blocked',installedBuild:inventory.installed.find(row=>row.app===name)??null,runningBuild:error.runningBuild??null,code:error.code??'DIAGNOSTIC_ERROR',error:error.message};
       }

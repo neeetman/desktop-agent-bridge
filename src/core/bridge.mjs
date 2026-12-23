@@ -204,6 +204,40 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
     } finally { refreshing.delete(key); }
   }
 
+  // A send that timed out may still have arrived. Look for the message's own ID in the chat,
+  // read-only, a few times over a day. Finding it proves delivery; not finding it proves
+  // nothing, so the task stays unknown and is never sent again.
+  const RECONCILE_DELAYS = [15000, 60000, 5 * 60000, 30 * 60000, 2 * 3600000, 8 * 3600000], RECONCILE_MAX_AGE = 24 * 3600000;
+  let reconciling = false;
+  async function reconcileUnknown(now = Date.now()) {
+    if (reconciling || typeof tools.findDeliveredInput !== 'function') return;
+    reconciling = true;
+    try {
+      for (const task of Object.values(state.tasks)) {
+        const created = Date.parse(task.createdAt);
+        if (task.status !== 'unknown' || task.operation !== 'peer_notification' || !task.threadId || !(now - created < RECONCILE_MAX_AGE)) continue;
+        const row = task.reconcile ?? { count: 0, nextAt: created + RECONCILE_DELAYS[0] };
+        if (row.count >= RECONCILE_DELAYS.length || now < row.nextAt) continue;
+        const header = /^\[bridge (\{.*\})\]$/.exec(String(task.prompt ?? '').split('\n')[0]);
+        let messageIds = []; try { const value = JSON.parse(header?.[1]); messageIds = value.messageIds ?? [value.messageId]; } catch {}
+        messageIds = messageIds.filter(id => typeof id === 'string' && id);
+        const count = row.count + 1;
+        task.reconcile = { count, nextAt: now + (RECONCILE_DELAYS[count] ?? 0), at: new Date(now).toISOString() };
+        save();
+        if (!messageIds.length) { task.reconcile.count = RECONCILE_DELAYS.length; save(); continue; }
+        let found = false;
+        try { found = await tools.findDeliveredInput({ threadId: task.threadId, hostId: task.hostId, messageIds, since: created }); }
+        catch (error) { task.reconcile.error = String(error.message).slice(0, 300); save(); continue; }
+        if (!found || task.status !== 'unknown') continue;
+        task.status = 'completed'; task.completionEvidence = 'native-input-accepted'; task.consumptionConfirmed = false;
+        task.reconcile.found = true; task.dispatchError = task.error; delete task.error;
+        task.dispatchedAt = task.completedAt = new Date().toISOString();
+        emit('task.reconciled', { taskId: task.id, threadId: task.threadId, hostId: task.hostId });
+        save();
+      }
+    } finally { reconciling = false; }
+  }
+
   // archiveWhenDone: the chat a task created is archived once that task (or the
   // continuation that finished it) completes. Failed, interrupted and attention
   // outcomes stay visible. Apps without a native archive record it as unsupported.
@@ -491,7 +525,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
   // historical task recreated hundreds of callback files on each start.
   for (const task of Object.values(state.tasks)) if (!terminal.has(task.status)) signals.taskCallback(task);
   server.removeListener('request',initializing);server.on('request',handleRequest);
-  const timer = setInterval(() => { for (const item of Object.values(state.watches)) void refresh(item); }, pollMs);
+  const timer = setInterval(() => { for (const item of Object.values(state.watches)) void refresh(item); void reconcileUnknown().catch(() => {}); }, pollMs);
   timer.unref();
   let ipc;
   if (enableIpc && process.platform === 'win32') {

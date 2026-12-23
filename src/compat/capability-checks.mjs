@@ -50,8 +50,29 @@ export function certifiedCapabilities(app, checks) {
   }
   return result;
 }
+// What the bridge calls in each desktop. A new build that still has all of it can use the
+// existing adapter: the version number itself decides nothing.
+export const CLAUDE_READ_METHODS = ["getSessionList", "getSession", "getTranscriptTail", "getTranscriptPage", "getDetectedProjects"];
+export const CLAUDE_WRITE_METHODS = ["sendMessage", "start", "setModel", "setEffort"];
+export function interfaceCapabilities(app, probe) {
+  if (probe?.connected !== true) return [];
+  if (app === "claude") {
+    const has = (names) => names.every((name) => probe.methods?.includes(name));
+    if (!has([...CLAUDE_READ_METHODS, ...CLAUDE_WRITE_METHODS])) return ["read"];
+    return ["read", "send", ...(probe.sessionMap === true ? ["identity"] : [])];
+  }
+  // Codex publishes a schema for each tool: the arguments the bridge passes must exist,
+  // and nothing it does not pass may be required.
+  const accepts = (name, passed) => {
+    const schema = probe.tools?.find((tool) => tool.name === name)?.inputSchema;
+    return schema?.type === "object" && passed.every((key) => schema.properties?.[key]) &&
+      (schema.required ?? []).every((key) => passed.includes(key));
+  };
+  return accepts("read_thread", ["threadId", "hostId", "turnLimit"]) && accepts("send_message_to_thread", ["threadId", "hostId", "prompt"])
+    ? ["read", "send"] : ["read"];
+}
 export function generated(profile) {
-  return ["messaging-verified", "capability-verified", "read-verified"].includes(
+  return ["messaging-verified", "capability-verified", "read-verified", "interface-verified"].includes(
     profile?.evidence?.stage,
   );
 }

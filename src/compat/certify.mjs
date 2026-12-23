@@ -10,9 +10,9 @@ import {
   adapterDigest,
 } from "./compatibility.mjs";
 import { discover } from "./discover.mjs";
-import {certifiedCapabilities,probeCapabilities} from "./capability-checks.mjs";
+import {certifiedCapabilities,probeCapabilities,interfaceCapabilities} from "./capability-checks.mjs";
 import { openChannel } from "./canary-channel.mjs";
-import { DesktopTools } from "../adapters/codex/native.mjs";
+import { DesktopTools, PipeRpc, discoverToolPipe } from "../adapters/codex/native.mjs";
 import { ensureWindow } from "../adapters/codex/codex-window.mjs";
 import { claudeTurns } from "../adapters/claude/claude-native.mjs";
 
@@ -719,10 +719,21 @@ export async function certify(app, threads = {}) {
 // The candidate must pass discovery (every entry point found, V8 exports present) and
 // one live probe that only reads: Claude's session list and session methods, or the
 // Codex connection and conversation manager. The package it yields carries "read"
-// alone, so sending, creating chats and permission changes stay blocked until a real
-// validation passes or a package for this exact build appears on GitHub.
+// alone, unless the probe also finds every interface the bridge calls: all Claude session
+// methods, or Codex tool schemas that accept what the bridge passes. Then it carries "send"
+// too. Only names and schemas are checked and no message is sent, so Codex managed creation
+// and permission changes still need a real validation or a package from GitHub.
 const READ_PROBE_MS = 2 * 60 * 1000;
-export async function readFallback(app, { service = coordinator, discoverBuild = discover, open = openChannel, check = assertBuild,
+async function codexToolSchemas() {
+  const rpc = new PipeRpc(await discoverToolPipe());
+  try {
+    const { tools } = await rpc.request("tools/list", { threadStartKind: "all" }, 15000);
+    return (tools ?? []).filter((tool) => ["read_thread", "send_message_to_thread"].includes(tool.name))
+      .map(({ name, inputSchema }) => ({ name, inputSchema: { type: inputSchema?.type, required: inputSchema?.required ?? [],
+        properties: Object.fromEntries(Object.keys(inputSchema?.properties ?? {}).map((key) => [key, true])) } }));
+  } finally { rpc.close(); }
+}
+export async function readFallback(app, { service = coordinator, discoverBuild = discover, open = openChannel, check = assertBuild, toolSchemas = codexToolSchemas,
   lock = path.join(router, "canary", "runner.json") } = {}) {
   if (!["codex", "claude"].includes(app)) throw Error("Unsupported desktop");
   const runId = randomUUID();
@@ -739,23 +750,29 @@ export async function readFallback(app, { service = coordinator, discoverBuild =
     channel = await open(candidate, undefined, runId, READ_PROBE_MS);
     const probe = await channel.call("probe");
     if (!probe?.connected) throw Error(app + " read probe failed");
+    const evidence = { connected: true, at: new Date().toISOString(), ...(probe.version ? { version: probe.version } : {}), ...(probe.transport ? { transport: probe.transport } : {}) };
+    if (app === "claude") Object.assign(evidence, { methods: probe.methods ?? [], sessionMap: probe.sessionMap === true });
+    // Without readable schemas the build still gets its reads.
+    else try { evidence.tools = await toolSchemas(); } catch (error) { evidence.toolsError = String(error.message).slice(0, 200); }
     await check(candidate);
     const p = candidate.profile;
     if (adapterDigest(candidate.adapterRoot, p.adapterFiles) !== p.adapterDigest)
       throw Error("Candidate adapter changed during the read probe");
+    const capabilities = interfaceCapabilities(app, evidence), full = capabilities.includes("send");
     if (app === "claude" && probe.version) p.manifests.claude.desktopVersion = probe.version;
-    p.id = p.id.replace(/-candidate$/, "-read-" + runId.slice(0, 8));
+    p.id = p.id.replace(/-candidate$/, (full ? "-api-" : "-read-") + runId.slice(0, 8));
     p.coreApiVersion = 1;
-    p.capabilities = ["read"];
+    p.capabilities = capabilities;
     p.evidence = {
-      baseline: "Structural match and one live read-only probe; not validated for sending",
-      stage: "read-verified",
+      baseline: full ? "Structural match and every live interface the bridge calls; no message was sent"
+        : "Structural match and one live read-only probe; not validated for sending",
+      stage: full ? "interface-verified" : "read-verified",
       runId,
       seed: p.evidence.seed,
-      probe: { connected: true, at: new Date().toISOString(), ...(probe.version ? { version: probe.version } : {}), ...(probe.transport ? { transport: probe.transport } : {}) },
+      probe: evidence,
     };
     atomicJson(path.join(candidate.folder, "profile.json"), p);
-    return { package: candidate.folder, profileId: p.id, seed: p.evidence.seed };
+    return { package: candidate.folder, profileId: p.id, seed: p.evidence.seed, capabilities };
   } finally {
     channel?.close();
     await service.locked(() => {

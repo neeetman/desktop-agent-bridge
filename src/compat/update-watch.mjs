@@ -1,6 +1,6 @@
 // Automatic follow-up after desktop updates. The console owns the timer and the
 // notification surface; everything here is injected so it can run against fakes.
-import { readOnly, unknownPair } from "./canary-watch.mjs";
+import { provisional, readOnly, unknownPair } from "./canary-watch.mjs";
 
 export const WATCH_POLICY = Object.freeze({
   retryAfterMs: 30 * 60000,
@@ -136,12 +136,13 @@ export function pruneDue(prefs, now, policy = FETCH_POLICY) {
 
 /**
  * Before any certification, look on GitHub for a package of each unknown
- * build, and of each build attached only for reading. One look per build every
- * 30 minutes; the person is told once per build. When GitHub has nothing for a
- * build that is not attached at all, the closest validated adapter is tried once
- * for reading only (deps.fallback), so its chats can at least be read.
+ * build, and of each build on a borrowed adapter. One look per build every
+ * 30 minutes; the person is told once per build. When GitHub has nothing, the
+ * closest validated adapter is probed once against the running build
+ * (deps.fallback): with every interface present it also sends, otherwise it only
+ * reads. A switch the desktop was too busy or protected for is tried again later.
  * deps: doctor() -> {apps}, fetchShared(app) -> {status, profileId}, activate(app, id),
- *       fallback(app) -> {profileId} (optional), notify(title, body), save(prefs), now(),
+ *       fallback(app) -> {profileId, capabilities} (optional), notify(title, body), save(prefs), now(),
  *       certifying (automatic certification on)
  */
 export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
@@ -150,7 +151,7 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
   for (const [app, row] of Object.entries(apps)) {
     const hashes = row?.runningBuild?.hashes;
     const unsupported = row?.code === "BUILD_UNSUPPORTED";
-    if (!(unsupported || readOnly(row)) || !hashes?.asarSha256) continue;
+    if (!(unsupported || provisional(row)) || !hashes?.asarSha256) continue;
     const key = app + ":" + hashes.asarSha256.slice(0, 16), previous = prefs.fetches[key];
     if (previous?.done || (previous && now < (previous.nextAt ?? 0))) continue;
     const name = app === "codex" ? "Codex" : app === "claude" ? "Claude" : app;
@@ -170,20 +171,26 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
     } else {
       prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false, fallback: previous?.fallback };
       const entry = prefs.fetches[key];
-      // One read-only attempt per build; a failure is not retried on its own.
-      if (unsupported && deps.fallback && !entry.fallback) {
+      // One probe per build; a failed probe is not repeated on its own. Records without
+      // "interfaces" are from the older probe, which could only ever allow reading.
+      if ((unsupported || readOnly(row)) && deps.fallback && !entry.fallback?.interfaces) {
+        entry.fallback = { interfaces: true, at: record.at };
         try {
           const made = await deps.fallback(app);
-          await deps.activate(app, made.profileId);
-          entry.fallback = { status: "attached", profileId: made.profileId, at: record.at };
-        } catch (e) {
-          entry.fallback = { status: "failed", error: e.message.slice(0, 300), at: record.at };
-        }
+          Object.assign(entry.fallback, { status: "made", profileId: made.profileId, sends: made.capabilities?.includes("send") === true });
+        } catch (e) { Object.assign(entry.fallback, { status: "failed", error: e.message.slice(0, 300) }); }
+      }
+      const made = entry.fallback;
+      if (made?.status === "attached" || (made?.profileId && row.profileId === made.profileId)) made.status = "attached";
+      else if (made?.profileId) {
+        try { await deps.activate(app, made.profileId); made.status = "attached"; delete made.error; }
+        catch (e) { made.status = /REFRESH_DEFERRED|NATIVE_CALLBACK_PENDING/.test(`${e.code} ${e.message}`) ? "waiting" : "failed"; made.error = e.message.slice(0, 300); if (made.status === "failed") delete made.profileId; }
       }
       if (!entry.notified) {
         entry.notified = true;
-        const reading = entry.fallback?.status === "attached";
-        if (result.status === "needs-update") deps.notify(`${name} 新版本需要先更新本机代码`, "GitHub 上已有这个版本的适配包，但它对应的适配代码比本机新。git pull 后自动生效。" + (reading ? "在那之前只开读取。" : ""));
+        const reading = ["attached", "waiting"].includes(entry.fallback?.status), sends = reading && entry.fallback.sends;
+        if (result.status === "needs-update") deps.notify(`${name} 新版本需要先更新本机代码`, "GitHub 上已有这个版本的适配包，但它对应的适配代码比本机新。git pull 后自动生效。" + (sends ? "在那之前按接口检查结果开放收发。" : reading ? "在那之前只开读取。" : ""));
+        else if (result.status === "missing" && sends) deps.notify(`${name} 新版本接口检查通过`, "所需接口都在，已沿用现有适配代码开放收发，空闲时生效。");
         else if (result.status === "missing") deps.notify(`${name} 新版本还没有适配包`, (reading ? "已用最接近版本的适配包只开读取，发送等功能暂停。" : "") + (deps.certifying ? "将自动验收。" : "到「适配」页开始验收。"));
       }
     }

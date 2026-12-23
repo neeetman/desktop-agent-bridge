@@ -152,9 +152,9 @@ export async function main(args){
     if(!app)throw compatError('INVALID_ARGUMENT','--app is required');
     const {findShared,importShared}=await import('../compat/shared-packages.mjs');
     const row=(await coordinator.doctor(app)).apps[app];
-    const {readOnly}=await import('../compat/canary-watch.mjs');
-    // A build attached only for reading still looks for its real package.
-    if(row.profileId&&!readOnly(row))result={status:'supported',profileId:row.profileId};
+    const {provisional}=await import('../compat/canary-watch.mjs');
+    // A build on a borrowed adapter still looks for its real package.
+    if(row.profileId&&!provisional(row))result={status:'supported',profileId:row.profileId};
     else{const found=await findShared(app,row.runningBuild?.hashes);result=found.status==='found'?{...found,profile:undefined,profileId:found.profile.id,...await importShared(coordinator,found.profile)}:found;}
    }
    else if(args[1]==='import'){if(!args[2])throw compatError('INVALID_ARGUMENT','A local package directory is required');result=await coordinator.importPackage(args[2]);}
@@ -166,9 +166,11 @@ export async function main(args){
       const {folder,contract,profile}=await discover(app);
       result={stage:'candidate',folder,contract,profileId:profile.id};
     }else if(args[1]==='fallback'){
-      // Read-only use of the closest validated adapter, for a build with no package anywhere.
+      // Borrow the closest validated adapter for a build with no package anywhere, or probe a
+      // build again that so far is attached for reading only.
       const row=(await coordinator.doctor(app)).apps[app];
-      if(row.code!=='BUILD_UNSUPPORTED')throw compatError('INVALID_ARGUMENT','fallback is only for a build without a validated package');
+      const {readOnly}=await import('../compat/canary-watch.mjs');
+      if(row.code!=='BUILD_UNSUPPORTED'&&!readOnly(row))throw compatError('INVALID_ARGUMENT','fallback is only for a build without a validated package');
       const {readFallback}=await import('../compat/certify.mjs');
       const made=await readFallback(app);
       result={...made,...await coordinator.importPackage(made.package)};

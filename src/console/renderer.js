@@ -260,9 +260,9 @@ function diagnose(id) {
   if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
   // Attached through the closest validated adapter: only reads were checked.
   if ((row.capabilities ?? []).length === 1 && row.capabilities[0] === "read") {
-    return { tone: "warn", label: "只读附着", steps, issue: { tone: "warn", title: "这个版本还没有适配包，只开了读取",
-      lines: ["用最接近版本的适配包附着，只验证了读取。发送、创建会话和权限切换暂停。"],
-      next: "控制台每 30 分钟从 GitHub 查找这个版本的适配包；也可以现在验收。", actions: [{ label: "从 GitHub 获取", kind: "fetch" }, goCertify] } };
+    return { tone: "warn", label: "只读附着", steps, issue: { tone: "warn", title: "这个版本的接口没有全部通过检查，只开了读取",
+      lines: ["沿用最接近版本的适配代码附着，目前只确认了读取。发送、创建会话和权限切换暂停。"],
+      next: "控制台会检查一次运行中的接口，全部可用就在空闲时开放收发；同时每 30 分钟从 GitHub 查找适配包。也可以现在验收。", actions: [{ label: "从 GitHub 获取", kind: "fetch" }, goCertify] } };
   }
   return { tone: "ok", label: "已附着", steps, issue: null };
 }

@@ -83,7 +83,13 @@ function attach(config, operations) {
         '["sendMessage","getTranscriptTail","getTranscriptPage"].every(k=>typeof window["claude.web"].LocalSessions[k]==="function")',
       );
       if (!ok) throw Error("Claude session method missing");
-      return { connected: true, version: app.getVersion() };
+      // Names only; nothing is called. certify.mjs decides what they allow.
+      const methods = await page[0].executeJavaScript(
+        '(()=>{const api=window["claude.web"].LocalSessions;return ' +
+          JSON.stringify(["getSessionList", "getSession", "getTranscriptTail", "getTranscriptPage", "getDetectedProjects", "sendMessage", "start", "setModel", "setEffort"]) +
+          '.filter(k=>typeof api[k]==="function")})()',
+      );
+      return { connected: true, version: app.getVersion(), methods, sessionMap: typeof manager.sessions?.values === "function" };
     }
     if (method === "create") return advanced.claude(method, renderer, manager, s);
     if (!s) throw Error("Create a dedicated Claude validation chat first");

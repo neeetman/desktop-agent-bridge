@@ -27,3 +27,14 @@ test('timeout returns the exact transmitted lookup key even if caller omitted it
   });
   await assert.rejects(invoke(),e=>e.code==='SEND_RECEIPT_UNCONFIRMED'&&!!transmitted&&e.lookupMessageId===transmitted);
 });
+
+test('a remote unknown outcome is corrected by later proof, and a refusal names the chat to share',async()=>{
+  const {RemotePeers}=await import('../../src/mcp/remote-peers.mjs');
+  const make=status=>({message:{to:{node:'n1',app:'codex',threadId:'t9'},status},job:{status,relay:true,error:'timeout'}});
+  const apply=(row,inner)=>RemotePeers.prototype.applyReceipt.call({router:{state:{messages:{m:row.message},jobs:{m:row.job}}},nodeEntry:()=>({name:'HOME'})},'n1',{ref:'m',...inner});
+  const late=make('unknown');apply(late,{stage:'completed'});
+  assert.equal(late.job.status,'completed');assert.equal(late.job.error,undefined);assert.ok(late.message.deliveredAt);
+  const failed=make('failed');apply(failed,{stage:'completed'});assert.equal(failed.job.status,'failed','other final outcomes stay final');
+  const refused=make('relayed');apply(refused,{stage:'rejected',code:'RECIPIENT_NOT_EXPOSED'});
+  assert.equal(refused.job.lastErrorCode,'RECIPIENT_NOT_EXPOSED');assert.match(refused.job.error,/HOME does not share chat t9.*Do not resend/);
+});

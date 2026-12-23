@@ -135,6 +135,21 @@ export const isDeliverableCodexRemoteHost = hostId =>
 // A connected remote host answers in milliseconds; one that does not must not hold up the local chats.
 const REMOTE_LIST_TIMEOUT_MS = 8000;
 
+// The message IDs of a bridge input as Codex stores it: a user message, or the output of its
+// own send_message_to_thread. Other outputs (a command that printed a log) are not evidence.
+export function bridgeInputIds(item) {
+  const own = item?.type === 'functionCallOutput' && item.namespace === 'codex_app' && item.name === 'send_message_to_thread';
+  if (!own && item?.type !== 'userMessage') return [];
+  const texts = [];
+  const collect = value => { if (typeof value === 'string') texts.push(value); else if (value && typeof value === 'object') Object.values(value).forEach(collect); };
+  collect(own ? item.output : item);
+  for (const text of texts) {
+    const match = /^(?:<codex_delegation>[\s\S]*?<input>)?\s*\[bridge (\{.*\})\]\s*$/m.exec(text);
+    if (!match) continue;
+    try { const header = JSON.parse(match[1]); return [header.messageId, ...(Array.isArray(header.messageIds) ? header.messageIds : [])].filter(id => typeof id === 'string'); } catch {}
+  }
+  return [];
+}
 export class DesktopTools {
   constructor(pipe, callerThread, {executionRuntime,guardRuntime=withCapability,windowGuard=ensureWindow} = {}) {
     if (!callerThread) throw new Error('Set --caller-thread or CODEX_THREAD_ID to the dispatcher chat ID');
@@ -284,11 +299,36 @@ export class DesktopTools {
   async archiveThread(threadId, archived = true, hostId = 'local') {
     return this.rawCall('set_thread_archived', {source: 'codex', threadId, hostId, archived});
   }
+  // Read-only: is a bridge message with one of these IDs already in the chat? Used after a
+  // send whose answer never came. Only true proves anything; false leaves the outcome unknown.
+  async findDeliveredInput({threadId, hostId = 'local', messageIds, since, maxReads = 30}) {
+    const seconds = value => typeof value === 'number' ? value : Date.parse(value) / 1000;
+    const from = since / 1000 - 60, options = {threadId, hostId, includeOutputs: true, maxOutputCharsPerItem: 4000};
+    const matches = items => (items ?? []).some(item => bridgeInputIds(item).some(id => messageIds.includes(id)));
+    let reads = 0, cursor;
+    while (reads < maxReads) {
+      const page = await this.rawCall('read_thread', {...options, turnLimit: 10, ...(cursor ? {cursor} : {})}); reads++;
+      for (const turn of page.turns) {
+        if (matches(turn.items)) return true;
+        let itemCursor = turn.nextItemCursor;
+        while (itemCursor && reads < maxReads) {
+          const rest = await this.rawCall('read_thread', {...options, itemCursor, itemLimit: 100}); reads++;
+          if (matches(rest.items)) return true;
+          itemCursor = rest.nextItemCursor;
+        }
+        // Newest first: every later row started even earlier.
+        if (seconds(turn.startedAt) < from) return false;
+      }
+      cursor = page.page?.nextCursor;
+      if (!cursor) return false;
+    }
+    return false;
+  }
   async rawCall(tool,args,timeoutMs=45000){
     if(!['list_projects','list_threads','list_archived_threads','read_thread','create_thread','send_message_to_thread','set_thread_archived'].includes(tool))throw compatError('CAPABILITY_UNSUPPORTED','Unknown native tool is not allowed by the bridge contract');
     const capability=tool==='set_thread_archived'?'archive':['create_thread','send_message_to_thread'].includes(tool)?'send':'read';
     return this.guardRuntime('codex',capability,async selection=>{
-    if(tool==='create_thread' && (selection.profile?.coreApiVersion===2||selection.profile?.evidence?.stage==='messaging-verified'))throw compatError('CAPABILITY_UNSUPPORTED','Generated profiles require validated managed creation');
+    if(tool==='create_thread' && (selection.profile?.coreApiVersion===2||['messaging-verified','interface-verified'].includes(selection.profile?.evidence?.stage)))throw compatError('CAPABILITY_UNSUPPORTED','Generated profiles require validated managed creation');
     if(this.nativeGeneration&&this.nativeGeneration!==selection.binding?.generation){this.rpc.close();this.settingsRpc?.close();this.nativeSchema=null;this.nativeSchemas=null;this.historyList=undefined;}
     this.nativeGeneration=selection.binding?.generation;
     // Codex completes chat tools only while its window is open: reads and archives fail fast, sends reopen it.
@@ -336,6 +376,11 @@ export class DesktopTools {
         }
         throw error;
       }
+    }
+    // A page of one turn's items has its own shape: no thread, no turns.
+    if (tool === 'read_thread' && args.itemCursor) {
+      if (!Array.isArray(value.items)) throw Object.assign(new Error('Native read_thread returned no item page'), {code: 'THREAD_READ_FAILED', status: 502});
+      return value;
     }
     if (tool === 'read_thread') {
       if (!value.thread || !Array.isArray(value.turns)) {

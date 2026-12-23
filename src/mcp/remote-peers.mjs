@@ -470,9 +470,12 @@ export class RemotePeers {
       if (!message.replyMessageId && ['delivered', 'accepted', 'relayed'].includes(message.status)) message.status = 'consumed';
       return;
     }
-    const late = job.status === 'expired' && job.relayExpired;
+    // An unknown outcome may be settled later, when the recipient finds the message in its chat.
+    const settled = job.status === 'unknown' && ['delivered', 'completed'].includes(inner.stage);
+    const late = settled || job.status === 'expired' && job.relayExpired;
     if (TERMINAL.has(job.status) && !late) return;
     if (late) delete job.relayExpired;
+    if (settled) delete job.error;
     const setStatus = status => { job.status = status; if (!message.replyMessageId && (message.status !== 'consumed' || TERMINAL.has(status))) message.status = status; };
     switch (inner.stage) {
       case 'accepted': case 'delivered':
@@ -480,7 +483,8 @@ export class RemotePeers {
         if (inner.stage === 'delivered') message.deliveredAt ??= at;
         break;
       case 'completed': message.deliveredAt ??= at; setStatus('completed'); break;
-      case 'rejected': setStatus('failed'); job.error = `Recipient node refused the message (${inner.code})`; job.lastErrorCode = inner.code; break;
+      case 'rejected': setStatus('failed'); job.error = `Recipient node refused the message (${inner.code})` + (inner.code === 'RECIPIENT_NOT_EXPOSED'
+        ? `. ${this.nodeEntry(fromNode)?.name ?? fromNode} does not share chat ${message.to.threadId} with this machine for messages, or the chat does not exist. Do not resend: its owner must first allow it on that machine.` : ''); job.lastErrorCode = inner.code; break;
       case 'unknown': case 'failed': case 'expired': case 'interrupted':
         setStatus(inner.stage); job.error = inner.error ?? `Remote delivery ${inner.stage}`; break;
     }
