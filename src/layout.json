@@ -114,6 +114,7 @@
     "hive-view.js": "src/console/hive-view.js",
     "answer-card.js": "src/console/answer-card.js",
     "answers.cjs": "src/console/answers.cjs",
+    "titles.cjs": "src/console/titles.cjs",
     "waiting-answers.mjs": "src/mcp/waiting-answers.mjs",
     "console-core.cjs": "src/console/console-core.cjs",
     "host.cjs": "src/console/host.cjs",

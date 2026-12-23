@@ -36,7 +36,7 @@ const meta = (id) => APP_META[id] ?? { name: id.charAt(0).toUpperCase() + id.sli
 const appName = (id) => meta(id).name;
 
 const CAPS = [
-  ["read", "读取"], ["send", "发送"], ["create", "创建会话"], ["permissions", "权限切换"], ["fullAccess", "完全访问"], ["mcp", "MCP"], ["archive", "归档"],
+  ["read", "读取"], ["send", "发送"], ["create", "创建会话"], ["permissions", "权限切换"], ["fullAccess", "完全访问"], ["mcp", "MCP"], ["archive", "归档"], ["answer", "作答"],
 ];
 const CODEX_ONLY = ["permissions", "fullAccess"];
 const capLabel = (name) => CAPS.find(([key]) => key === name)?.[1] ?? name;
@@ -121,7 +121,7 @@ const state = {
   relay: null, relayError: "", crossOnly: false, exposureDraft: null, exposureRestrict: false, exposureBase: null,
   // The board: session names, first lines of messages, app icons, and the camera (null = fit all).
   askOpen: new Set(), askView: new Map(), askDraft: new Map(), askDone: new Map(),
-  titles: {}, previews: {}, icons: {}, glyphs: {}, cam: null, camView: null, level: "normal", scheme: null,
+  titles: {}, titlesRev: 0, previews: {}, icons: {}, glyphs: {}, cam: null, camView: null, level: "normal", scheme: null,
 };
 let watching = false;
 // Console maintenance (manual or automatic validation, imports, activation) runs one at a time in
@@ -418,7 +418,7 @@ const Hive = typeof HiveModel === "undefined" ? null : HiveModel;
 const Board = typeof HiveView === "undefined" ? null : HiveView;
 const todayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString(); };
 const dayAgo = () => new Date(Date.now() - 24 * 3600 * 1000).toISOString().slice(0, 13);
-const sessionTitle = (address) => (address?.threadId && !address.node ? state.titles[address.app + "|" + address.threadId] ?? "" : "");
+const sessionTitle = (address) => (address?.threadId ? state.titles[(address.node ? address.node + "|" : "") + address.app + "|" + address.threadId] ?? "" : "");
 const cellName = (key) => { const [node, app] = String(key).split("|"); return (app ? appName(app) : "这台机器") + (node ? "（" + nodeName(node) + "）" : ""); };
 const rowTitle = (row) => state.previews[row.id] || row.callerId || kinds[row.kind] || row.kind;
 let hiveModel = null, hiveKey = "";
@@ -429,7 +429,7 @@ function hiveSize() {
 function buildHive() {
   if (!Hive) return null;
   const apps = appIds().map((id) => ({ id, running: appRunning(id) }));
-  const key = JSON.stringify([state.rows.length, state.rows[0]?.id, state.rows.map((r) => r.stage + (r.review ? 1 : 0)).join(""), apps, state.relay?.nodes, state.relay?.self, Object.keys(state.titles).length, todayStart(), dayAgo()]);
+  const key = JSON.stringify([state.rows.length, state.rows[0]?.id, state.rows.map((r) => r.stage + (r.review ? 1 : 0)).join(""), apps, state.relay?.nodes, state.relay?.self, state.titlesRev, todayStart(), dayAgo()]);
   if (key !== hiveKey || !hiveModel) {
     hiveKey = key;
     hiveModel = Hive.build({ rows: state.rows, apps, nodes: state.relay?.nodes ?? [], self: state.relay?.self ?? null, since: todayStart(), recent: dayAgo(), titles: state.titles });
@@ -592,14 +592,16 @@ function waitingCard(w) {
   const a = w.awaiting, name = w.title || shortId(w.threadId), key = AnswerCard.keyOf(w), open = state.askOpen.has(key);
   const what = a.question ?? (a.kind === "approval" ? [a.tool, a.detail].filter(Boolean).join("：") || (a.prompt ? "应用内确认（" + a.prompt + "）" : "") : "");
   // w.node: a chat on another machine, from the state that machine sends.
-  const where = w.node ? (w.node.name || shortId(w.node.id)) + " 上的 " : "";
+  const machine = w.node ? '<span class="ask-tag">' + esc(w.node.name || shortId(w.node.id)) + "</span>" : "";
   const time = w.updatedAt ? "<time>" + esc(ago(typeof w.updatedAt === "number" ? new Date(w.updatedAt < 1e12 ? w.updatedAt * 1000 : w.updatedAt).toISOString() : w.updatedAt)) + "</time>" : "";
-  return '<article class="ask wait' + (open ? " open" : "") + '" data-ask="' + esc(key) + '"><button class="ask-toggle" data-ask-toggle aria-expanded="' + open + '"><span class="sev warn"></span><b>' +
-    esc(where + appName(w.app) + " · " + name + "：" + WAITING_TEXT[a.kind]) + "</b>" + time + '<i class="chevron" aria-hidden="true"></i></button>' +
-    (open ? '<div class="ask-body">' + AnswerCard.body(w, state.askView.get(key), state.askDraft, esc) + "</div>" : what ? '<p class="small ask-summary">' + esc(what) + "</p>" : "") +
-    '<div class="ask-actions">' + (open ? "" : '<button class="secondary" data-ask-toggle>' + (a.kind === "approval" ? "查看并批准" : "查看并回答") + "</button>") +
-    (OPENS_CHAT.has(w.app) && !w.node ? '<button class="' + (open ? "ghost" : "secondary") + '" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
-    '<button class="link" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button></div></article>';
+  const src = boardIcons()[w.app];
+  const links = (OPENS_CHAT.has(w.app) && !w.node ? '<button class="ask-chip" data-open-app="' + esc(w.app) + '" data-open-thread="' + esc(w.threadId) + '">打开这个会话</button>' : "") +
+    '<button class="ask-chip" data-copy-text="' + esc(w.threadId) + '">复制会话 ID</button>';
+  return '<article class="ask wait' + (open ? " open" : "") + '" data-ask="' + esc(key) + '"><button class="ask-toggle" data-ask-toggle aria-expanded="' + open + '">' +
+    '<span class="ask-icon" aria-hidden="true">' + (src ? '<img src="' + esc(src) + '" alt="">' : esc(appName(w.app).slice(0, 1))) + "</span><b>" + esc(appName(w.app)) + "</b>" + machine +
+    '<span class="ask-state">' + WAITING_TEXT[a.kind] + '</span><span class="ask-title">' + esc(name) + "</span>" + time + '<i class="chevron" aria-hidden="true"></i></button>' +
+    (open ? '<div class="ask-body">' + AnswerCard.body(w, state.askView.get(key), state.askDraft, esc) + "</div>" : what ? '<p class="ask-summary' + (a.kind === "approval" ? " code" : "") + '">' + esc(what) + "</p>" : "") +
+    '<div class="ask-actions ask-foot">' + links + (open ? "" : '<button class="primary soft" data-ask-toggle>' + (a.kind === "approval" ? "查看并批准" : "查看并回答") + "</button>") + "</div></article>";
 }
 
 /* Answering a waiting chat (docs/multi-node-relay.md §11.7) */
@@ -1705,8 +1707,9 @@ async function loadWaiting() {
 async function loadTitles() {
   if (typeof window.bridge.threads !== "function") return;
   try {
-    const titles = (await window.bridge.threads()) ?? {};
-    if (JSON.stringify(titles) !== JSON.stringify(state.titles)) { state.titles = titles; render(); }
+    const missing = (buildHive()?.sessions ?? []).filter((s) => !s.title).map(({ node, app, threadId }) => ({ node, app, threadId }));
+    const titles = (await window.bridge.threads("titles", missing)) ?? {};
+    if (JSON.stringify(titles) !== JSON.stringify(state.titles)) { state.titles = titles; state.titlesRev += 1; render(); }
   } catch {}
 }
 // Some apps draw their mark on a square of their own: key the square out so every cell shows
@@ -1800,7 +1803,8 @@ void loadSetup();
 void loadTitles();
 void loadWaiting();
 void loadIcons();
-setInterval(() => { if (!document.hidden) void loadTitles(); }, 3 * 60 * 1000);
+setTimeout(() => void loadTitles(), 10 * 1000); // other machines answer after the first call
+setInterval(() => { if (!document.hidden) void loadTitles(); }, 30 * 1000);
 setInterval(() => { if (!document.hidden) void loadRelay(); }, 15000);
 setInterval(() => { if (!document.hidden) void loadWaiting(); }, 20000);
 setInterval(() => { if (!document.hidden) void queue(); }, 3000);

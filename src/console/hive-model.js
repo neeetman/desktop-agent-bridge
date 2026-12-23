@@ -90,7 +90,7 @@
         const skey = sessionOf(address);
         if (!skey) continue;
         if (!sessions.has(skey)) {
-          const title = !address.node ? titles[address.app + "|" + address.threadId] ?? "" : "";
+          const title = titles[(address.node ? address.node + "|" : "") + address.app + "|" + address.threadId] ?? "";
           const item = { key: skey, place, node: address.node || "", app: address.app, threadId: address.threadId, title, ...stat() };
           sessions.set(skey, item);
           cellOf(place).sessions.push(item);

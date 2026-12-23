@@ -173,7 +173,7 @@ i svg { width: 18px; height: 18px; }
 }
 
 /* 等你决定 */
-.ask { padding: 10px 10px 9px; border-radius: 10px; background: var(--layer-2); display: flex; flex-direction: column; gap: 5px; }
+.ask { padding: 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--layer-2); display: flex; flex-direction: column; gap: 8px; }
 .ask + .ask { margin-top: 8px; }
 .ask header { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .ask header b { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -186,30 +186,45 @@ i svg { width: 18px; height: 18px; }
 .ask-actions .primary { padding: 4px 12px; font-size: var(--t-s); }
 .ask-actions .link { margin-left: auto; }
 /* A chat that waits: the whole head folds and unfolds the card. */
-.ask-toggle { display: flex; align-items: baseline; gap: 8px; min-width: 0; width: 100%; padding: 0; text-align: left; }
-.ask-toggle b { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ask-toggle time { font-size: var(--t-xs); }
-.ask.open .ask-toggle b { white-space: normal; overflow-wrap: anywhere; }
+.ask-toggle { display: flex; align-items: center; gap: 7px; min-width: 0; width: 100%; padding: 0; text-align: left; }
+.ask-toggle b { flex: none; font-weight: 600; }
+.ask-icon { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 7px; background: var(--layer-3); font-size: var(--t-s); font-weight: 600; }
+.ask-icon img { width: 18px; height: 18px; object-fit: contain; }
+.ask-toggle .ask-tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-state { flex: none; color: var(--accent); }
+.ask-title { flex: 1; min-width: 0; margin-left: 4px; color: var(--sub); font-size: var(--t-s); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-toggle time { flex: none; font-size: var(--t-xs); }
 .chevron { flex: none; align-self: center; width: 7px; height: 7px; margin: 0 3px; border-right: 1.6px solid var(--sub); border-bottom: 1.6px solid var(--sub); transform: rotate(45deg) translate(-2px, -2px); }
 .ask.open .chevron { transform: rotate(-135deg) translate(-2px, -2px); }
 .ask-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; }
 .ask-body, .ask-request { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.ask-body { padding: 4px 0 6px; }
+.ask-body { padding: 2px 0; }
+.ask-head { font-size: var(--t-l); font-weight: 600; line-height: 1.4; }
+.ask-summary.code { font-family: var(--mono); font-size: 12px; color: var(--sub); }
+.ask .ask-actions .primary, .ask .ask-actions .ghost { padding: 6px 16px; border-radius: 999px; }
+.ask .ask-decide { gap: 8px; }
+.ask .ask-decide .primary, .ask .ask-foot .primary { margin-left: auto; }
+.ask .ask-decide .ghost { margin-left: -6px; color: var(--ink); }
+.ask .ask-decide .ghost:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); }
+.ask .ask-foot .soft { background: var(--accent-soft); color: var(--accent); }
+.ask-chip { padding: 3px 10px; border-radius: 999px; background: var(--layer-3); color: var(--sub); font-size: var(--t-xs); }
+.ask-chip:hover { color: var(--ink); }
 .ask-request + .ask-request { border-top: 1px solid var(--line); padding-top: 10px; }
 .ask-q { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .ask-q legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 0 0 6px; }
 .ask-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-n { color: var(--sub); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 .ask-tag { padding: 0 7px; border-radius: 999px; background: var(--layer-3); color: var(--sub); font-size: var(--t-xs); }
-.ask-option { display: flex; align-items: flex-start; gap: 9px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--panel); cursor: pointer; }
+.ask-option { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: pointer; transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
 .ask-option:hover { border-color: var(--line-strong); }
-.ask-option:has(input:checked) { border-color: var(--accent); }
+.ask-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.ask-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ask-option input { flex: none; margin: 4px 0 0; accent-color: var(--accent); }
 .ask-option > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .ask-option b { font-weight: 600; }
 .ask-option small { color: var(--sub); font-size: var(--t-s); }
-.ask-q textarea { width: 100%; font-family: var(--font); font-size: var(--t-m); }
-.ask-detail { max-height: 260px; margin: 0; padding: 8px 10px; overflow: auto; border-radius: var(--r-control); background: var(--layer-3); font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask-q textarea { width: 100%; padding: 9px 12px; border-radius: 10px; font-family: var(--font); font-size: var(--t-m); }
+.ask-detail { max-height: 260px; margin: 0; padding: 10px 12px; overflow: auto; border-radius: 10px; background: var(--layer-3); font: 12.5px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-note { padding: 6px 10px; border-radius: var(--r-control); background: var(--layer-3); overflow-wrap: anywhere; }
 
 /* 正在进行 and 动态 */

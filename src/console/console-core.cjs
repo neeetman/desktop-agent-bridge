@@ -459,22 +459,11 @@ handlers["relay-exposure"] = relayExposure;
 handlers["relay-rename"] = relayRename;
 handlers["message-detail"] = messageDetail;
 // Names, first lines and icons for the hive board. All read-only and cached: session titles
-// come from each app's native thread list through the router, a message's first line from
+// come from each app's native thread list through the router (titles.cjs), a message's first line from
 // the router's record, and icons from the installed applications on this machine.
-const BOARD_APPS = ["codex", "claude", "deepseek", "antigravity"];
-let titles = { at: 0, value: {}, loading: null };
-async function loadTitles() {
-  const value = {};
-  await Promise.all(BOARD_APPS.map(async (app) => {
-    try {
-      const list = await localPost("runtime/router/connection.json", "/v1/native", { app, route: "/v1/threads?limit=50&kind=all" }, 30000);
-      for (const thread of [...(list.pinnedThreads ?? []), ...(list.threads ?? [])])
-        if (typeof thread?.id === "string" && typeof thread.title === "string" && thread.title.trim()) value[app + "|" + thread.id] = thread.title.trim().slice(0, 120);
-    } catch {}
-  }));
-  titles = { at: Date.now(), value, loading: null };
-  return value;
-}
+const titles = require("./titles.cjs").chatTitles({ file: path.join(root, "runtime/console/titles.json"),
+  post: (route, body, timeoutMs) => localPost("runtime/router/connection.json", route, body, timeoutMs),
+  nodes: async () => (await local("runtime/router/connection.json", "/v1/relay/nodes", 10000)).nodes });
 // Chats that wait for their person (a question or an approval), read from the same native
 // thread lists. The owner answers them through handlers["answers"].
 const WAITING_APPS = ["codex", "claude", "antigravity", "deepseek"];
@@ -605,7 +594,7 @@ function openSession(app, threadId) {
   execFile(command, args, { windowsHide: true }, () => {});
   return { opened: true };
 }
-// "titles" (default): names for the board. "waiting": chats that wait for their person.
+// "titles" (default): names for the board, keyed [node|]app|chat. "waiting": chats that wait for their person.
 // "open": show one chat in its app. One method keeps the console shells' method lists unchanged.
 handlers["threads"] = async (what, app, threadId) => {
   if (what === "open") return openSession(app, threadId);
@@ -615,9 +604,7 @@ handlers["threads"] = async (what, app, threadId) => {
     const local = waiting.loading ?? waiting.value;
     return [...await local, ...await decisions, ...await remote];
   }
-  if (Date.now() - titles.at < 3 * 60 * 1000) return titles.value;
-  titles.loading ??= loadTitles();
-  return titles.loading;
+  return titles(app); // "titles": the second argument lists chats on the board without one
 };
 const previewCache = new Map();
 const firstLine = (text) => (String(text ?? "").split(/\r?\n/).map((line) => line.replace(/^[\s#>*\-]+/, "").trim()).find(Boolean) ?? "").slice(0, 100);

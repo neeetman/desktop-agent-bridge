@@ -38,7 +38,7 @@
     const esc = (value) => plain(visible(value));
     const picked = new Set(mine.selected ?? []), off = locked ? " disabled" : "";
     return '<fieldset class="ask-q"><legend>' + (count > 1 ? '<span class="ask-n">' + (index + 1) + "/" + count + "</span>" : "") + (q.header ? '<span class="ask-tag">' + esc(q.header) + "</span>" : "") +
-      '<span class="ask-text">' + esc(q.question) + "</span>" + (q.multiSelect ? '<span class="muted small">可多选</span>' : "") + "</legend>" +
+      '<span class="ask-text ask-head">' + esc(q.question) + "</span>" + (q.multiSelect ? '<span class="muted small">可多选</span>' : "") + "</legend>" +
       (q.detail ? '<p class="muted small ask-text">' + esc(q.detail) + "</p>" : "") +
       q.options.map((o, i) => '<label class="ask-option"><input type="' + (q.multiSelect ? "checkbox" : "radio") + '" name="' + plain(name + ":" + q.id) + '" data-ask-pick="' + plain(q.id) + '" data-ask-option="' + i + '"' + (picked.has(o.label) ? " checked" : "") + off + ">" +
         "<span><b>" + esc(o.label) + "</b>" + (o.description ? "<small>" + esc(o.description) + "</small>" : "") + (o.preview ? '<pre class="ask-detail">' + esc(o.preview) + "</pre>" : "") + "</span></label>").join("") +
@@ -49,10 +49,10 @@
     const detail = request.detail ? '<pre class="ask-detail" tabindex="0">' + esc(request.detail) + "</pre>" : "";
     if (!request.answerable) return '<section class="ask-request">' + (request.title ? '<p class="ask-text">' + esc(request.title) + "</p>" : "") + detail +
       '<p class="muted small">' + (REASONS[request.reason] ?? "这里不能回答") + "，请在" + (w.node ? "那台机器的" : "") + "应用里处理。</p></section>";
-    if (request.kind === "approval") return '<section class="ask-request"' + at + ">" + (request.title ? '<p class="ask-text"><b>' + esc(request.title) + "</b></p>" : "") + detail +
-      '<div class="ask-actions"><button class="primary" data-ask-decide="allow"' + off + '>允许一次</button><button class="secondary" data-ask-decide="deny"' + off + '>拒绝</button></div></section>';
+    if (request.kind === "approval") return '<section class="ask-request"' + at + ">" + (request.title ? '<p class="ask-text ask-head">' + esc(request.title) + "</p>" : "") + detail +
+      '<div class="ask-actions ask-decide"><button class="ghost" data-ask-decide="deny"' + off + '>拒绝</button><button class="primary" data-ask-decide="allow"' + off + '>允许一次</button></div></section>';
     return '<section class="ask-request"' + at + ">" + request.questions.map((q, i) => questionHtml(q, i, request.questions.length, draft?.[q.id], esc, draftKey(w, request), locked)).join("") +
-      '<div class="ask-actions"><button class="primary" data-ask-submit' + (locked || !collect(request, draft) ? " disabled" : "") + ">提交回答</button>" + "</div></section>";
+      '<div class="ask-actions ask-decide"><button class="primary" data-ask-submit' + (locked || !collect(request, draft) ? " disabled" : "") + ">提交回答</button>" + "</div></section>";
   }
   // The opened part of a card. view: { loading, requests, error, note, action, busy }.
   function body(w, view = {}, drafts, esc) {

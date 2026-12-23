@@ -21,6 +21,8 @@ const hexDistance = (a, b) => { const dq = a.q - b.q, dr = a.r - b.r; return (Ma
 test('every machine is a cluster of app cells on one lattice, apart from the others', () => {
   const rows = [row('m1', local('claude', 'a'), remote('codex', 'r1'), 'relayed'), row('m2', remote('claude', 'r2', OTHER), local('codex', 'c'), 'acknowledged')];
   const model = Hive.build({rows, apps: APPS, nodes: NODES, self: {nodeId: 'n_self', name: 'desk'}, since: '2026-12-19T00:00:00Z', titles: {'claude|a': '发布前检查'}});
+  assert.equal(Hive.build({rows: [{id: 'r', from: {app: 'codex', threadId: 'far', node: 'n_b'}, to: {app: 'claude', threadId: 'a'}, stage: 'queued', createdAt: '2026-12-19T01:00:00Z'}], apps: APPS, nodes: NODES, self: null, since: '2026-12-19T00:00:00Z',
+    titles: {'n_b|codex|far': '远端标题', 'codex|far': '同号的本机会话'}}).sessions.find(s => s.threadId === 'far').title, '远端标题');
   const desk = model.machines.find(m => m.local);
   assert.equal(desk.name, 'desk');
   assert.deepEqual(desk.cells.map(key => key.split('|')[1]), ['codex', 'claude', 'deepseek', 'antigravity'], 'local apps keep the fixed order');
@@ -241,12 +243,12 @@ test('a chat that waits for its person shows its question, unfolds to every opti
   for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
   assert.ok(asked.includes('waiting'));
   const asks = f.element('asks').innerHTML;
-  assert.match(asks, /发布检查：在等你回答/);
+  assert.match(asks, /在等你回答<\/span><span class="ask-title">发布检查</);
   assert.match(asks, /要合并到 main 吗？/);
-  assert.match(asks, /录制线：在等你批准/);
+  assert.match(asks, /在等你批准<\/span><span class="ask-title">录制线</);
   assert.match(asks, /data-open-app="codex" data-open-thread="01a27991-718c-7261-905c-07a2b70a4e1e"/);
   assert.doesNotMatch(asks, /data-ask-submit|data-ask-decide/, 'a folded card has nothing to press by accident');
-  assert.equal((asks.match(/：在等你/g) ?? []).length, 2);
+  assert.equal((asks.match(/>在等你/g) ?? []).length, 2);
   f.api().toggleAsk('|claude|local_bbbb2222-y');
   for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve));
   const opened = f.element('asks').innerHTML;
