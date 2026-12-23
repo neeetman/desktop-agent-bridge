@@ -163,6 +163,17 @@ test('a new Claude build sends only when every method the bridge calls is there'
   assert.deepEqual(caps(all.filter(m=>m!=='mcpRetryConnection')),['read','send','identity','archive']);
 });
 
+test('the interface check accepts exactly the builds without a usable package',async()=>{
+  const {needsInterfaceCheck,provisional}=await import('../../src/compat/canary-watch.mjs');
+  const full={capabilities:['read','send'],evidenceStage:'interface-verified'},old={...full,evidenceStage:'capability-verified',outdatedAdapter:true};
+  for(const row of [{code:'BUILD_UNSUPPORTED'},{capabilities:['read']},{...full,outdatedAdapter:true},old])assert.equal(needsInterfaceCheck(row),true);
+  for(const row of [full,{code:'PROFILE_REVOKED',outdatedAdapter:true},undefined])assert.equal(needsInterfaceCheck(row),false);
+  assert.equal(provisional(old),true);
+  // The console's watcher and the command it runs must agree, or the check is refused.
+  const cli=fs.readFileSync(new URL('../../src/cli/bridge-cli.mjs',import.meta.url),'utf8');
+  assert.match(cli,/if\(!needsInterfaceCheck\(row\)\)throw/);
+});
+
 test('a bridge update that changes the adapter gets the build checked once more',async()=>{
   let now=1e12,probes=0;const activations=[];
   const hashes={asarSha256:'d'.repeat(64)},key='claude:'+'d'.repeat(16);

@@ -3,9 +3,15 @@ export function readOnly(row) {
   return !row?.code && Array.isArray(row?.capabilities) && row.capabilities.length === 1 && row.capabilities[0] === "read";
 }
 
-// Attached through a borrowed adapter: a fuller package for this build is still welcome.
+// The live interface check is for a build without a usable package: none at all, one that
+// only reads, or one made from adapter files that a bridge update has since replaced.
+export function needsInterfaceCheck(row) {
+  return row?.code === "BUILD_UNSUPPORTED" || readOnly(row) || (!row?.code && row?.outdatedAdapter === true);
+}
+
+// Attached through a borrowed or replaced adapter: a fuller package for this build is still welcome.
 export function provisional(row) {
-  return readOnly(row) || (!row?.code && row?.evidenceStage === "interface-verified");
+  return readOnly(row) || (!row?.code && row?.outdatedAdapter === true) || (!row?.code && row?.evidenceStage === "interface-verified");
 }
 
 // Only unsupported bytes trigger background work. Busy, revoked, absent or

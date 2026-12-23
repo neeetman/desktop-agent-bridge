@@ -1,6 +1,6 @@
 // Automatic follow-up after desktop updates. The console owns the timer and the
 // notification surface; everything here is injected so it can run against fakes.
-import { provisional, readOnly, unknownPair } from "./canary-watch.mjs";
+import { needsInterfaceCheck, provisional, unknownPair } from "./canary-watch.mjs";
 
 export const WATCH_POLICY = Object.freeze({
   retryAfterMs: 30 * 60000,
@@ -151,11 +151,11 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
   for (const [app, row] of Object.entries(apps)) {
     const hashes = row?.runningBuild?.hashes;
     const unsupported = row?.code === "BUILD_UNSUPPORTED";
-    if (!(unsupported || provisional(row) || row?.outdatedAdapter) || !hashes?.asarSha256) continue;
+    if (!(unsupported || provisional(row)) || !hashes?.asarSha256) continue;
     const key = app + ":" + hashes.asarSha256.slice(0, 16), previous = prefs.fetches[key];
     // A record left by the older probe has never had its interfaces checked: do that now, not at its next look.
     // The same goes for one made with adapter files that a bridge update has since replaced.
-    const due = (made) => (unsupported || readOnly(row) || row.outdatedAdapter) && deps.fallback &&
+    const due = (made) => needsInterfaceCheck(row) && deps.fallback &&
       (!made?.interfaces || (row.seedAdapter && made.adapter !== row.seedAdapter));
     const unchecked = previous && due(previous.fallback);
     if ((previous?.done && !unchecked) || (previous && !unchecked && now < (previous.nextAt ?? 0))) continue;

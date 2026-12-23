@@ -169,10 +169,10 @@ export async function main(args){
       result={stage:'candidate',folder,contract,profileId:profile.id};
     }else if(args[1]==='fallback'){
       // Borrow the closest validated adapter for a build with no package anywhere, or probe a
-      // build again that so far is attached for reading only.
+      // build again that is attached for reading only or through a replaced adapter.
       const row=(await coordinator.doctor(app)).apps[app];
-      const {readOnly}=await import('../compat/canary-watch.mjs');
-      if(row.code!=='BUILD_UNSUPPORTED'&&!readOnly(row))throw compatError('INVALID_ARGUMENT','fallback is only for a build without a validated package');
+      const {needsInterfaceCheck}=await import('../compat/canary-watch.mjs');
+      if(!needsInterfaceCheck(row))throw compatError('INVALID_ARGUMENT','fallback is only for a build without a validated package');
       const {readFallback}=await import('../compat/certify.mjs');
       const made=await readFallback(app);
       result={...made,...await coordinator.importPackage(made.package)};
