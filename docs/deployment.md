@@ -2,18 +2,19 @@
 
 ## 前提
 
-Windows x64，Node.js 24+，Python 3.11+ 且同目录含 pythonw.exe，并已构建 `native/v8host`（产出 `v8inject.exe` 与 `v8host.dll`）。Codex 和 Claude 使用 README 所列已核验的 Windows 桌面包，先完成登录/初始化。至少保持 Codex 运行，并选择本机已有调度会话。使用固定安装目录，避免运行后直接移动。
+Windows x64，Node.js 24+，Python 3.11+ 且同目录含 pythonw.exe，并已构建 `native/v8host`（产出 `v8inject.exe` 与 `v8host.dll`）。先登录并初始化 Codex 和 Claude 桌面端。至少保持 Codex 运行，并选择本机已有调度会话。使用固定安装目录，避免运行后直接移动。
 
 ```powershell
 npm ci
-python -m pip install -r requirements.txt
+cmake -S native/v8host --preset release
+cmake --build native/v8host/build/release --config Release
 .\scripts\install.ps1 -CheckOnly
 .\scripts\install.ps1 -CallerThread "<本机会话ID>" -WritableRoots "C:\Work"
 ```
 
 如果 PowerShell 执行策略阻止脚本，可按组织允许的方式使用进程级策略运行，不需要为此修改系统级设置。安装器用系统工具发现当前用户的 Appx 安装位置；不依赖源机器的 WindowsApps 路径。
 
-预检读取应用文件并验证三份兼容清单；不会附着、启动进程或改配置。已有其他目录的桥接器占用任务/端口时直接拒绝安装。不要绕过检查在同一用户下并行运行两份安装。
+预检读取应用文件并查找匹配的适配包；不会附着、启动进程或改配置。没有适配包的版本会给出警告但可以继续安装：装好后由控制台获取适配包或检查接口，通过之前不会附着。已有其他目录的桥接器占用任务/端口时直接拒绝安装。不要绕过检查在同一用户下并行运行两份安装。
 
 实际安装依次初始化本机策略和保护列表、启动 Codex HTTP 桥接、合并 MCP、可选安装 DeepSeek 插件、注册并启动守护。安装中途失败保留状态和备份，不会自动删除已有配置或重发不确定任务。按错误和日志修复后再继续。
 

@@ -1,8 +1,8 @@
 # npm 发布
 
-包名：`@neeetman/desktop-agent-bridge`，当前版本 0.8.1，MIT。无 scope 的同名包属于已有 npm 登记，不能作为本项目的新包名。scope 的实际发布权限由 npm 账户决定，与 GitHub 登录分别管理。
+包名：`@neeetman/desktop-agent-bridge`，MIT。无 scope 的同名包属于已有 npm 登记，不能作为本项目的新包名。scope 的实际发布权限由 npm 账户决定，与 GitHub 登录分别管理。
 
-0.8.0 已于 2026-11-01 公开发布并完成 registry 摘要和隔离安装核验，见 [发布记录](releases/v0.8.0.md)。0.8.1 的变更与验证范围见 [发布记录](releases/v0.8.1.md)；最终 registry 摘要和安装回执随对应 GitHub Release 发布。
+0.8.0 已于 2026-11-01 公开发布并完成 registry 摘要和隔离安装核验，见 [发布记录](releases/v0.8.0.md)。0.8.1 的变更与验证范围见 [发布记录](releases/v0.8.1.md)；0.9.0 见 [发布说明](releases/v0.9.0.md)；0.8.2 到 0.8.4 没有发布到 npm。最终 registry 摘要和安装回执随对应 GitHub Release 发布。
 
 发布使用维护者的 npm 身份。源码配置允许公开发布，提供 desktop-agent-bridge CLI，并用显式 files 清单排除 runtime、凭证、日志、测试、安装包摘录和 node_modules。安装本 npm 包不会自动修改 MCP/启动桌面应用；install 是明确的独立命令。
 
@@ -24,11 +24,10 @@ npm publish --access public --registry=https://registry.npmjs.org/
 
 ```powershell
 npm install -g @neeetman/desktop-agent-bridge
-python -m pip install frida==17.9.1
 desktop-agent-bridge doctor
 desktop-agent-bridge install -CallerThread "<本机已有Codex会话ID>" -WritableRoots "C:\Work"
 ```
 
-仍需 Windows、Node.js 24+、Python 3.11+（含 pythonw.exe）及已核验桌面端。CLI 使用实际安装包目录保存本机 runtime，因此不要在服务工作时直接卸载或覆盖全局包。升级前先完成活动任务，按 [迁移/维护说明](update-operations.md) 处理缓存 helper、服务及 worker。
+仍需 Windows、Node.js 24+、Python 3.11+（含 pythonw.exe）和两个桌面端，并在包目录里编译 `native/v8host`（见 README）。npm 安装没有 Git 仓库，不能从 GitHub 获取适配包。CLI 使用实际安装包目录保存本机 runtime，因此不要在服务工作时直接卸载或覆盖全局包。升级前先完成活动任务，按 [迁移/维护说明](update-operations.md) 处理缓存 helper、服务及 worker。
 
 CI 只执行离线测试，不配置自动 npm 发布，也不保存发布凭证。正式发布后核对 npm 版本和 tarball 摘要，不能把 npm pack 或 dry-run 当成已发布。

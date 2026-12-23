@@ -4,7 +4,7 @@ Desktop Agent Bridge is an independent, MIT-licensed open-source project. Issues
 
 ## Development environment
 
-Use Node.js 24+ and Python 3.11+. The offline tests do not require installed desktop applications or a live Frida attachment. To work on a Windows desktop adapter, install the exact application build listed in the compatibility catalog and the pinned dependencies in `requirements.txt`.
+Use Node.js 24+ and Python 3.11+. The offline tests do not require installed desktop applications or a live native attachment. To work on a Windows desktop adapter, build `native/v8host` as described in the README.
 
 Run from the repository root:
 
@@ -16,6 +16,36 @@ npm run check
 ```
 
 Keep source in the matching directory under `src/`, platform helpers under `scripts/`, and tests under `tests/node` or `tests/python`. Use `src/lib/paths.mjs` or `scripts/lib/bridge_paths.py` to resolve source files and machine-local runtime paths. Update `src/layout.json` when moving an executable helper or a logical adapter source.
+
+## Repository layout
+
+```text
+bin/                    Stable command-line entry point
+src/
+  core/                 HTTP tasks, contracts, signals, execution policy
+  adapters/             Codex, Claude, DeepSeek, and Antigravity native integrations
+  mcp/                  MCP clients, tool catalog, message/decision router
+  skills/               The desktop-bridge skill installed into each app
+  compat/               Build selection, helper identity, activation/recovery
+  supervisor/           Windows service supervision and recovery policy
+  cli/                  CLI commands
+  lib/                  Shared project/source path resolution
+  layout.json           Logical adapter names → physical source paths
+scripts/
+  *.ps1                 Windows installation and service commands
+  install/              Configuration and deployment helpers
+  runtime/              Native attachment and process helpers
+  maintenance/          State retention and archival
+  dev/                  Source verification and test runners
+  lib/                  Shared Python path resolution
+compat/                 Verified profiles, schemas, and baseline manifests
+tests/                  Offline Node and Python tests
+docs/                   Architecture, operations, and release guidance
+```
+
+`runtime/`, local credentials, logs, extracted application code, and installed dependencies are excluded from Git and npm. Logical adapter names remain stable so immutable compatibility packages can stay self-contained across repository moves.
+
+The pictures in the README are drawn from the real console page with invented data: `node scripts/dev/readme-shots.mjs`. Draw them again after a visible change to the console.
 
 ## Changes to native adapters
 

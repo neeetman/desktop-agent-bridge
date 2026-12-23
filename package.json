@@ -1,6 +1,6 @@
 {
   "name": "@neeetman/desktop-agent-bridge",
-  "version": "0.8.4",
+  "version": "0.9.0",
   "description": "Windows desktop agent messaging, replies, decisions and session control for Codex, Claude, DeepSeek Harness and Antigravity",
   "engines": {
     "node": ">=24"

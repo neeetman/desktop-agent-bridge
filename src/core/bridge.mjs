@@ -435,11 +435,11 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
         const data = await body(req);
         return json(res, 202, signals.receive(data, token, root));
       }
-      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, version: '0.8.4', backend: state.provider, transport: tools.transport ?? 'codex-desktop-native-pipe', callerThread: tools.callerThread });
+      if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, version: '0.9.0', backend: state.provider, transport: tools.transport ?? 'codex-desktop-native-pipe', callerThread: tools.callerThread });
       if (req.method === 'GET' && url.pathname === '/v1/compatibility') return json(res,200,await coordinator.doctor(state.provider==='claude'?'claude':'codex'));
       if (req.method === 'GET' && url.pathname === '/v1/capabilities') {
         const extra = tools.executionCapabilities ? tools.executionCapabilities() : {};
-        return json(res, 200, { version: '0.8.4', executionFields: ['projectId', ...tools.provider === 'deepseek' ? ['workspaceId'] : [], 'environment', 'target', 'model', 'effort',...tools.prepareExecution?['cwd']:[],'taskVersion',...extra.sandboxModes?['writableRoots','sandboxMode','approvalPolicy']:[]], effortValues: tools.effortValues ?? EFFORTS,effortAliases:{median:'medium'},models:tools.listModels?'/v1/models':null,cwdPolicy:tools.prepareExecution?'registered-project-or-verified-git-worktree':'native-project-only',...extra,callbackSecrets:'credentialsFile-only', wake: ['idle', 'notLoaded'], outbound: ['message', 'progress', 'finding', 'blocker', 'decision'], autoInjectCallback: true });
+        return json(res, 200, { version: '0.9.0', executionFields: ['projectId', ...tools.provider === 'deepseek' ? ['workspaceId'] : [], 'environment', 'target', 'model', 'effort',...tools.prepareExecution?['cwd']:[],'taskVersion',...extra.sandboxModes?['writableRoots','sandboxMode','approvalPolicy']:[]], effortValues: tools.effortValues ?? EFFORTS,effortAliases:{median:'medium'},models:tools.listModels?'/v1/models':null,cwdPolicy:tools.prepareExecution?'registered-project-or-verified-git-worktree':'native-project-only',...extra,callbackSecrets:'credentialsFile-only', wake: ['idle', 'notLoaded'], outbound: ['message', 'progress', 'finding', 'blocker', 'decision'], autoInjectCallback: true });
       }
       if (tools.provider === 'deepseek' && url.pathname === '/v1/workspaces') {
         if (req.method === 'GET') return json(res, 200, await tools.call('list_workspaces', {}));

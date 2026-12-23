@@ -2,7 +2,7 @@
 
 ## 使用独立仓库作为本机安装
 
-可以直接使用固定路径的源码 checkout，按 README 执行 `npm ci`、安装 Python 依赖，然后运行 `scripts/install.ps1`；不必先全局安装 npm 包。该目录必须保持固定，包含本机忽略的 runtime。正在运行时不要移动目录、切换源码版本或用另一份全局 npm 安装争抢端口。
+可以直接使用固定路径的源码 checkout，按 README 执行 `npm ci`、编译 `native/v8host`，然后运行 `scripts/install.ps1`；不必先全局安装 npm 包。该目录必须保持固定，包含本机忽略的 runtime。正在运行时不要移动目录、切换源码版本或用另一份全局 npm 安装争抢端口。
 
 同步修复到 Git 不等于迁移完成。旧 v0.7 的桌面进程内 helper 没有 v0.8 的安装身份及 binding；复制 runtime、改 MCP 路径或重启路由器都不能替代完整切换。若选择“完成当前工作后再切换”，当前服务继续运行，不自动安排重启或修改登录任务。
 

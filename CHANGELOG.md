@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 — 2026-12-23
 
+- Name chats of other machines on the board by their titles. The console asks each machine for its titles, asks for archived and older chats one by one, and keeps the titles it has seen in `runtime/console/titles.json`, so they also stay when an app is closed or a machine is offline.
+- Restyle the cards in 等你决定: the app and its state first, the question or command set apart, the chosen option highlighted, and the action that submits on the right.
+- Install on a machine whose Codex or Claude build has no adapter package yet. The installer refused such a build, although the console can fetch a package for it or check its interfaces; it now warns and goes on. Nothing attaches before that check passes.
+- Rewrite the README around what the bridge does, with pictures drawn from the real console page (`scripts/dev/readme-shots.mjs`), and move its details to `docs/`. The install steps now include building `native/v8host`.
 - Answer waiting chats from the console. A card in 等你决定 unfolds to the full question with every option, or the full command to approve, for Claude, Codex, Antigravity and DeepSeek Harness, on this machine and on other machines of the mesh. Answers go through each app's own interface. An approval is allow once or deny, submitted by a click on any machine of the mesh; the machine that owns the chat submits it only if the request still is the one that was shown. Agents have no tool for it. Claude and Codex load the new helper at their next restart, and until then show the chat without answering it.
 - Recognize Codex builds by the methods the bridge calls. Codex 26.1218 dropped an unused method of its manager registry, and the interface check took that for a missing registry. The check now also opens answering waiting chats, MCP reload, archiving, creating chats and changing permissions (full access included) on a new Codex build, which used to need a full validation; a build that passed the older check is checked once more by itself. On such a build no work is sent until Codex reads back the permissions that were asked for. Switching to a new package now lets short reads finish first; the console reads so often that the switch was nearly always put off.
 - Pack `answer-gate.cjs` with the Electron console (`pack:console`), which could not start without it.
@@ -50,10 +54,6 @@
 - Support the verified Claude 4.4212.0.0 Windows build and its session-manager worker PID contract.
 - Pass the MCP server name when reconnecting Claude and surface native reconnect failures.
 - Preserve registered builds and revocation flags when refreshing source revisions.
-
-
-## Unreleased
-
 - Exclude Claude CLI-local command records from model turns so delayed `/model` transcript entries cannot misidentify an accepted message as interrupted.
 - Rehash native files after ctime-only metadata updates and preserve the live helper binding when every byte still matches; file replacements and changed content still require restart.
 - Support the verified Codex 26.1027.6604.0 Windows package, including its renamed bootstrap chunk and conversation manager.

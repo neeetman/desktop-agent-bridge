@@ -4,8 +4,13 @@ The default project overview and contribution workflow are available in English.
 
 | Document | Language | Purpose |
 |---|---|---|
-| [Project README](../README.md) | English | Features, installation, supported builds, source layout |
+| [Project README](../README.md) | English | What it does, installation, risks |
 | [中文 README](../README.zh-CN.md) | Chinese | Chinese project overview and installation |
+| [Console](console.md) | English | Building it, the board, chats waiting for you, machines, icons |
+| [Delegation](delegation.md) | English | Letting an exact chat convey named decisions |
+| [Script callers](script-callers.md) | English | Scheduled scripts that start Claude tasks |
+| [Deleting messages](deleting-messages.md) | English | Previewing, pruning and what is kept |
+| [Unfamiliar desktop builds](unknown-builds.md) | English | Fetching packages, the interface check, validation |
 | [Contributing](../CONTRIBUTING.md) | English | Development, tests, compatibility evidence, releases |
 | [Architecture](architecture.md) | Chinese | Runtime components and HTTP/native boundaries |
 | [Peer MCP](peer-mcp.md) | Chinese | Messaging, receipts, decisions, permissions |
@@ -16,7 +21,7 @@ The default project overview and contribution workflow are available in English.
 | [Migration](migration.md) | Chinese | Moving a live installation between directories |
 | [Update operations](update-operations.md) | Chinese | Compatibility diagnosis, activation, rollback |
 | [Update design](update-resilience.md) | Chinese | Design and implementation phases |
-| [Console design](console-design.md) | Chinese | The collaboration space, where each feature lives, shared tokens and the planned Tauri shell |
+| [Console design](console-design.md) | Chinese | The collaboration space, where each feature lives, shared tokens and the Tauri shell |
 | [Multi-node relay](multi-node-relay.md) | Chinese | Draft protocol for cross-machine messaging, the public relay and the phone controller |
 | [P2P transport study](research/p2p-transport.md) | Chinese | Research: reducing reliance on the public relay (direct links, rendezvous, costs, phone constraints) |
 | [Native messaging study](research/native-messaging.md) | Chinese | Research: showing bridge messages as native cross-session message cards in Claude, Codex and Antigravity |
@@ -25,3 +30,4 @@ The default project overview and contribution workflow are available in English.
 | [npm releases](npm-release.md) | Chinese | Maintainer publication and npm installation |
 | [v0.8.0 release](releases/v0.8.0.md) | English | Published registry version and integrity |
 | [v0.8.1 release](releases/v0.8.1.md) | English | Repository layout, documentation, and release validation |
+| [v0.9.0 release](releases/v0.9.0.md) | English, Chinese | Release notes |
