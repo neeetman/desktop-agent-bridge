@@ -23,6 +23,8 @@ test('relay phase follows init, enroll, link and relay connection in order', () 
   const joined = {identity, config: {relayOrigin: 'https://gmhax.top:8443', meshId: 'm_1'}, now};
   assert.equal(view.summarizeRelay({...joined, nodes: {configured: false, nodes: []}}).phase, 'link_stopped');
   assert.equal(view.summarizeRelay({...joined, nodes: {configured: false, nodes: []}, heartbeat: {time: now - 5000}}).phase, 'link_starting');
+  const reported = view.summarizeRelay({...joined, nodes: {configured: true, connected: true, self: {nodeId: 'n_self', name: 'desk'}, nodes: [{nodeId: LAPTOP, name: 'lab', online: true, apps: {codex: {ok: true, running: false}, claude: {ok: true}}}]}, heartbeat: {time: now}});
+  assert.deepEqual(reported.nodes.find(node => node.nodeId === LAPTOP).apps, {codex: {ok: true, running: false}, claude: {ok: true}}, 'the board learns which apps are open there');
   assert.equal(view.summarizeRelay({...joined, nodesError: Error('HTTP 404'), heartbeat: {time: now - 120000}}).phase, 'link_stopped');
   assert.equal(view.summarizeRelay({...joined, nodes: nodesReply({connected: false})}).phase, 'offline');
   const live = view.summarizeRelay({...joined, nodes: nodesReply()});
@@ -282,4 +284,11 @@ test('other machines\' decisions, messages to check and waiting chats join the w
   assert.deepEqual([rows[1].protected, rows[1].question, rows[1].options], [true, null, []]);
   assert.deepEqual([rows[2].stage, rows[2].error], ['unknown', 'timeout']);
   assert.deepEqual([rows[3].app, rows[3].threadId, rows[3].awaiting.question], ['claude', 'local_c', '用哪个分支？']);
+});
+
+test('every module the console loads from outside src/console is packed with it', () => {
+  const pack = fs.readFileSync(path.join(consoleDir, '../../scripts/dev/pack-console.mjs'), 'utf8');
+  for (const name of fs.readdirSync(consoleDir).filter(name => name.endsWith('.cjs')))
+    for (const [, folder, file] of fs.readFileSync(path.join(consoleDir, name), 'utf8').matchAll(/require\("\.\.\/(\w+)\/([\w.-]+)"\)/g))
+      assert.ok(pack.includes(`"src", "${folder}", "${file}"`) && pack.includes(`"resources", "${folder}", "${file}"`), `${name} needs ${folder}/${file}`);
 });

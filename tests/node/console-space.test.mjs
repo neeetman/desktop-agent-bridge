@@ -204,6 +204,25 @@ test('another machine shows every app it reported, even with no traffic yet', ()
   assert.deepEqual(remote.cells.map(key => key.split('|')[1]).sort(), ['antigravity', 'claude', 'codex']);
 });
 
+test('an app that is not open has no cell, here or on another machine, and old messages do not bring it back', () => {
+  const nodes = [{ nodeId: NODE, name: 'laptop', online: true, apps: { claude: { ok: true, running: true }, codex: { ok: true, running: false }, deepseek: { ok: true } } }];
+  const rows = [row('m1', local('codex', 'c'), remote('claude', 'r'), 'acknowledged'), row('m2', local('claude', 'a'), remote('codex', 'r'), 'acknowledged'), row('m3', local('claude', 'a'), local('codex', 'c'), 'unknown')];
+  const apps = [{ id: 'codex', running: false }, { id: 'claude', running: true }, { id: 'deepseek', running: null }];
+  const build = input => Hive.build({ rows, apps, nodes, self: { nodeId: 'n_self', name: 'desk' }, since: '2026-12-19T00:00:00Z', titles: {}, ...input });
+  const model = build();
+  assert.deepEqual(model.machines.map(m => m.cells.map(key => key.split('|')[1])), [['claude', 'deepseek'], ['claude', 'deepseek']], 'an app whose state is not known stays');
+  assert.deepEqual(model.closed.map(c => c.key).sort(), [NODE + '|codex', '|codex'].sort());
+  assert.equal(model.links.length + model.seams.length + model.arcs.length, 0, 'no line ends at a closed app');
+  assert.ok(model.sessions.some(s => s.key === '|codex|c'), 'its chats are still listed');
+  assert.ok(Object.values(model.bounds).every(Number.isFinite));
+  const draw = (m, sel, k = 1) => View.render(m, { cam: { x: 0, y: 0, k }, w: 900, h: 500, sel, icons: {}, apps: {}, motion: false, title: () => '' }).markup;
+  assert.doesNotMatch(draw(model), /codex/);
+  assert.doesNotMatch(draw(build({ rows: [] }), { type: 'cell', key: '|codex' }), / dim"/, 'selecting a closed app without traffic dims nothing');
+  const none = build({ apps: apps.map(app => ({ ...app, running: false })), nodes: [] });
+  assert.deepEqual(none.machines[0].cells, ['|'], 'a machine with nothing open keeps its place');
+  assert.match(draw(none, null, 0.4), /没有打开的应用/);
+});
+
 test('a chat that waits for its person shows its question, unfolds to every option, and sends the chosen answer', async () => {
   const waiting = [
     {app: 'claude', threadId: 'local_bbbb2222-y', title: '发布检查', updatedAt: Date.now(), awaiting: {kind: 'input', question: '要合并到 main 吗？', options: ['合并', '先不合']}},

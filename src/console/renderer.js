@@ -160,6 +160,13 @@ function appIds() {
   const ids = new Set([...Object.keys(snap.apps ?? {}), "deepseek", ...Object.keys(snap.supervisor?.apps ?? {})]);
   return [...ids].sort((a, b) => (ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b));
 }
+// Whether the desktop app is open here: true, false, or null while nothing has looked yet.
+function appRunning(id) {
+  const snap = state.snapshot, row = snap?.apps?.[id], sup = snap?.supervisor?.apps?.[id];
+  if (probeGated(id)) return !!row.hub;
+  if (!row && !sup) return null;
+  return !!(row?.runningBuild?.pid || sup?.pid);
+}
 function capabilityStates(id) {
   const snap = state.snapshot ?? {}, row = snap.apps?.[id] ?? {}, cert = snap.certifications?.[id];
   const granted = new Set(row.capabilities ?? []), tripped = Object.keys(row.circuits ?? {});
@@ -409,7 +416,7 @@ function hiveSize() {
 }
 function buildHive() {
   if (!Hive) return null;
-  const apps = appIds().map((id) => ({ id }));
+  const apps = appIds().map((id) => ({ id, running: appRunning(id) }));
   const key = JSON.stringify([state.rows.length, state.rows[0]?.id, state.rows.map((r) => r.stage + (r.review ? 1 : 0)).join(""), apps, state.relay?.nodes, state.relay?.self, Object.keys(state.titles).length, todayStart(), dayAgo()]);
   if (key !== hiveKey || !hiveModel) {
     hiveKey = key;
@@ -424,6 +431,7 @@ function camera(model, size) {
 function cellInfo(model) {
   const info = {};
   for (const cell of model.cells) {
+    if (!cell.app) { info[cell.key] = { on: cell.node ? !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online : true, label: (cell.node ? nodeName(cell.node) : "本机") + "，没有打开的应用" }; continue; }
     if (cell.node) { info[cell.key] = { on: !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online, label: cellName(cell.key) + "，" + (cell.today || cell.total) + " 条往来" }; continue; }
     const d = diagnose(cell.app), off = d.tone === "idle" && /未运行|没有运行|未启动/.test(d.label);
     info[cell.key] = { on: !off, attention: ["warn", "bad"].includes(d.tone), label: appName(cell.app) + "，本机，" + d.label + (cell.issue ? "，" + cell.issue + " 条需检查" : "") };
@@ -1291,11 +1299,12 @@ function sessionState(s) {
   return s.issue ? ["需检查", "var(--bad)"] : s.pending ? [s.pending + " 条在途", "var(--honey-ink)"] : s.unread ? [s.unread + " 条未读", "var(--ink)"] : ["空闲", "var(--sub)"];
 }
 function inspectCell(key) {
-  const model = buildHive(), cell = model?.cells.find((c) => c.key === key);
+  const model = buildHive(), cell = [...(model?.cells ?? []), ...(model?.closed ?? [])].find((c) => c.key === key);
   if (!cell) return inspHead("应用", "已不在蜂巢盘上");
+  if (!cell.app) return inspectMachine(cell.node);
   const icons = boardIcons(), remote = !!cell.node, node = remote ? state.relay?.nodes?.find((n) => n.nodeId === cell.node) : null;
   const d = remote ? null : diagnose(cell.app);
-  const status = remote ? badge(node?.online ? "remote" : "idle", node?.online ? "在线" : "离线") : badge(d.tone, d.label);
+  const status = remote ? badge(node?.online && node.apps?.[cell.app]?.running !== false ? "remote" : "idle", !node?.online ? "离线" : node.apps?.[cell.app]?.running === false ? "未打开" : "在线") : badge(d.tone, d.label);
   const sessions = cell.sessions.slice(0, 40).map((s) => { const [label, ink] = sessionState(s);
     return '<button class="session-row" data-session="' + esc(s.key) + '"><span class="session-text"><b>' + esc(s.title || shortId(s.threadId)) + '</b><small class="mono">' + esc(shortId(s.threadId)) + '</small></span>' +
       '<span class="session-side"><span style="color:' + ink + '">' + esc(label) + "</span><small>" + s.total + " 条</small></span></button>"; }).join("");
@@ -1336,7 +1345,7 @@ function inspectMachine(id) {
   return inspHead("其他机器", esc(m.name), badge(m.online ? "remote" : "idle", m.unknown ? "不在名册" : m.online ? "在线" : "离线")) +
     '<div class="command"><code title="' + esc(id) + '">' + esc(id) + '</code><button class="icon-button" data-copy-text="' + esc(id) + '" title="复制节点 ID" aria-label="复制节点 ID">' + icon("copy") + "</button></div>" +
     '<p class="muted small">' + (!state.relay?.exposure?.restrictNodes && !m.unknown ? "它可以访问本机的全部会话，受保护的除外。" : rules.length ? "清单里有 " + rules.length + " 条规则允许它访问本机会话。" : "清单没有向它开放任何本机会话。") + "</p>" +
-    (cells ? '<div class="pairs">' + cells + "</div>" : '<p class="empty">还没有和它的应用往来过。</p>') +
+    (cells ? '<div class="pairs">' + cells + "</div>" : '<p class="empty">它现在没有打开的应用。</p>') +
     '<div class="detail-actions"><button class="secondary" data-page="relay">多机与会话共享</button></div>';
 }
 function inspectOverview() {

@@ -24,7 +24,8 @@
     else if (sel.type === "link") { const l = model.links.find((x) => x.id === sel.id); for (const id of l?.pairs ?? []) { const p = pairOf(id); keep.add(p.a); keep.add(p.b); } }
     else if (sel.type === "machine") { for (const c of model.cells) if (c.machine === sel.id) keep.add(c.key); }
     else return null;
-    return keep;
+    // A selection with nothing on the board (a closed app) dims nothing.
+    return model.cells.some((c) => keep.has(c.key)) ? keep : null;
   }
 
   function render(model, opts) {
@@ -68,7 +69,7 @@
 
     if (level === "far") {
       for (const m of model.machines) {
-        const fs = 15 * ls, fs2 = 12.5 * ls, rad = R * 1.9, stat = m.cells.length + " 个应用 · " + m.busy + " 个在忙";
+        const fs = 15 * ls, fs2 = 12.5 * ls, rad = R * 1.9, open = m.cells.filter((key) => !key.endsWith("|")).length, stat = open ? open + " 个应用 · " + m.busy + " 个在忙" : "没有打开的应用";
         out.push('<g class="hub' + (m.online ? "" : " off") + (lit(m.cells[0]) || !keep ? "" : " dim") + '" data-machine="' + esc(m.id) + '" role="button" tabindex="0" aria-label="' + esc(m.name + "，" + stat) + '">' +
           '<path class="shadow" d="' + Hive.hexPath({ x: m.x, y: m.y + 8 }, rad - 4) + '"/><path class="body" d="' + Hive.hexPath(m, rad) + '"/>' +
           '<text x="' + m.x + '" y="' + r1(m.y - fs * 0.4) + '" text-anchor="middle" class="name" font-size="' + r1(fs) + '">' + esc(m.name) + '</text>' +

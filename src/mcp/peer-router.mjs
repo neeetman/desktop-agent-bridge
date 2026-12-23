@@ -18,6 +18,7 @@ import {CallbackForwarder} from './callback-forwarder.mjs';
 import {SCRIPT_ROUTE,scriptCreateTask} from './script-callers.mjs';
 import {skillGuide,skillLookup} from './bridge-skill.mjs';
 import {RemotePeers} from './remote-peers.mjs';
+import {openApps} from './open-apps.mjs';
 
 // Several plain messages or replies from one chat to another within a few seconds reach the
 // recipient as one native input, so it wakes once (see docs/peer-delivery.md). The first of a
@@ -882,6 +883,7 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   try {
   const router = new PeerRouter({ directory, backendRequest, healthOptions, delegationPath, storeOptions });
+  if (!backendRequest) router.remote.openApps = openApps;
   const handleRequest = async (request, response) => {
     // A response never runs ahead of the state it reports: if anything changed while
     // the request was handled, answer once that change is on disk (as the old

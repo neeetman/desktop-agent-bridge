@@ -49,7 +49,7 @@ function summarizeRelay({ config = null, identity = null, heartbeat = null, node
     .filter((node) => nodeId(node?.nodeId) && node.nodeId !== self?.nodeId)
     .map((node) => ({ nodeId: node.nodeId, name: text(node.name, 80) ?? node.nodeId, online: node.online === true,
       // Apps the machine reported (names from a fixed set, health as a boolean) and its clock offset.
-      ...(node.apps && typeof node.apps === "object" ? { apps: Object.fromEntries(Object.entries(node.apps).filter(([app]) => KNOWN_APPS.includes(app)).map(([app, row]) => [app, { ok: row?.ok === true }])) } : {}),
+      ...(node.apps && typeof node.apps === "object" ? { apps: Object.fromEntries(Object.entries(node.apps).filter(([app]) => KNOWN_APPS.includes(app)).map(([app, row]) => [app, { ok: row?.ok === true, ...(typeof row?.running === "boolean" ? { running: row.running } : {}) }])) } : {}),
       ...(Number.isFinite(node.clockOffsetMs) ? { clockOffsetMs: Math.round(node.clockOffsetMs) } : {}) }))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
   return {

@@ -105,6 +105,7 @@
     "node-store.mjs": "src/relay/node-store.mjs",
     "relay-link.mjs": "src/relay/relay-link.mjs",
     "remote-peers.mjs": "src/mcp/remote-peers.mjs",
+    "open-apps.mjs": "src/mcp/open-apps.mjs",
     "router-state-store.mjs": "src/mcp/router-state-store.mjs",
     "relay-sidecar.mjs": "scripts/dev/relay-sidecar.mjs",
     "relay-view.cjs": "src/console/relay-view.cjs",

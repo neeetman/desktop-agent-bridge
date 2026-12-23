@@ -70,12 +70,14 @@ export function boundedTurns(turns, { turnLimit = READ_LIMITS.defaultTurns, limi
 const error = (status, code, message) => Object.assign(new Error(message), { status, code, dispatchNotStarted: true, dispatchStage: 'notStarted' });
 const sameThread = (a, b) => a.app === b.app && a.threadId === b.threadId;
 
-const APPS_REFRESH_MS = 5 * 60 * 1000;
+const APPS_REFRESH_MS = 2 * 60 * 1000;
 export class RemotePeers {
   // Reading a long, active native chat can take tens of seconds on the other machine; both waits stay under
   // the MCP client's 65 s router timeout. Tests pass a short queryTimeoutMs.
-  constructor(router, { relayDirectory, queryTimeoutMs } = {}) {
+  constructor(router, { relayDirectory, queryTimeoutMs, openApps } = {}) {
     this.router = router; this.queryTimeoutMs = queryTimeoutMs;
+    // Tells which desktop apps are open here; the router service sets it (open-apps.mjs).
+    this.openApps = openApps ?? (async () => ({}));
     this.relayDirectory = relayDirectory ?? path.resolve(router.directory, '..', 'relay');
     router.state.relay ??= {};
     this.state = router.state.relay; this.state.items ??= {}; this.state.seen ??= {};
@@ -241,7 +243,7 @@ export class RemotePeers {
         }
         case 'state.get': {
           if (level === 'owner' || level === 'watch') await this.refreshWaiting();
-          result = this.stateSummary({ level: level ?? 'peer' }); break;
+          result = this.stateSummary({ level: level ?? 'peer', open: await this.openApps().catch(() => ({})) }); break;
         }
         case 'waiting.read': case 'waiting.answer':
           if (isController) throw error(403, 'NOT_A_NODE', 'only machines of the mesh may ask for this');
@@ -374,7 +376,7 @@ export class RemotePeers {
     return this.waitingLoad;
   }
 
-  stateSummary({ level = 'owner' } = {}) {
+  stateSummary({ level = 'owner', open = {} } = {}) {
     const node = { name: this.state.status?.self?.name ?? null, protocol: 2 };
     if (level === 'none') return { node, access: 'none' };
     const router = this.router, protectedIds = new Set(this.protectedIds()), limit = STATE_LIMITS.maxItems;
@@ -393,7 +395,8 @@ export class RemotePeers {
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
       .map(row => ({ id: row.id, from: row.from, to: row.to, askedAt: row.createdAt,
         ...(hidden(row.to) || hidden(row.from) ? { protected: true } : { question: String(row.question).slice(0, STATE_LIMITS.maxQuestionChars), options: row.options, recommendation: row.recommendation ?? null }) }));
-    const health = Object.fromEntries(Object.entries(router.state.health ?? {}).filter(([, row]) => row && typeof row === 'object').map(([app, row]) => [app, { ok: row.ok === true, checkedAt: row.checkedAt ?? null, code: row.code ?? null }]));
+    const health = Object.fromEntries(Object.entries(router.state.health ?? {}).filter(([, row]) => row && typeof row === 'object').map(([app, row]) => [app, { ok: row.ok === true, checkedAt: row.checkedAt ?? null, code: row.code ?? null,
+      ...(typeof open[app] === 'boolean' ? { running: open[app] } : {}) }]));
     const outgoing = Object.values(this.state.items).filter(item => ['pending', 'sealed'].includes(item.status)).length;
     const relay = { connected: this.state.status?.connected === true, pendingOut: outgoing, paused: this.state.paused === true };
     if (level !== 'owner' && level !== 'watch') return { node, access: level, health: { apps: health }, queue: { counts }, decisions: [], tasks: [], relay };
@@ -643,7 +646,7 @@ export class RemotePeers {
       this.ask(node.nodeId, { what: 'state' }).then(({ body }) => {
         const apps = body?.health?.apps;
         if (!apps || typeof apps !== 'object') return;
-        this.state.peerApps[node.nodeId] = { apps: Object.fromEntries(Object.entries(apps).map(([app, row]) => [app, { ok: row?.ok === true }])), at: new Date().toISOString() };
+        this.state.peerApps[node.nodeId] = { apps: Object.fromEntries(Object.entries(apps).map(([app, row]) => [app, { ok: row?.ok === true, ...(typeof row?.running === 'boolean' ? { running: row.running } : {}) }])), at: new Date().toISOString() };
         this.router.save();
       }).catch(() => {});
     }

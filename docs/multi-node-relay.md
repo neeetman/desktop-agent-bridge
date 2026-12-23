@@ -578,6 +578,7 @@ sha256({"purpose":"dab.command/1","meshId","controllerId","action","target","par
 ```
 
 - 内层的 `seq` 必须等于外层的 `seq`，否则丢弃。
+- `state.get` 的回答里，`health.apps.<应用>.running` 表示桌面应用现在是否打开（桥接服务在应用关闭后仍会正常应答，`ok` 不能说明这一点）。拿不准时不写这个字段；定期发布的状态槽里没有它。各机器每 2 分钟互相问一次，控制台的蜂巢不显示 `running` 为 `false` 的应用。
 - 列表最多 50 项，字符串截断后整份不超过 64 KiB；被截断时在相应位置写 `truncated: true`。
 - 受保护会话只出现状态和 ID，不出现问题或消息正文；在 `waiting` 里只有 `app`、`threadId`、`kind`、`protected: true` 和 `at`。
 - `waiting` 是本机各应用里在等人作答或审批的会话（`kind` 为 `input` 或 `approval`），只在 `watch` 与 `owner` 级别出现。节点最多每 20 秒重新列一次各应用的会话。

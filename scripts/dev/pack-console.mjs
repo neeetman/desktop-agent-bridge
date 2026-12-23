@@ -22,6 +22,8 @@ try {
   await rename(path.join(staging, "electron.exe"), path.join(staging, executable));
   const app = path.join(staging, "resources", "app");
   await cp(path.join(root, "src", "console"), app, { recursive: true });
+  // The one source outside src/console that the app loads (answers.cjs), kept at the same relative path.
+  await cp(path.join(root, "src", "core", "answer-gate.cjs"), path.join(staging, "resources", "core", "answer-gate.cjs"));
   await writeFile(path.join(app, "package.json"), JSON.stringify({
     name: "desktop-agent-bridge-console",
     productName: "Desktop Agent Bridge",

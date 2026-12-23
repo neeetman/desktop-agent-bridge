@@ -72,6 +72,26 @@ test('a remote command that does not mention restrictNodes keeps the restriction
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('a machine says which of its apps are open, and the other machines keep that', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { RemotePeers } = await import('../../src/mcp/remote-peers.mjs');
+  const { openApps } = await import('../../src/mcp/open-apps.mjs');
+  const now = Date.now(), supervisor = (lastTickAt) => () => ({ lastTickAt, apps: { codex: { pid: null }, claude: { pid: 7 } } });
+  assert.deepEqual(await openApps({ now, supervisor: supervisor(now - 2000), hub: async () => ({ hub: null }) }), { codex: false, claude: true, antigravity: false });
+  assert.deepEqual(await openApps({ now, supervisor: supervisor(now - 600000), hub: async () => { throw Error('x'); } }), {}, 'a stopped supervisor says nothing');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-open-')), B = 'n_' + 'b'.repeat(26);
+  try {
+    const router = { directory, state: { health: { codex: { ok: true }, claude: { ok: true }, deepseek: { ok: true } }, messages: {}, decisions: {}, jobs: {} }, save() {}, commitQueue() {} };
+    const peers = new RemotePeers(router, { relayDirectory: directory });
+    const summary = peers.stateSummary({ level: 'peer', open: { codex: false, claude: true } });
+    assert.deepEqual(Object.values(summary.health.apps).map(row => row.running), [false, true, undefined]);
+    peers.ask = async () => ({ body: summary });
+    peers.state.status = { self: { nodeId: 'n_' + 'a'.repeat(26) }, nodes: [{ nodeId: B, name: 'b', online: true, features: ['rpc'] }] };
+    peers.refreshPeerApps(now); await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(peers.nodes().nodes[0].apps, { codex: { ok: true, running: false }, claude: { ok: true, running: true }, deepseek: { ok: true } });
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('requests survive ordinary clock drift; a really expired one gets an EXPIRED answer and the clock offset shows', async () => {
   const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
   const { RemotePeers } = await import('../../src/mcp/remote-peers.mjs');

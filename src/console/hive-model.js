@@ -56,6 +56,11 @@
     const localApps = input.apps ?? [];
     const nodes = input.nodes ?? [], selfId = input.self?.nodeId ?? "";
 
+    // An app that is known to be closed has no cell, also when old messages name it. Unknown is not closed:
+    // a machine with an older bridge does not say, and its apps stay.
+    const closed = new Set(localApps.filter((app) => app.running === false).map((app) => "|" + app.id));
+    for (const node of nodes) if (node?.nodeId && node.nodeId !== selfId) for (const [app, row] of Object.entries(node.apps ?? {})) if (row?.running === false) closed.add(node.nodeId + "|" + app);
+
     // 1. Count traffic per cell, per session and per pair of cells.
     const cells = new Map(), sessions = new Map(), pairs = new Map();
     const stat = () => ({ total: 0, today: 0, pending: 0, unread: 0, issue: 0, last: "" });
@@ -116,7 +121,7 @@
     }
     const occupied = [], grid = new Map();
     const rank = (id) => { const i = ORDER.indexOf(id); return i < 0 ? 99 : i; };
-    const appsOf = (machine) => [...new Set([...cells.values()].filter((cell) => cell.node === machine.id).map((cell) => cell.app))].sort((p, q) => rank(p) - rank(q) || p.localeCompare(q));
+    const appsOf = (machine) => [...new Set([...cells.values()].filter((cell) => cell.node === machine.id && !closed.has(cell.key)).map((cell) => cell.app))].sort((p, q) => rank(p) - rank(q) || p.localeCompare(q));
     for (const machine of machines) {
       const apps = appsOf(machine), need = Math.max(1, apps.length);
       let origin = [0, 0];
@@ -211,9 +216,11 @@
     for (const link of links) for (const [q, r] of link.through) outline.set(cellId(q, r), [q, r]);
     const zone = [...outline.values()].map(([q, r]) => { const c = center(q, r); return { x: round(c.x), y: round(c.y) }; });
 
-    const xs = [...cells.values()].flatMap((c) => [c.x - R, c.x + R]), ys = [...cells.values()].flatMap((c) => [c.y - R, c.y + R + 40]);
+    const all = [...cells.values()], shown = all.filter((c) => c.x !== undefined);
+    const xs = shown.flatMap((c) => [c.x - R, c.x + R]), ys = shown.flatMap((c) => [c.y - R, c.y + R + 40]);
     const bounds = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
-    return { R, cells: [...cells.values()].filter((c) => c.x !== undefined), machines, pairs: pairList, sessions: [...sessions.values()], seams, arcs, links, zone, bounds };
+    // closed: apps left off the board, for the cards that still list their chats and messages.
+    return { R, cells: shown, closed: all.filter((c) => c.x === undefined), machines, pairs: pairList, sessions: [...sessions.values()], seams, arcs, links, zone, bounds };
   }
 
   // Camera: a centre in world units and a zoom k (screen px per world unit).
