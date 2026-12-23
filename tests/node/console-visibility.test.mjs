@@ -12,3 +12,10 @@ test('the console refreshes every status source when its window is shown again',
   for (const call of ['queue()', 'maintenanceStatus()', 'loadRelay()', 'renderNav()', 'desktops()']) assert.ok(handler[1].includes(call), `refreshes ${call}`);
   assert.match(handler[1], /if \(!locked\(\)\) desktops\(\);/, 'desktop status stays locked during maintenance');
 });
+
+// Each queue poll fetches and compares the whole queue; a hidden page has nothing to redraw.
+test('the console does not poll the message queue while its window is hidden', () => {
+  const source = fs.readFileSync(sourcePath(PROJECT_ROOT, 'src/console/renderer.js'), 'utf8');
+  assert.doesNotMatch(source, /setInterval\(queue,/);
+  assert.match(source, /setInterval\(\(\) => \{ if \(!document\.hidden\) void queue\(\); \}, 3000\);/);
+});
