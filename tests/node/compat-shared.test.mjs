@@ -165,8 +165,10 @@ test('a build stuck at reading is probed again once, and a deferred switch is re
     fallback:async()=>{probes++;return {profileId:'claude-api',capabilities:['read','send']};},
     activate:async(app,id)=>{activations.push(id);if(blocked)throw Error('{"error":"Protected chats block helper replacement","code":"REFRESH_DEFERRED_PROTECTED"}');},
     notify:title=>notes.push(title),save:()=>{},now:()=>now,certifying:false};
-  const key='claude:'+'e'.repeat(16),prefs={fetches:{[key]:{notified:true,fallback:{status:'failed',error:'old probe'}}}};
+  const key='claude:'+'e'.repeat(16),prefs={fetches:{[key]:{nextAt:now+20*60000,notified:true,fallback:{status:'failed',error:'old probe'}}}};
+  // The old record's half-hour wait does not hold back the first interface check; the new record's does.
   await fetchUnknownBuilds(prefs,deps);assert.equal(probes,1);assert.equal(prefs.fetches[key].fallback.status,'waiting');
+  now+=60000;await fetchUnknownBuilds(prefs,deps);assert.equal(activations.length,1);
   now+=31*60000;blocked=false;await fetchUnknownBuilds(prefs,deps);
   assert.equal(probes,1);assert.deepEqual(activations,['claude-api','claude-api']);assert.equal(prefs.fetches[key].fallback.status,'attached');
   now+=31*60000;await fetchUnknownBuilds(prefs,deps);assert.equal(activations.length,2);

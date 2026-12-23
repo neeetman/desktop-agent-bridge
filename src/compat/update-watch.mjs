@@ -153,7 +153,9 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
     const unsupported = row?.code === "BUILD_UNSUPPORTED";
     if (!(unsupported || provisional(row)) || !hashes?.asarSha256) continue;
     const key = app + ":" + hashes.asarSha256.slice(0, 16), previous = prefs.fetches[key];
-    if (previous?.done || (previous && now < (previous.nextAt ?? 0))) continue;
+    // A record left by the older probe has never had its interfaces checked: do that now, not at its next look.
+    const unchecked = previous && (unsupported || readOnly(row)) && deps.fallback && !previous.fallback?.interfaces;
+    if (previous?.done || (previous && !unchecked && now < (previous.nextAt ?? 0))) continue;
     const name = app === "codex" ? "Codex" : app === "claude" ? "Claude" : app;
     const record = { at: new Date(now).toISOString(), nextAt: now + policy.retryAfterMs };
     let result;

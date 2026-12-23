@@ -425,8 +425,15 @@ handlers["desktops"] = async () => {
   ]);
   const certifications = Object.fromEntries(await Promise.all(Object.entries(result.apps)
     .map(async ([name, row]) => [name, await certification(row.profileId)])));
+  // What the interface check found for each running build, so the card can say so.
+  const fetches = (await optionalJson("runtime/candidates/console-watch.json"))?.fetches ?? {};
+  const interfaceChecks = Object.fromEntries(Object.entries(result.apps).map(([name, row]) => {
+    const found = fetches[name + ":" + (row?.runningBuild?.hashes?.asarSha256 ?? "").slice(0, 16)]?.fallback;
+    return [name, found?.interfaces ? { status: found.status ?? null, sends: found.sends === true, error: found.error ?? null } : null];
+  }));
   lastSnapshot = {
     apps: result.apps,
+    interfaceChecks,
     monitors: {codex: monitorRow(codexMonitor), claude: monitorRow(claudeMonitor)},
     certifications,
     supervisor,

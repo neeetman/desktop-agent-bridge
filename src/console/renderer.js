@@ -260,9 +260,19 @@ function diagnose(id) {
   if (fresh(health) && !["healthy", "stale"].includes(health.status)) return healthIssue(id, health, steps);
   // Attached through the closest validated adapter: only reads were checked.
   if ((row.capabilities ?? []).length === 1 && row.capabilities[0] === "read") {
-    return { tone: "warn", label: "只读附着", steps, issue: { tone: "warn", title: "这个版本的接口没有全部通过检查，只开了读取",
-      lines: ["沿用最接近版本的适配代码附着，目前只确认了读取。发送、创建会话和权限切换暂停。"],
-      next: "控制台会检查一次运行中的接口，全部可用就在空闲时开放收发；同时每 30 分钟从 GitHub 查找适配包。也可以现在验收。", actions: [{ label: "从 GitHub 获取", kind: "fetch" }, goCertify] } };
+    const check = snap.interfaceChecks?.[id];
+    const [title, next] = !check?.status
+      ? ["正在使用只读适配包，还没检查这个版本的接口", "控制台会自动检查运行中的接口，全部可用就开放收发。"]
+      : check.sends && check.status !== "failed"
+      ? ["接口检查已通过，等待切换到可收发", "受保护或正在忙的会话会推迟切换，控制台每 30 分钟重试；重启 " + m.name + " 后会直接使用新的适配包。"]
+      : check.sends
+      ? ["接口检查已通过，但切换失败", check.error || "重启 " + m.name + " 后会重新选择适配包。"]
+      : check.status === "failed"
+      ? ["接口检查没有完成，只开了读取", check.error || "可以现在验收。"]
+      : ["这个版本缺少部分接口，只开了读取", "控制台每 30 分钟从 GitHub 查找适配包。也可以现在验收。"];
+    return { tone: "warn", label: "只读附着", steps, issue: { tone: "warn", title,
+      lines: ["目前只能读取。发送、创建会话和权限切换暂停。"],
+      next, actions: [{ label: "从 GitHub 获取", kind: "fetch" }, goCertify] } };
   }
   return { tone: "ok", label: "已附着", steps, issue: null };
 }
