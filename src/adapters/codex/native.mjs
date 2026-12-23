@@ -97,7 +97,9 @@ export class PipeRpc extends EventEmitter {
     this.emit('notification', message);
   }
   async request(method, params = {}, timeoutMs = 30000, extra = {}) {
-    await this.connect();
+    // Without a connection nothing was sent, so the caller may keep the request queued.
+    try { await this.connect(); }
+    catch (error) { throw Object.assign(new Error(`Codex's tool pipe is not reachable yet (${error.message}); nothing was sent`), { code: 'APP_NOT_RUNNING', status: 503, dispatchNotStarted: true }); }
     const id = crypto.randomUUID();
     const message = this.mode === 'ipc'
       ? { type: 'request', requestId: id, sourceClientId: this.clientId ?? 'initializing-client', method, params, version: 0, timeoutMs, ...extra }

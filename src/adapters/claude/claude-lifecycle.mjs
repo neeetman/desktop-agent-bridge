@@ -6,7 +6,7 @@ import path from 'node:path';
 import {withCapability,compatError} from '../../compat/compatibility.mjs';
 export async function lifecycle(method, options={}) {
   if(method==='status')return lifecycleWire(method,options);
-  if(method==='peer')return withCapability('claude','peerSend',selection=>lifecycleWire(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}}));
+  if(method==='peer')return withCapability('claude','peerSend',selection=>deliver(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}}));
   const capability=method==='native'?['start','sendMessage','setModel','setEffort','warmSession','updateSession','mcpReconnect','stop'].includes(options.payload?.nativeMethod)?'send':'read':'identity';
   return withCapability('claude',capability,selection=>{
     if(selection.profile.evidence.stage==='messaging-verified' && capability==='send' && options.payload.nativeMethod!=='sendMessage')
@@ -15,7 +15,7 @@ export async function lifecycle(method, options={}) {
       const required={start:'create',sendMessage:'send',mcpReconnect:'mcp'}[options.payload.nativeMethod];
       if(!required||!selection.profile.capabilities.includes(required)||(required==='mcp'&&options.payload.args?.[1]!=='desktop-bridge'))throw compatError('CAPABILITY_UNSUPPORTED','Native operation was not certified for this build');
     }
-    return lifecycleWire(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}});
+    return deliver(method,{...options,payload:{...options.payload,binding:selection.binding,expiresAt:Date.now()+60000}});
   });
 }
 // The desktop runs, but its page crashed or is not open. Electron raises this before it
@@ -25,14 +25,23 @@ export function lifecycleError(result) {
   if (!result.dispatchNotStarted && PAGE_GONE.test(result.error)) return Object.assign(new Error(`Claude's window has no working page (${result.error}); reopen or restart Claude`), { code: 'APP_WINDOW_UNAVAILABLE', status: 503, dispatchNotStarted: true });
   return Object.assign(new Error(result.error),{code:result.code,status:result.status,...result.dispatchNotStarted?{dispatchNotStarted:true}:{}});
 }
+// While the desktop starts, its helper is not listening yet. A request that never connected
+// was never sent, so the caller may keep it queued; a later break leaves the outcome open.
+export async function deliver(method,options){
+  try{return await lifecycleWire(method,options);}
+  catch(error){
+    if(!error.neverConnected)throw error;
+    throw Object.assign(new Error(`Claude's bridge helper is not reachable yet (${error.message}); nothing was sent`),{code:'APP_NOT_RUNNING',status:503,dispatchNotStarted:true});
+  }
+}
 export function lifecycleWire(method, { pipe = '\\\\.\\pipe\\claude-gui-bridge-control', connectionFile = fileURLToPath(projectURL("runtime/claude-relay/connection.json")), payload = {} } = {}) {
   const { token } = JSON.parse(fs.readFileSync(connectionFile, 'utf8'));
   return new Promise((resolve, reject) => {
-    const socket = net.connect(pipe); let data = '';
+    const socket = net.connect(pipe); let data = '', connected = false;
     socket.setTimeout(['native','peer'].includes(method)?65000:5000, () => socket.destroy(new Error('Claude lifecycle timeout; operation outcome may be unknown')));
-    socket.on('error', reject);
+    socket.on('error', error => reject(connected ? error : Object.assign(error, { neverConnected: true })));
     socket.on('close', () => reject(new Error('Claude lifecycle pipe closed; operation outcome may be unknown')));
-    socket.on('connect', () => socket.write(JSON.stringify({ ...payload, token, method }) + '\n'));
+    socket.on('connect', () => { connected = true; socket.write(JSON.stringify({ ...payload, token, method }) + '\n'); });
     socket.on('data', chunk => {
       data += chunk.toString('utf8');
       if (data.length > (['native','peer'].includes(method)?8*1024*1024:65536)) return socket.destroy(new Error('Lifecycle response too large'));
