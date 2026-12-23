@@ -128,7 +128,7 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
   return { action: "activated", attempt };
 }
 
-export const FETCH_POLICY = Object.freeze({ retryAfterMs: 30 * 60000, pruneEveryMs: 24 * 3600000 });
+export const FETCH_POLICY = Object.freeze({ retryAfterMs: 30 * 60000, switchRetryMs: 2 * 60000, pruneEveryMs: 24 * 3600000 });
 
 export function pruneDue(prefs, now, policy = FETCH_POLICY) {
   return !prefs.prunedAt || now - Date.parse(prefs.prunedAt) >= policy.pruneEveryMs;
@@ -152,7 +152,19 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
     const hashes = row?.runningBuild?.hashes;
     const unsupported = row?.code === "BUILD_UNSUPPORTED";
     if (!(unsupported || provisional(row)) || !hashes?.asarSha256) continue;
-    const key = app + ":" + hashes.asarSha256.slice(0, 16), previous = prefs.fetches[key];
+    const key = app + ":" + hashes.asarSha256.slice(0, 16);
+    let previous = prefs.fetches[key];
+    // A fuller package for this build is already here (it came with a bridge update, say): switch to
+    // that one, rather than probe for a lesser one. Tried again while the desktop is busy.
+    if (row.fullerProfile && !(previous?.local?.profileId === row.fullerProfile && previous.local.status === "failed")) {
+      if (previous?.local?.profileId === row.fullerProfile && now < (previous.local.nextAt ?? 0)) continue;
+      const local = { profileId: row.fullerProfile, nextAt: now + policy.switchRetryMs };
+      try { await (deps.activateIfIdle ?? deps.activate)(app, row.fullerProfile); local.status = "attached"; }
+      catch (e) { local.status = /REFRESH_DEFERRED|NATIVE_CALLBACK_PENDING/.test(`${e.code} ${e.message}`) ? "waiting" : "failed"; local.error = e.message.slice(0, 300); }
+      previous = prefs.fetches[key] = { ...previous, local };
+      deps.save(prefs);
+      if (local.status !== "failed") { results.push({ app, status: local.status }); continue; }
+    }
     // A record left by the older probe has never had its interfaces checked: do that now, not at its next look.
     // The same goes for one made with adapter files that a bridge update has since replaced.
     const due = (made) => needsInterfaceCheck(row) && deps.fallback &&
@@ -174,7 +186,7 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
         deps.notify(`${name} 适配包已获取，但激活失败`, e.message.slice(0, 200));
       }
     } else {
-      prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false, fallback: previous?.fallback };
+      prefs.fetches[key] = { ...record, status: result.status, notified: previous?.notified ?? false, fallback: previous?.fallback, ...(previous?.local ? { local: previous.local } : {}) };
       const entry = prefs.fetches[key];
       // One probe per build and adapter; a failed probe is not repeated on its own. Records without
       // "interfaces" are from the older probe, which could only ever allow reading.

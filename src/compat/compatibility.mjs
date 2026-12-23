@@ -139,6 +139,15 @@ export class Compatibility {
     const digests=this.profiles().filter(({profile,adapterRoot})=>profile.app===app&&!generated(profile)&&!profile.revoked&&adapterRoot===this.root).map(row=>row.profile.adapterDigest);
     return digests.length?digest([...new Set(digests)].sort().join()).slice(0,16):null;
   }
+  // A package already here for the same bytes that does all the selected one does, and more or
+  // with the current adapter. A selection stays with its process, so nothing else would find it.
+  fuller(app,selected){
+    const own=selected.profile.capabilities;
+    return this.profiles().map((row,index)=>({row,index})).filter(({row:{profile}})=>profile.app===app&&!profile.revoked&&profile.id!==selected.profile.id&&
+      canonical(profile.hashes)===canonical(selected.profile.hashes)&&own.every(item=>profile.capabilities.includes(item))&&
+      (selected.outdated||profile.capabilities.length>own.length))
+      .sort((a,b)=>b.row.profile.capabilities.length-a.row.profile.capabilities.length||b.index-a.index)[0]?.row.profile.id??null;
+  }
   evaluate(app,inventory,state,requestedId){
     const processes=inventory.processes.filter(row=>row.app===app);
     if(processes.some(row=>row.accessDenied))throw compatError('PROCESS_SNAPSHOT_UNAVAILABLE',`Cannot inspect ${app} desktop process (access denied)`);
@@ -301,7 +310,7 @@ export class Compatibility {
       try {
         const row=this.evaluate(name,inventory,state),previous=state.apps[name];
         const current=previous?.generation===row.generation&&previous.profileDigest===row.profileDigest?previous:null;
-        apps[name]={runningBuild:row.runningBuild,installedBuild:row.installedBuild,profileId:row.profile.id,profileDigest:row.profileDigest,adapterDigest:row.profile.adapterDigest,capabilities:this.effectiveCapabilities(row),evidenceStage:row.profile.evidence?.stage??null,...row.outdated?{outdatedAdapter:true}:{},seedAdapter:this.seedAdapter(name),phase:current?.phase??'notAttached',probe:current?.probe??null,circuits:current?.circuits??{},transition:current?.transition??null};
+        apps[name]={runningBuild:row.runningBuild,installedBuild:row.installedBuild,profileId:row.profile.id,profileDigest:row.profileDigest,adapterDigest:row.profile.adapterDigest,capabilities:this.effectiveCapabilities(row),evidenceStage:row.profile.evidence?.stage??null,...row.outdated?{outdatedAdapter:true}:{},fullerProfile:this.fuller(name,row),seedAdapter:this.seedAdapter(name),phase:current?.phase??'notAttached',probe:current?.probe??null,circuits:current?.circuits??{},transition:current?.transition??null};
       } catch(error) {
         apps[name]={phase:'blocked',installedBuild:inventory.installed.find(row=>row.app===name)??null,runningBuild:error.runningBuild??null,code:error.code??'DIAGNOSTIC_ERROR',error:error.message};
         try{apps[name].seedAdapter=this.seedAdapter(name);}catch{}

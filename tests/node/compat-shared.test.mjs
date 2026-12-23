@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import {ROOT} from '../../src/compat/compatibility.mjs';
 import {sourcePath} from '../../src/lib/paths.mjs';
 import {findShared,prune} from '../../src/compat/shared-packages.mjs';
+import {Compatibility} from '../../src/compat/compatibility.mjs';
 import {fetchUnknownBuilds,pruneDue} from '../../src/compat/update-watch.mjs';
 
 const canonical=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);
@@ -215,4 +216,26 @@ test('automatic validation still treats a read-only build as unknown',async()=>{
   const build=h=>({hashes:{asarSha256:h}});
   assert.equal(unknownPair({codex:{runningBuild:build('a'),capabilities:['read','send']},claude:{runningBuild:build('b'),capabilities:['read','send']}}),null);
   assert.deepEqual(unknownPair({codex:{runningBuild:build('a'),capabilities:['read']},claude:{runningBuild:build('b'),capabilities:['read','send']}}).unknown,['codex']);
+});
+
+test('a fuller package that is already here is switched to before anything is probed',async()=>{
+  let now=1e12,busy=true,probes=0;const activations=[],hashes={asarSha256:'f'.repeat(64)};
+  const row={runningBuild:{hashes},profileId:'codex-api',capabilities:['read','send'],evidenceStage:'interface-verified',outdatedAdapter:true,seedAdapter:'two',fullerProfile:'codex-caps'};
+  const deps={doctor:async()=>({apps:{codex:row}}),fetchShared:async()=>({status:'missing'}),fallback:async()=>{probes++;return {profileId:'codex-lesser',capabilities:['read','send']};},
+    activateIfIdle:async(app,id)=>{activations.push(id);if(busy)throw Error('{"code":"REFRESH_DEFERRED_BUSY"}');},activate:async()=>assert.fail('only when idle'),notify:()=>{},save:()=>{},now:()=>now,certifying:false};
+  const prefs={fetches:{['codex:'+'f'.repeat(16)]:{done:true}}};
+  assert.deepEqual(await fetchUnknownBuilds(prefs,deps),[{app:'codex',status:'waiting'}]);
+  assert.deepEqual(await fetchUnknownBuilds(prefs,deps),[]);
+  now+=3*60000;busy=false;
+  assert.deepEqual(await fetchUnknownBuilds(prefs,deps),[{app:'codex',status:'attached'}]);
+  assert.deepEqual([activations,probes],[['codex-caps','codex-caps'],0]);
+});
+
+test('a package counts as fuller only for the same bytes, and only if nothing is lost',()=>{
+  const hashes={asarSha256:'1'},make=(id,capabilities,more={})=>({profile:{app:'codex',id,hashes,capabilities,...more}});
+  const rows=[make('caps',['read','send','mcp']),make('same',['read','send']),make('bad',['read','send','mcp','create'],{revoked:true}),make('other',['read','send','mcp','create'],{hashes:{asarSha256:'2'}}),make('lossy',['read','mcp','create'])];
+  const fuller=(profile,outdated)=>Compatibility.prototype.fuller.call({profiles:()=>rows},'codex',{profile:{id:'now',hashes,...profile},outdated});
+  assert.equal(fuller({capabilities:['read','send']}),'caps');
+  assert.equal(fuller({capabilities:['read','send','mcp']}),null);
+  assert.equal(fuller({capabilities:['read','send','mcp']},true),'caps');
 });
