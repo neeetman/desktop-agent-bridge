@@ -27,7 +27,7 @@ import {openApps} from './open-apps.mjs';
 export const COALESCE_POLICY = Object.freeze({ quietMs: 4000, maxHoldMs: 15000, maxMessages: 20 });
 const coalescable = (message, job) => job?.status === 'queued' && !job.needsLookup && !job.relay && !job.batchLead &&
   ['message', 'reply'].includes(message?.kind) && message.expectReply !== true && !message.delegationGrant &&
-  !message.remoteHostId && !message.decisionId;
+  !message.remoteHostId && !message.decisionId && !message.recipientUnchecked;
 const pairKey = message => `${message.from.node ?? ''}|${message.from.app}:${message.from.threadId}>${message.to.app}:${message.to.threadId}`;
 
 const ROOT = fileURLToPath(projectURL(''));
@@ -568,8 +568,10 @@ export class PeerRouter {
     }
     if (job.status === 'queued' || job.status === 'dispatching') {
       if (Date.now() > message.expiresAt && job.status === 'queued') {
-        job.status = message.status = 'expired';job.error='Message TTL elapsed before native dispatch';this.save();return;
+        // Name what held it back: the sender may be on another machine and sees only this.
+        job.status = message.status = 'expired';job.error='Message TTL elapsed before native dispatch'+(job.lastError?`. Last obstacle: ${job.lastError}`:'');this.save();return;
       }
+      if (job.status === 'queued' && message.recipientUnchecked && !await this.remote.checkRecipient(message, job)) return;
       if (job.status === 'queued' && message.from.app !== 'bridge' && !message.from.node && !job.senderValidated) {
         await this.validate(message.from);
         job.senderValidated = true;

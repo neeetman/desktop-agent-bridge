@@ -29,6 +29,9 @@ const RANK = { queued: 0, relayed: 1, accepted: 2, delivered: 3 };
 // Clock samples (NTP style): a response that took longer than this to come back says little about the clock,
 // and a tighter sample is kept over a looser one for this long.
 const CLOCK_MAX_RTT_MS = 5000, CLOCK_KEEP_MS = 10 * 60 * 1000;
+// How long an incoming message waits for the recipient's app to look the chat up before it is
+// taken anyway and checked again when it is about to be delivered.
+const LOOKUP_WAIT_MS = 5000;
 const SKEW_MS = 5 * 60 * 1000, RECEIPT_TTL_MS = 7 * 24 * 3600 * 1000, QUERY_TTL_MS = 2 * 60 * 1000;
 // A read result must fit one envelope (256 KiB after encryption and base64).
 export const READ_LIMITS = Object.freeze({ maxTurns: 20, defaultTurns: 5, maxStringChars: 8000, maxBytes: 96 * 1024 });
@@ -78,6 +81,7 @@ export class RemotePeers {
     this.router = router; this.queryTimeoutMs = queryTimeoutMs;
     // Tells which desktop apps are open here; the router service sets it (open-apps.mjs).
     this.openApps = openApps ?? (async () => ({}));
+    this.lookupWaitMs = LOOKUP_WAIT_MS;
     this.relayDirectory = relayDirectory ?? path.resolve(router.directory, '..', 'relay');
     router.state.relay ??= {};
     this.state = router.state.relay; this.state.items ??= {}; this.state.seen ??= {};
@@ -430,19 +434,14 @@ export class RemotePeers {
     const text = inner.body?.text;
     if (to.node !== this.self || !APPS.includes(to.app) || typeof to.threadId !== 'string' || !APPS.includes(inner.from.app) || typeof inner.from.threadId !== 'string') return reject('BAD_ADDRESS');
     if (typeof text !== 'string' || !text.trim() || text.length > 65536) return reject('BAD_MESSAGE');
-    // Not exposed and nonexistent look the same to the sender (§10).
-    let thread;
-    try { thread = (await this.router.backendRequest(to.app, `/v1/threads/${encodeURIComponent(to.threadId)}`))?.thread; }
-    catch (failure) {
-      // Only the service's own answer that the chat is not there refuses the message. A busy or
-      // failing service (a timeout, a 5xx, no answer) says nothing about sharing: the link retries.
-      if (!answeredMissing(failure)) throw error(503, 'RECIPIENT_UNAVAILABLE', `the ${to.app} service could not look up the chat: ${failure.message}`);
-      return reject('RECIPIENT_NOT_EXPOSED');
-    }
     const peer = { nodeId: fromNode, name: fromName ?? this.nodeEntry(fromNode)?.name };
-    if (!thread || (thread.hostId && thread.hostId !== 'local') || (to.app === 'codex' && thread.kind && thread.kind !== 'codex') ||
-        !exposed(this.exposure(), { peer, app: to.app, thread: { id: to.threadId, cwd: thread.cwd, projectId: thread.projectId }, action: 'message', protectedIds: this.protectedIds() }))
-      return reject('RECIPIENT_NOT_EXPOSED');
+    // A slow or failing app must not hold the link up, nor leave the sender without a word: the
+    // message is taken now, and checkRecipient() decides before anything reaches the chat.
+    let timer;
+    const checked = await Promise.race([this.recipientAccess(peer, to),
+      new Promise(resolve => { timer = setTimeout(resolve, this.lookupWaitMs, { reason: 'no answer yet' }); })]).finally(() => clearTimeout(timer));
+    if (this.router.state.keys[key]) return;
+    if (checked.allowed === false) return reject('RECIPIENT_NOT_EXPOSED');
     const now = Date.now();
     const message = {
       id: crypto.randomUUID(), remoteId: inner.id, remoteOrigin: true, callerId: inner.body.callerId ?? null, explicitTtl: true, kind: 'message',
@@ -451,13 +450,45 @@ export class RemotePeers {
       status: 'queued', createdAt: new Date(now).toISOString(),
       expiresAt: Math.min(Number.isSafeInteger(inner.body.expiresAt) ? inner.body.expiresAt : now + 3600000, now + RECEIPT_TTL_MS),
       taskVersion: inner.body.taskVersion ?? null, sourceTurnId: null, receipt: null, consumption: { status: 'unconfirmed', turnId: null }, protocolVersion: 2,
-      lastReportedStage: 'accepted',
+      lastReportedStage: 'accepted', ...(checked.allowed ? {} : { recipientUnchecked: true }),
     };
     const grant = ownerDelegation(this.router.delegationPath, message.from, inner.from.verified === true);
     if (grant) message.delegationGrant = grant;
     this.router.enqueue(message);
     this.router.state.keys[key] = { id: message.id, fingerprint: canonicalJson(inner) };
     this.receipt(message, 'accepted');
+  }
+
+  // Whether another machine may message this chat: true, false, or undefined with a reason when its
+  // app did not say. Not exposed and nonexistent look the same to the sender (§10).
+  async recipientAccess(peer, to) {
+    let thread;
+    try { thread = (await this.router.backendRequest(to.app, `/v1/threads/${encodeURIComponent(to.threadId)}`))?.thread; }
+    catch (failure) {
+      // Only the service's own answer that the chat is not there refuses the message. A busy or
+      // failing service (a timeout, a 5xx, no answer) says nothing about sharing.
+      return answeredMissing(failure) ? { allowed: false } : { reason: failure.message };
+    }
+    return { allowed: Boolean(thread) && !(thread.hostId && thread.hostId !== 'local') && !(to.app === 'codex' && thread.kind && thread.kind !== 'codex') &&
+      exposed(this.exposure(), { peer, app: to.app, thread: { id: to.threadId, cwd: thread.cwd, projectId: thread.projectId }, action: 'message', protectedIds: this.protectedIds() }) };
+  }
+
+  // Before the first delivery of a message taken without that check. True lets it go out; otherwise
+  // it stays queued until the app answers or the message expires, or it is refused.
+  async checkRecipient(message, job) {
+    const { allowed, reason } = await this.recipientAccess({ nodeId: message.from.node, name: message.fromNodeName ?? this.nodeEntry(message.from.node)?.name }, message.to);
+    if (job.status !== 'queued') return false;
+    if (allowed) { delete message.recipientUnchecked; delete job.lastError; delete job.lastErrorCode; this.router.save(); return true; }
+    if (allowed === false) {
+      delete message.recipientUnchecked;
+      job.status = message.status = 'failed'; job.error = 'The chat is not shared with that machine, or does not exist'; job.lastErrorCode = 'RECIPIENT_NOT_EXPOSED';
+      message.lastReportedStage = 'failed';
+      this.receipt(message, 'rejected', { code: 'RECIPIENT_NOT_EXPOSED' });
+    } else if (job.lastErrorCode !== 'RECIPIENT_UNAVAILABLE') {
+      job.lastErrorCode = 'RECIPIENT_UNAVAILABLE'; job.lastError = `The ${message.to.app} service could not look up the chat: ${reason}`;
+    } else return false;
+    this.router.save();
+    return false;
   }
 
   acceptReply(fromNode, inner) {

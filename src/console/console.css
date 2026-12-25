@@ -240,7 +240,7 @@ i svg { width: 18px; height: 18px; }
 .doing time { flex: none; font-size: var(--t-xs); }
 .doing time.stale { color: var(--honey-ink); font-weight: 600; }
 .doing.wait .avatar { box-shadow: 0 0 0 2px var(--accent); }
-.feed-item .bar, .pair-row .bar { width: 3px; align-self: stretch; border-radius: 2px; background: var(--hive-edge); flex: none; }
+.feed-item .bar, .pair-row .bar { width: 3px; height: auto; align-self: stretch; border-radius: 2px; background: var(--hive-edge); flex: none; }
 .feed-item.wire .bar, .pair-row .bar.wire { background: var(--honey); }
 .feed-item.remote .bar, .pair-row .bar.remote { background: var(--teal); }
 .feed-item.bad .bar, .pair-row .bar.bad { background: var(--bad); }

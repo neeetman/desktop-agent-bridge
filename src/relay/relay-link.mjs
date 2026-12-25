@@ -245,7 +245,10 @@ export class RelayLink {
     } catch (error) {
       // Paused by a controller: leave the envelope at the relay; it comes back after link.resume.
       if (error.status === 423) { this.retryInbound.delete(env.eid); return; }
-      if (RETRYABLE_ROUTER.has(error.status) || error.status === undefined) { this.retryInbound.set(env.eid, { env, inner, verified }); return; }
+      if (RETRYABLE_ROUTER.has(error.status) || error.status === undefined) {
+        if (!this.retryInbound.has(env.eid)) this.log({ event: 'inbound.deferred', eid: env.eid, kind: inner?.kind, error: error.message });
+        this.retryInbound.set(env.eid, { env, inner, verified }); return;
+      }
       // The router refused the content permanently; the sender learns through a receipt when the router can send one.
       this.store.audit({ event: 'envelope.refused', eid: env.eid, from: env.from, code: error.code, status: error.status });
       this.connection.send({ t: 'take', eid: env.eid });
@@ -301,7 +304,17 @@ export class RelayLink {
     return (await this.putDirect(env))?.t === 'stored';
   }
 
+  // A router that is slow or restarting is no reason to drop the relay connection: what was not
+  // recorded is still pending there and goes out again under the same envelope.
   async pump() {
+    try { await this.pumpItems(); }
+    catch (error) {
+      if (!RETRYABLE_ROUTER.has(error.status)) throw error;
+      this.log({ event: 'router.outbound_failed', error: error.message });
+    }
+  }
+
+  async pumpItems() {
     let pending;
     try { pending = await this.router('/v1/relay/pending', { limit: 20 }); }
     catch (error) { if (!RETRYABLE_ROUTER.has(error.status)) this.log({ event: 'router.pending_failed', error: error.message }); return; }

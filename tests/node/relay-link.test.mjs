@@ -183,6 +183,33 @@ test('two machines exchange a message, receipts and a reply through the relay; e
     await waitFor(() => laptop.desktop.sends.find(s => s.prompt.includes('忙的时候也要送到')), 'delivered once the lookup answers');
     assert.equal(stalls, 0);
     assert.notEqual((await desk.call('/v1/message', { id: busy.id })).job.lastErrorCode, 'RECIPIENT_NOT_EXPOSED');
+
+    // An app that does not answer at all: the message is taken at once and nothing behind it waits.
+    let answer; const gate = new Promise(resolve => { answer = resolve; });
+    laptop.router.router.remote.lookupWaitMs = 50;
+    laptop.router.router.backendRequest = async (app, route, ...rest) => {
+      if (route === '/v1/threads/b-codex' || route === '/v1/threads/b-codex-other') await gate;
+      return lookup(app, route, ...rest);
+    };
+    const late = await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: 'laptop', app: 'codex', threadId: 'b-codex' }, text: '应用没有答复', messageId: 'm-late' });
+    const hidden = await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: 'laptop', app: 'codex', threadId: 'b-codex-other' }, text: '没有共享的会话', messageId: 'm-hidden' });
+    for (const { id } of [late, hidden]) await waitFor(async () => (await desk.call('/v1/message', { id })).job.status === 'accepted', 'accepted before the app answers');
+    assert.ok(!laptop.desktop.sends.some(s => /应用没有答复|没有共享的会话/.test(s.prompt)));
+    answer();
+    await waitFor(() => laptop.desktop.sends.find(s => s.prompt.includes('应用没有答复')), 'delivered once the app answers');
+    await waitFor(async () => (await desk.call('/v1/message', { id: hidden.id })).job.lastErrorCode === 'RECIPIENT_NOT_EXPOSED', 'refused after the late check');
+    assert.ok(!laptop.desktop.sends.some(s => s.prompt.includes('没有共享的会话')));
+
+    // Never answered: the sender learns why it expired.
+    laptop.router.router.backendRequest = async (app, route, ...rest) => {
+      if (route === '/v1/threads/b-codex') throw new Error('claude is stuck');
+      return lookup(app, route, ...rest);
+    };
+    const lost = await desk.call('/v1/send', { from: { app: 'claude', threadId: 'a-claude' }, to: { node: 'laptop', app: 'codex', threadId: 'b-codex' }, text: '等到过期', messageId: 'm-lost' });
+    const held = await waitFor(() => Object.values(laptop.router.router.state.messages).find(m => m.remoteId === lost.id && laptop.router.router.state.jobs[m.id].lastError), 'held on the laptop');
+    held.expiresAt = Date.now() - 1;
+    const expired = await waitFor(async () => { const m = await desk.call('/v1/message', { id: lost.id }); return m.job.status === 'expired' && m; }, 'expiry reported');
+    assert.match(expired.job.error, /Last obstacle: .*claude is stuck/);
     laptop.router.router.backendRequest = lookup;
 
     // Remote listing shows only exposed chats.
