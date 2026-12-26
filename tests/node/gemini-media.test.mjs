@@ -9,18 +9,19 @@ import { fileURLToPath } from 'node:url';
 import { openQueue } from '../../scripts/dev/gemini-queue.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
-test('desktop MCP exposes status and isolates job reads without launching Gemini',t=>{
+test('web MCP rejects removed desktop mode without silently using Chrome',t=>{
   const entry=fileURLToPath(new URL('../../scripts/dev/gemini-media.mjs',import.meta.url));
   const input=[
     {id:1,method:'initialize',params:{protocolVersion:'2025-03-26'}},
     {id:2,method:'tools/list'},
     {id:3,method:'tools/call',params:{name:'gemini_job',arguments:{id:'../escape'}}}
   ].map(x=>JSON.stringify({jsonrpc:'2.0',...x})).join('\n')+'\n';
-  const out=execFileSync(process.execPath,[entry,'--desktop'],{
+  assert.throws(()=>execFileSync(process.execPath,[entry,'--desktop'],{input,stdio:'pipe'}),{status:2});
+  const out=execFileSync(process.execPath,[entry],{
     input,encoding:'utf8',env:{...process.env,LOCALAPPDATA:fixture(t)}
   }).trim().split('\n').map(line=>JSON.parse(line));
-  assert.equal(out[0].result.serverInfo.name,'gemini-windows');
-  assert.deepEqual(out[1].result.tools.map(x=>x.name),['gemini_image','gemini_music','gemini_job','gemini_status']);
+  assert.equal(out[0].result.serverInfo.name,'gemini-web-p0');
+  assert.deepEqual(out[1].result.tools.map(x=>x.name),['gemini_image','gemini_music','gemini_job']);
   assert.equal(out[2].error.message,'invalid_id');
 });
 
@@ -89,7 +90,7 @@ test('independent clients serialize, deduplicate and resume only queued requests
   } finally {a.close();b.close()}
 });
 for (const [stage,expected] of Object.entries({preparing:'not_submitted',submitting:'unknown',submitted:'unknown',downloading:'completed'})) {
-  test('desktop crash at '+stage+' never replays the request',async t=>{
+  test('queue worker crash at '+stage+' never replays the request',async t=>{
     const base=fixture(t);
     let calls=0;
     const q=openQueue(base,()=>{calls++},()=>({bytes:99}),()=>false);
