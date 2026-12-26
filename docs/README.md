@@ -15,6 +15,7 @@ The default project overview and contribution workflow are available in English.
 | [Architecture](architecture.md) | Chinese | Runtime components and HTTP/native boundaries |
 | [Peer MCP](peer-mcp.md) | Chinese | Messaging, receipts, decisions, permissions |
 | [Antigravity](antigravity.md) | English | Antigravity 2.0 adapter: hub, agentapi, transcripts, identity, contract probes |
+| [Gemini V8 hook](gemini-v8-hook.md) | Chinese | Gemini Desktop V8 host coverage, media capability findings, injected JS bridge |
 | [Health monitoring](health-monitoring.md) | English | Probe budgets, failure confirmation, and diagnosis |
 | [Deployment](deployment.md) | Chinese | Installation, validation, uninstallation |
 | [Autostart](autostart.md) | Chinese | Per-user startup, recovery, and supervision |
