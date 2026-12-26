@@ -58,11 +58,18 @@ test("bootstrap serves authenticated, Gemini-only page evaluation", async (t) =>
     { id: 3, type: "window", url: "https://gemini.google.com/mini", executeJavaScript: async () => "mini" },
   ];
   const session = new EventEmitter();
+  let throttle = true, expire;
+  const lifecycle = new EventEmitter();
   const electron = {
     app: { getVersion: () => "1.29.3", getAppPath: () => "/verified/app.asar" },
     webContents: {
       getAllWebContents: () => pages.map((page) => ({
         session,
+        getBackgroundThrottling: () => throttle,
+        setBackgroundThrottling: value => { throttle=value; },
+        once: lifecycle.once.bind(lifecycle),
+        on: lifecycle.on.bind(lifecycle),
+        removeListener: lifecycle.removeListener.bind(lifecycle),
         id: page.id,
         getType: () => page.type,
         getURL: () => page.url,
@@ -84,7 +91,10 @@ test("bootstrap serves authenticated, Gemini-only page evaluation", async (t) =>
   const sandbox = {
     process: fakeProcess,
     Buffer,
-    setTimeout,
+    setTimeout(fn,ms) {
+      if (ms === 240000) expire=fn;
+      return setTimeout(fn,ms);
+    },
     clearTimeout,
     setImmediate,
     console,
@@ -112,6 +122,29 @@ test("bootstrap serves authenticated, Gemini-only page evaluation", async (t) =>
     assert.equal(selected.eligible, true);
     assert.doesNotMatch(JSON.stringify(publicHealth(ready.health)), /do-not-expose/);
 
+    assert.equal(ready.health.bridgeVersion,4);
+    const jobId = "00000000-0000-0000-0000-000000000001";
+    const render = patch => rpc(ready.connection,"/v1/render",{body:{jobId,webContentsId:1,...patch}});
+    await assert.rejects(render({webContentsId:2}),e=>e.code==="target_not_gemini");
+    await assert.rejects(render({webContentsId:3}),e=>e.code==="render_unavailable");
+    await render();
+    assert.equal(throttle,false);
+    await render();
+    assert.equal(lifecycle.listenerCount("destroyed"),1);
+    await assert.rejects(render({jobId:jobId.replace(/1$/,"2"),release:true}),e=>e.code==="render_busy");
+    assert.equal((await ping(ready.connection)).renderActive,true);
+    expire();
+    assert.equal(throttle,true);
+    assert.equal(lifecycle.listenerCount("destroyed"),0);
+    await render();
+    lifecycle.emit("did-navigate",{},"https://example.invalid/");
+    assert.equal(throttle,true);
+    throttle=false;
+    await render();
+    await render({release:true});
+    assert.equal(throttle,false);
+    throttle=true;
+    assert.equal((await ping(ready.connection)).renderActive,false);
     const unauthorized = await fetch(`http://127.0.0.1:${ready.connection.port}/health`);
     assert.equal(unauthorized.status, 401);
     const browserOrigin = await fetch(`http://127.0.0.1:${ready.connection.port}/health`, {
@@ -150,6 +183,7 @@ test("bootstrap serves authenticated, Gemini-only page evaluation", async (t) =>
     finished = "completed";
     assert.equal((await download()).ok,true);
     assert.equal(session.listenerCount("will-download"),0);
+    await render();
     pages[0].executeJavaScript = async () => true;
     const contents = await rpc(ready.connection, "/v1/contents");
     assert.deepEqual(contents.contents.map((item) => item.id), [1, 2, 3]);
@@ -157,6 +191,7 @@ test("bootstrap serves authenticated, Gemini-only page evaluation", async (t) =>
     if (ready) await stopBridge(ready.connection);
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  assert.equal(throttle,true);
   assert.equal(await ping(ready.connection, 200).then(() => "up", (error) => error.code), "bridge_unreachable");
 });
 

@@ -127,6 +127,44 @@
       );
       return { value: value === undefined ? null : value };
     };
+    // WebContentsView can stop rendering when its owner is minimized. Keep
+    // the host awake only for this job, with an independent crash deadline.
+    let renderLease;
+    const releaseRender = () => {
+      if (!renderLease) return;
+      const {page, original, timer, onNavigate} = renderLease;
+      renderLease = undefined;
+      clearTimeout(timer);
+      page.removeListener("destroyed", releaseRender);
+      page.removeListener("did-navigate", onNavigate);
+      if (!page.isDestroyed() && original) page.setBackgroundThrottling(true);
+    };
+    const render = ({jobId, webContentsId, release}) => {
+      const fail = code => { throw Object.assign(Error(code), {code}); };
+      if (typeof jobId !== "string" || !/^[a-f0-9-]{36}$/.test(jobId) || !Number.isInteger(webContentsId))
+        fail("invalid_job");
+      if (renderLease && (renderLease.jobId !== jobId || renderLease.page.id !== webContentsId))
+        fail("render_busy");
+      if (release === true) {
+        releaseRender();
+        return {ok:true,active:false};
+      }
+      const page = pickPage(webContentsId);
+      const supported = raw => isGeminiPage(raw) && /^\/(?:app(?:\/|$)|image$|music$)/.test(new URL(raw).pathname);
+      if (!supported(page.getURL()) || !page.getBackgroundThrottling || !page.setBackgroundThrottling)
+        fail("render_unavailable");
+      if (!renderLease) {
+        const onNavigate = (_event,url) => { if (!supported(url)) releaseRender(); };
+        renderLease = {jobId,page,original:page.getBackgroundThrottling(),onNavigate};
+        page.once("destroyed",releaseRender);
+        page.on("did-navigate",onNavigate);
+      }
+      clearTimeout(renderLease.timer);
+      renderLease.timer = setTimeout(releaseRender, 240000);
+      if (page.getBackgroundThrottling()) page.setBackgroundThrottling(false);
+      if (page.getBackgroundThrottling()) fail("render_unavailable");
+      return {ok:true,active:true};
+    };
     let abortDownload;
     const download = async ({webContentsId, input, file}) => {
       const page = pickPage(webContentsId);
@@ -283,7 +321,8 @@
             node: process.versions.node,
             v8: process.versions.v8,
             chrome: process.versions.chrome,
-            bridgeVersion: 3,
+            bridgeVersion: 4,
+            renderActive: Boolean(renderLease),
             startedAt: bridge.startedAt,
             contents: liveContents().map(describe),
           });
@@ -298,12 +337,17 @@
           respond(res, 200, { ok: true, ...(await evaluate(body)) });
           return;
         }
+        if (req.method === "POST" && route === "/v1/render") {
+          respond(res,200,render(await readJson(req)));
+          return;
+        }
         if (req.method === "POST" && route === "/v1/download") {
           respond(res,200,await download(await readJson(req)));
           return;
         }
         if (req.method === "POST" && route === "/v1/shutdown") {
           abortDownload?.();
+          releaseRender();
           respond(res, 200, { ok: true, pid });
           setImmediate(() => {
             for (const page of liveContents().filter(item => isAppPage(item.getURL()))) {
@@ -328,6 +372,7 @@
       })().catch((error) => sendError(res, error));
     });
     server.on("error", () => {
+      releaseRender();
       removeConnection();
       if (globalThis[KEY] === bridge) delete globalThis[KEY];
     });

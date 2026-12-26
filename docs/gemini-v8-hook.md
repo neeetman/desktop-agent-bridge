@@ -51,9 +51,11 @@ Gemini.exe 主进程
 - 用 `process.getBuiltinModule("module").createRequire(process.execPath)("electron")` 取回主进程的 Electron API。
 - 注册 `globalThis.__DAB_GEMINI_V8_BRIDGE__`，启动只监听 `127.0.0.1` 随机端口的 HTTP 服务。
 - 写入 `%LOCALAPPDATA%\DAB-Gemini-V8\connection-<pid>.json`（随机 256-bit Bearer token），不写仓库，不打印 token。
-- 提供认证后的 `GET /health`、`GET /v1/contents`、`POST /v1/eval`、`POST /v1/download`、`POST /v1/shutdown`。`/v1/eval` 只允许 `https://gemini.google.com` 的 `WebContents`。
+- 提供认证后的 `GET /health`、`GET /v1/contents`、`POST /v1/eval`、`POST /v1/render`、`POST /v1/download`、`POST /v1/shutdown`。`/v1/eval` 只允许 `https://gemini.google.com` 的 `WebContents`。
 
 服务拒绝带 `Origin` 的请求和错误 `Host`，避免被普通网页当成本地开放代理。`/health` 只返回去掉查询串的页面 URL。
+
+第 4 版 bootstrap 的 `/v1/render` 由任务队列管理后台渲染，复用连接后可在最小化状态提交、等候和下载。首次连接和任务执行的限制见[最小化运行](gemini-jobs.md#最小化运行)。
 
 ### 2. V8 触发与控制器
 

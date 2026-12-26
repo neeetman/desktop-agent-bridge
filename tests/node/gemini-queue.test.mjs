@@ -79,6 +79,8 @@ test('restart recovers preparing, reconciles submitted without sending and quara
 test('preparation failure, lost acknowledgement and partial downloads are never published',async t => {
   const {queue,adapter} = setup(t);
   const fail = () => { throw Error('private failure detail'); };
+  let releases = 0;
+  adapter.release = async () => { releases++; };
   adapter.prepare = fail;
   queue.enqueue(request);
   await queue.running;
@@ -94,6 +96,7 @@ test('preparation failure, lost acknowledgement and partial downloads are never 
   queue.enqueue({...request,idempotencyKey:'download',kind:'image'});
   await queue.running;
   assert.equal(queue.jobs[2].artifact,undefined);
+  assert.equal(releases,3);
   assert.doesNotMatch(JSON.stringify(queue.jobs),/private failure detail|synthetic example/);
 });
 
@@ -228,4 +231,22 @@ test('read-only recovery reattaches after lost connection and requires a stable 
   assert.equal(result.answer,'ok [redacted]');
   assert.equal(connects,2);
   assert.equal(reads,3);
+});
+
+test('no generation when animation frames do not advance, lease released before next job',async t => {
+  const {queue,adapter,calls} = setup(t);
+  const order = [];
+  adapter.prepare = async () => {
+    order.push('prepare');
+    if (order.length === 1) throw Object.assign(Error('render_unavailable'),{code:'render_unavailable'});
+  };
+  adapter.release = async () => { await Promise.resolve(); order.push('release'); };
+  queue.enqueue(request);
+  queue.enqueue({...request,idempotencyKey:'next'});
+  await queue.running;
+  assert.equal(queue.jobs[0].code,'render_unavailable');
+  assert.equal(queue.jobs[0].dispatchNotStarted,true);
+  assert.equal(queue.jobs[1].state,'completed');
+  assert.deepEqual(calls,[1]);
+  assert.deepEqual(order,['prepare','release','prepare','release']);
 });

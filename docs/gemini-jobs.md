@@ -14,7 +14,14 @@
 | DAB_GEMINI_OUTPUT | 受信任的绝对目录，默认在 %LOCALAPPDATA%\DAB-Gemini-V8\queue\media。选仓库外的用户专用目录 |
 | DAB_GEMINI_MP4 | 设为 1 才允许实验性的音乐 MP4 下载。未验证账号有此选项时保持关闭 |
 
-Codex、Claude、Antigravity 沿用 desktop-bridge stdio 配置。目录由 peer-catalog 生成，安装器和客户端按相同四份源文件自动计算 revision。按[部署流程](deployment.md)在空闲窗口刷新安装、受管技能和缓存的 MCP worker。受保护会话继续使用旧目录。旧版 bootstrap 需要在没有活动任务时用开发 CLI 的 stop 关闭，下一次准备会按原有构建门禁重新附着。首次附着可能短暂改变窗口状态。保持 Gemini 页面可见且空闲。实测窗口失焦后可能暂停渲染，遮挡时即使发送动作已发出也可能延迟执行。页面隐藏、存在草稿、生成中或检测到近期交互时会拒绝准备。不要同时运行开发 CLI 生成、手动操作页面或启动第二份安装。
+Codex、Claude、Antigravity 沿用 desktop-bridge stdio 配置。目录由 peer-catalog 生成，安装器和客户端按相同四份源文件自动计算 revision。按[部署流程](deployment.md)在空闲窗口刷新安装、受管技能和缓存的 MCP worker。受保护会话继续使用旧目录。旧版 bootstrap 需要在没有活动任务时用开发 CLI 的 stop 关闭，下一次准备会按原有构建门禁重新附着。首次附着可能短暂改变窗口状态。已有连接的任务可以在最小化时执行。存在草稿、生成中、页面仍隐藏或近期有人操作时会拒绝准备。不要同时运行开发 CLI 生成、手动操作页面或启动第二份安装。
+
+## 最小化运行
+
+1. 更新常驻 router 到支持 bootstrap 第 4 版的代码。在没有活动任务时关闭旧版连接。每次 Gemini 进程重启后，先在普通窗口完成首次连接。可使用首个正常任务，或从源码目录运行 `node scripts/dev/gemini-v8.mjs install`。显式 install 仍可能切换窗口状态。
+2. `gemini_status` 显示 `attached: true` 后可以最小化。后台运行不依赖抢焦点、模拟按键或修改网页的 visibilityState。不要退出 Gemini。系统休眠、退出登录和托盘关闭窗口不在验收范围内。
+3. 任务期间 `renderActive` 表示已申请后台渲染。桥通过 [Electron setBackgroundThrottling](https://www.electronjs.org/docs/latest/api/web-contents#contentssetbackgroundthrottlingallowed) 临时关闭目标 WebContents 的节流。该设置可能增加整个宿主窗口的 CPU/GPU 使用。发送前检查页面可见性和连续两个动画帧，原有草稿、忙状态、会话和轮次检查仍然生效。
+4. 同一作业可在服务重启后续用后台渲染。结束时恢复原设置，离开目标页面或关闭桥时清理。若客户端意外消失，主进程在最后一次续期后 4 分钟自动释放。不要用强制重发处理未知结果。
 
 ## 工具
 
@@ -41,8 +48,10 @@ router 的专用 worker 通过 owner.sqlite 独占锁串行操作页面。任务
 | submitting | 点击前落盘。失去确认后保留 unknown，人工核对 Gemini 历史，禁止自动重发 |
 | submitted | 重启后重新附着，核对远端路径、轮次、输入和对应响应。连续两次稳定且出现目标控件才接受，等待上限约 15 分钟。无法对账保留 unknown |
 | downloading / verifying | 崩溃后保留 unknown。下载中断或校验失败可返回 failed，但发送已发生。不要用新键自动再生成 |
+| attachment_required | 尚未建立连接且窗口已最小化、窗口状态不可确认或首次连接未就绪。恢复普通窗口完成一次连接。仅在确认原任务尚未发送后才可重新提交 |
+| render_unavailable / render_busy | 连续动画帧未确认、页面不符合条件或另一任务仍占用渲染设置。检查窗口及队列，等待释放，不要并行抢占 |
 | queue_unavailable | 检查重复安装、SQLite 锁、磁盘权限和空间。停止写入后备份整个目录，勿删除锁文件抢占运行中的 worker |
-| build_unsupported / ui_changed | 核对受支持安装、bootstrap 第 3 版和中文控件。禁止仅修改摘要放行 |
+| build_unsupported / ui_changed | 核对受支持安装、bootstrap 第 4 版和中文控件。禁止仅修改摘要放行 |
 
 下载只在指定页面与会话等待对应扩展名的 Electron 下载。避免同时在该页手动下载同格式文件。只选响应内的原图控件或音乐菜单，不取预览。单文件上限 512 MiB。下载完成后检查长度、格式和解码帧，支持 PNG、JPEG、WebP、MP3、带音频和多帧非封面视频的 MP4。用同目录硬链接原子发布原字节，禁止覆盖。异常退出可能留下 .part 或已发布但未登记的文件。停用并确认下载结束后按 jobId 人工核对，残留文件不能作为完成凭据。
 
@@ -58,6 +67,19 @@ router 的专用 worker 通过 owner.sqlite 独占锁串行操作页面。任务
 ## 验收
 
 离线执行 `npm test`、`npm run test:python` 和 `npm run check`。新增 Node 测试用 FFmpeg 的 lavfi、PNG、libmp3lame、AAC 与 MPEG-4 编码器生成临时合成夹具。三端 stdio 使用临时安装和假适配器。
+
+### 2026-12-27 最小化实机结果
+
+使用已连接的 Gemini Desktop 1.29.3，Windows 窗口保持最小化。隔离 router 通过真实 stdio 客户端、SQLite 队列和桌面适配器完成下列检查。任务前后页面是 hidden，后台渲染期间为 visible 且无焦点。各次测试以约 50 毫秒间隔采样 Windows 窗口，合计 2819 次，没有观察到还原或取得前台焦点。采样不能排除短于间隔的变化。
+
+| 检查 | 结果 |
+|---|---|
+| Codex 文本 | 发送确认，读回预期答案 |
+| Claude 图片 | 原生 JPEG 2048×2048，1183084 字节 |
+| Antigravity 音乐 | MP3，48 kHz 双声道，60.216 秒 |
+| Antigravity 音乐续轮 | 提交后退出测试服务，再启动后按原任务读回，下载 1024×1024、1807 帧 H.264 和 AAC 的配封面 MP4 |
+
+三个文件的 SHA-256 均独立复核。未附着时跳过窗口切换的冷启动实验超时，因此对已最小化且没有连接的任务在发送前返回 attachment_required。以上验证不包含常驻服务部署。
 
 ### 2026-12-26 实机结果
 

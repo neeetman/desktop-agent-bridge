@@ -20,23 +20,53 @@ export class GeminiDesktop {
       verifyMainProcess(processes[0]);
       result.runningDesktop = true;
       const h = await ping(readConnection(processes[0].pid));
-      result.attached = h.bridgeVersion === 3 && h.pid === processes[0].pid;
+      result.attached = h.bridgeVersion === 4 && h.pid === processes[0].pid;
+      result.renderActive = h.renderActive === true;
       result.windows = h.contents.filter(c => c.eligible && /^https:\/\/gemini\.google\.com\/(?:app(?:\/|$)|image$|music$)/.test(c.url)).length;
     } catch {}
     return result;
   }
 
-  async connect() {
+  async render(j) {
+    const body = {jobId:j.jobId,webContentsId:this.webContentsId};
+    this.lease = {connection:this.connection,body};
+    await rpc(this.connection,'/v1/render',{body,timeoutMs:5000});
+    this.renewAt = Date.now() + 60000;
+  }
+
+  async release() {
+    const lease = this.lease;
+    this.lease = null;
+    this.connection = null;
+    if (lease) await rpc(lease.connection,'/v1/render',{
+      body:{...lease.body,release:true},timeoutMs:5000
+    }).catch(() => {}); // Independent deadline in Electron covers a lost client.
+  }
+
+  async checkFrames() {
+    // A functioning JS event loop alone doesn't mean Chromium is rendering.
+    const ready = await evaluateInGemini(this.connection,
+      'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(document.visibilityState==="visible"))))',
+      {webContentsId:this.webContentsId,timeoutMs:5000}).catch(() => false);
+    if (!ready) reject('render_unavailable');
+  }
+
+  async connect(j) {
     let info;
-    try { info = await ensureBridge(); }
-    catch (e) { reject(e.code === 'unsupported_gemini_build' ? 'build_unsupported' : 'gemini_unavailable'); }
+    try { info = await ensureBridge({preserveMinimized:true,attempts:1}); }
+    catch (e) {
+      if (['attachment_required','NATIVE_CALLBACK_PENDING'].includes(e.code)) reject('attachment_required');
+      reject(e.code === 'unsupported_gemini_build' ? 'build_unsupported' : 'gemini_unavailable');
+    }
     const h = info.health;
-    if (h.pid !== info.pid || h.bridgeVersion !== 3 || h.appVersion !== SUPPORTED_GEMINI.version ||
+    if (h.pid !== info.pid || h.bridgeVersion !== 4 || h.appVersion !== SUPPORTED_GEMINI.version ||
         h.electron !== SUPPORTED_GEMINI.electron) reject('build_unsupported');
     const pages = h.contents.filter(c => c.eligible && /^https:\/\/gemini\.google\.com\/(?:app(?:\/|$)|image$|music$)/.test(c.url));
     if (pages.length !== 1) reject('ui_changed');
     this.connection = readConnection(info.pid);
     this.webContentsId = pages[0].id;
+    await this.render(j);
+    await this.checkFrames();
     const installed = JSON.parse(await this.evaluate(helper));
     if (!installed.ok) reject('ui_changed');
     if (!installed.existing) await sleep(5100);
@@ -47,6 +77,7 @@ export class GeminiDesktop {
   }
 
   async invoke(method,j) {
+    if (this.lease && Date.now() >= this.renewAt) await this.render(j);
     const result = await this.evaluate('(async()=>{try{return {value:await ' + facade + '.' + method +
       '(' + JSON.stringify(input(j)) + ')}}catch(e){return {code:e.code||"ui_changed"}}})()');
     if (result.code) reject(['busy_or_draft','conversation_mismatch','quota_or_auth'].includes(result.code) ? result.code : 'ui_changed');
@@ -55,7 +86,7 @@ export class GeminiDesktop {
 
   async prepare(j) {
     if (j.kind !== 'text') await checkMediaTools().catch(() => reject('media_tools_missing'));
-    await this.connect();
+    await this.connect(j);
     if (j.remote) await this.restore(j,j.turn-1);
     await this.invoke('prepare',j);
   }
@@ -73,6 +104,7 @@ export class GeminiDesktop {
             ' && document.querySelectorAll("user-query").length === ' + expected).catch(() => false);
           if (ready) break;
         }
+        await this.checkFrames();
         await this.evaluate(helper);
         await sleep(5100);
       }
@@ -87,7 +119,7 @@ export class GeminiDesktop {
 
   async wait(j) {
     if (!this.connection) {
-      await this.connect();
+      await this.connect(j);
       await this.restore(j,j.turn);
     }
     let previous, reconnected = false;
@@ -98,7 +130,7 @@ export class GeminiDesktop {
       catch (error) {
         if (reconnected || ['quota_or_auth','conversation_mismatch'].includes(error.code)) throw error;
         reconnected = true;
-        await this.connect(); // Never dispatch from recovery.
+        await this.connect(j); // Never dispatch from recovery.
         await this.restore(j,j.turn);
         continue;
       }
@@ -114,6 +146,7 @@ export class GeminiDesktop {
   }
 
   async download(j,file) {
+    await this.render(j);
     await rpc(this.connection,'/v1/download',{body:{webContentsId:this.webContentsId,file,input:input(j)},timeoutMs:205000});
   }
 

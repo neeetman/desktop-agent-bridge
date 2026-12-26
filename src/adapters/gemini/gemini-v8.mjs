@@ -275,6 +275,22 @@ export async function waitForBridge(pid, env = process.env, timeoutMs = 6000) {
   );
 }
 
+// Only consulted for a cold install. Ordinary jobs reuse the existing bridge
+// without switching windows. Never restore a minimized app just to attach.
+function canPulseWindow(target, env) {
+  if (!Number.isSafeInteger(target.window) || !target.window) return false;
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "Add-Type -Name WindowState -Namespace Dab -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr h);'",
+    "$handle=[IntPtr]" + target.window,
+    "[Dab.WindowState]::IsWindowVisible($handle) -and ![Dab.WindowState]::IsIconic($handle)",
+  ].join("\n");
+  try {
+    return execFileSync(powershellPath(env),["-NoProfile","-NonInteractive","-Command",script],
+      {encoding:"utf8",windowsHide:true,timeout:10000}).trim() === "True";
+  } catch { return false; }
+}
+
 export async function ensureBridge(options = {}) {
   const env = options.env || process.env;
   const installed = inspectInstalledGemini(env);
@@ -324,6 +340,9 @@ export async function ensureBridge(options = {}) {
     rmSync(connectionPath(target.pid, env), { force: true });
   }
 
+  if (options.preserveMinimized && !canPulseWindow(target,env)) {
+    throw Object.assign(Error("Attach Gemini once before minimizing"), {code:"attachment_required"});
+  }
   let last = null;
   const attempts = options.attempts ?? 3;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {

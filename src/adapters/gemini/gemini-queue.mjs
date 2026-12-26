@@ -11,7 +11,7 @@ const transitions = {
   submitting: ['submitted','unknown'], submitted: ['downloading','completed','unknown'],
   downloading: ['verifying','unknown','failed'], verifying: ['completed','failed','unknown']
 };
-const safeCodes = new Set(['busy_or_draft','ui_changed','gemini_unavailable','build_unsupported',
+const safeCodes = new Set(['render_busy','render_unavailable','attachment_required','busy_or_draft','ui_changed','gemini_unavailable','build_unsupported',
   'conversation_mismatch','media_tools_missing','download_failed','artifact_invalid','quota_or_auth','worker_lost','invalid_output','unsupported_format']);
 export function reject(code, status = 400, dispatchNotStarted = true) {
   throw Object.assign(Error(code), { code, status, dispatchNotStarted, dispatchStage: dispatchNotStarted ? 'notStarted' : 'unknown' });
@@ -175,6 +175,8 @@ export class GeminiQueue {
           (j.state === 'downloading' && error.code === 'download_failed');
         const code = safeCodes.has(error.code) ? error.code : certain ? 'gemini_unavailable' : 'submission_unknown';
         this.move(j,certain ? 'failed' : 'unknown',{code});
+      } finally {
+        await this.adapter.release?.();
       }
     }
   }
