@@ -25,7 +25,7 @@ test('MCP metadata identifies the current chat and cannot be overridden by a dif
   const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
   assert.equal(code, 0);
   const results = output.trim().split('\n').map(JSON.parse);
-  assert.equal(results.find(x=>x.id===2).result.tools.length, 23);
+  assert.equal(results.find(x=>x.id===2).result.tools.length, 29);
   const tools=results.find(x=>x.id===2).result.tools;assert.ok(tools.find(t=>t.name==='bridge_create_task').inputSchema.properties.sandboxMode.enum.includes('danger-full-access'));assert.ok(tools.some(t=>t.name==='bridge_set_permissions'));
   assert.deepEqual(tools.find(t=>t.name==='bridge_send').inputSchema.properties.toApp.enum, ['codex', 'claude', 'deepseek', 'antigravity']);
   assert.deepEqual(tools.find(t=>t.name==='bridge_request_decision').inputSchema.properties.toApp.enum, ['claude', 'deepseek', 'antigravity']);

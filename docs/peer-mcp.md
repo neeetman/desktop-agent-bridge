@@ -125,3 +125,7 @@ Peer delivery finishes when the native desktop accepts the input. It does not tr
 Queue entries distinguish `waiting_for_adapter` (build/profile gate), `waiting_for_contract` (native contract circuit), and `waiting_for_connection` (service initialization). Known-unsent messages expire at their original TTL even while blocked; uncertain writes are reconciled by their existing idempotency key and never blindly replayed.
 
 A blocked Codex read contract permits one validated `read_thread` recovery attempt after a 60-second cooldown. Recovery requires an unchanged desktop generation and adapter binding, and a valid native response. Failed or concurrent probes leave the circuit blocked. This does not relax write capability gates, replace helpers, reload MCP, or restart desktops.
+
+## Gemini 本地工具
+
+Codex、Claude 和 Antigravity 的同一 stdio 配置提供六个 `gemini_*` 工具。调用走本机认证路由 `POST /v1/gemini`，不需要聊天身份，不使用 relay。见[运维说明](gemini-jobs.md)。

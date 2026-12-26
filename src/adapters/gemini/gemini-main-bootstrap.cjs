@@ -127,6 +127,61 @@
       );
       return { value: value === undefined ? null : value };
     };
+    let abortDownload;
+    const download = async ({webContentsId, input, file}) => {
+      const page = pickPage(webContentsId);
+      const extensions = {original:/\.(png|jpe?g|webp)$/i, mp3:/\.mp3$/i, mp4:/\.mp4$/i};
+      if (abortDownload || !isAppPage(page.getURL()) || !Object.hasOwn(extensions,input.format) ||
+          !path.isAbsolute(file) || !/^[a-f0-9-]{36}\.part$/.test(path.basename(file)) || fs.existsSync(file))
+        throw Object.assign(Error("download_failed"),{code:"download_failed"});
+      return new Promise((resolve,reject) => {
+        const session = page.session;
+        let active, timer, settled = false;
+        const finish = ok => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          session.removeListener("will-download", capture);
+          active?.removeListener("done", done);
+          active?.removeListener("updated", progress);
+          abortDownload = undefined;
+          if (ok) resolve({ok:true});
+          else {
+            try { active?.cancel(); } catch {}
+            reject(Object.assign(Error("download_failed"),{code:"download_failed"}));
+          }
+        };
+        const progress = () => {
+          if (active.getReceivedBytes() > 512 * 1024 * 1024) finish(false);
+        };
+        const done = (_event,state) => {
+          try {
+            const bytes = active.getReceivedBytes();
+            finish(state === "completed" && bytes > 0 && bytes <= 512 * 1024 * 1024 &&
+              (!active.getTotalBytes() || active.getTotalBytes() === bytes) && fs.statSync(file).size === bytes);
+          } catch { finish(false); }
+        };
+        const capture = (_event,item,source) => {
+          if (source !== page || active || settled) return;
+          try {
+            if (!isAppPage(page.getURL()) || new URL(page.getURL()).pathname !== "/app/" + input.remote ||
+                !extensions[input.format].test(item.getFilename())) return;
+            active = item;
+            item.setSavePath(file);
+            item.once("done",done);
+            item.on("updated",progress);
+            clearTimeout(timer);
+            timer = setTimeout(() => finish(false),180000);
+          } catch { finish(false); }
+        };
+        abortDownload = () => finish(false);
+        timer = setTimeout(abortDownload,15000);
+        session.on("will-download",capture);
+        Promise.resolve().then(() => page.executeJavaScript(
+          "globalThis.__DAB_GEMINI_MEDIA_V1__.download(" + JSON.stringify(input) + ")",true
+        )).then(ok => { if (!ok) finish(false); }, () => finish(false));
+      });
+    };
     const readJson = (req) =>
       new Promise((resolve, reject) => {
         const chunks = [];
@@ -228,7 +283,7 @@
             node: process.versions.node,
             v8: process.versions.v8,
             chrome: process.versions.chrome,
-            bridgeVersion: 1,
+            bridgeVersion: 3,
             startedAt: bridge.startedAt,
             contents: liveContents().map(describe),
           });
@@ -243,9 +298,17 @@
           respond(res, 200, { ok: true, ...(await evaluate(body)) });
           return;
         }
+        if (req.method === "POST" && route === "/v1/download") {
+          respond(res,200,await download(await readJson(req)));
+          return;
+        }
         if (req.method === "POST" && route === "/v1/shutdown") {
+          abortDownload?.();
           respond(res, 200, { ok: true, pid });
           setImmediate(() => {
+            for (const page of liveContents().filter(item => isAppPage(item.getURL()))) {
+              try { Promise.resolve(page.executeJavaScript("globalThis.__DAB_GEMINI_MEDIA_V1__?.dispose?.(); delete globalThis.__DAB_GEMINI_MEDIA_V1__")).catch(() => {}); } catch {}
+            }
             removeConnection();
             if (globalThis[KEY] === bridge) delete globalThis[KEY];
             try {

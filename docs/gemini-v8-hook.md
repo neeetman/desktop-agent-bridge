@@ -1,6 +1,6 @@
 # Gemini Desktop V8 Hook 与页面 JS 注入
 
-本文记录 2026-12-26 在 Windows 11、Gemini Desktop 1.29.3 上实际验证的宿主兼容性、媒体能力入口和实验实现。范围仅包括宿主 Hook、JS 注入和媒体提交；任务生命周期、完成回调和产物落盘尚未实现。
+本文记录 2026-12-26 在 Windows 11、Gemini Desktop 1.29.3 上实际验证的宿主兼容性、媒体能力入口和实验实现。历史实机证据仅覆盖宿主 Hook、JS 注入和媒体提交。新增队列、对话、下载与 MCP 接入的离线及实机验证，见[运维与验收](gemini-jobs.md)。
 
 ## 结论
 
@@ -28,10 +28,10 @@
 ## 实现
 
 ```text
-Codex / Claude / 其他调用方
-              │  （后续接 MCP，当前为开发 CLI / Node 模块）
+Codex / Claude / Antigravity
+              │ desktop-bridge stdio → peer-router → Gemini worker
               ▼
-scripts/dev/gemini-v8.mjs
+gemini-desktop.mjs → gemini-v8.mjs
               │  版本校验、V8 注入、Bearer HTTP RPC
               ▼
 Gemini.exe 主进程
@@ -46,12 +46,12 @@ Gemini.exe 主进程
 
 ### 1. 主进程注入载荷
 
-`src/adapters/gemini/gemini-main-bootstrap.cjs` 是运行时引导脚本，由现成的 `v8inject.exe` 送入主进程。它只做四件事：
+`src/adapters/gemini/gemini-main-bootstrap.cjs` 是运行时引导脚本，由现成的 `v8inject.exe` 送入主进程。它主要做四件事：
 
 - 用 `process.getBuiltinModule("module").createRequire(process.execPath)("electron")` 取回主进程的 Electron API。
 - 注册 `globalThis.__DAB_GEMINI_V8_BRIDGE__`，启动只监听 `127.0.0.1` 随机端口的 HTTP 服务。
 - 写入 `%LOCALAPPDATA%\DAB-Gemini-V8\connection-<pid>.json`（随机 256-bit Bearer token），不写仓库，不打印 token。
-- 提供认证后的 `GET /health`、`GET /v1/contents`、`POST /v1/eval`、`POST /v1/shutdown`。`/v1/eval` 只允许 `https://gemini.google.com` 的 `WebContents`。
+- 提供认证后的 `GET /health`、`GET /v1/contents`、`POST /v1/eval`、`POST /v1/download`、`POST /v1/shutdown`。`/v1/eval` 只允许 `https://gemini.google.com` 的 `WebContents`。
 
 服务拒绝带 `Origin` 的请求和错误 `Host`，避免被普通网页当成本地开放代理。`/health` 只返回去掉查询串的页面 URL。
 
@@ -133,10 +133,7 @@ npm run check
 
 新增测试用假 Electron 对象在 `vm` 中运行 bootstrap，验证认证、Origin/Host 拒绝、只允许 Gemini 页面、连接与清理；页面门面另有只读状态与参数校验测试。测试不启动 Gemini，也不发消息或触发媒体生成。
 
-## 尚未实现 / 边界
+## 兼容性边界
 
-- **DAB Controller / MCP 接入未做**：现有 `peer-router`、Codex/Claude/DeepSeek/Antigravity 流程未改，当前入口是独立开发 CLI 和可导入的 Node 模块。
-- **任务管理未做**：`submit` 后只通过 DOM `busy` 判断生成中；进程退出、页面刷新、断网、额度耗尽或未知结果都没有持久记录、幂等 ID、恢复或回调。
-- **产物管理未做**：没有自动保存原图、MP3、MP4，也没有命名、校验、去重、移动或失败清理。
 - **页面自动化有版本性**：依赖 Gemini 1.29.3 的 zh-CN 标签与 DOM 结构；UI 或实验开关变化要重新验证。
 - **账号与配额由 Gemini 页面决定**：桥只确认 UI 存在和一次实测成功，不代表任意账号、地区或订阅都有相同工具或额度。

@@ -1,5 +1,6 @@
 import {projectURL,sourcePath} from "../lib/paths.mjs";
 import fs from 'node:fs';
+import { geminiService } from '../adapters/gemini/gemini-service.mjs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -924,7 +925,7 @@ export class PeerRouter {
   close() { clearInterval(this.timer);clearInterval(this.healthTimer);clearInterval(this.callbackTimer);clearInterval(this.maintenanceTimer);clearInterval(this.coolTimer);this.healthMonitor.close();this.store.close(); }
 }
 
-export async function startRouter({ directory, port = 43130, backendRequest, healthOptions, delegationPath, storeOptions } = {}) {
+export async function startRouter({ gemini, directory, port = 43130, backendRequest, healthOptions, delegationPath, storeOptions } = {}) {
   const initializing=(req,res)=>{res.writeHead(503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Router is initializing',code:'SERVICE_INITIALIZING'}));};
   const server=http.createServer(initializing);
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
@@ -956,6 +957,10 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
       const validation=canaryReceipt(router.directory,url.pathname,data);
       if(validation) return reply(200,validation);
       switch (url.pathname) {
+        case '/v1/gemini': {
+          if (request.method !== 'POST') throw bad(400,'POST required');
+          return reply(200,await gemini.call(data.name,data.args));
+        }
         case '/v1/send': { const message = await router.send(data); return reply(202, {...message, delivery:router.delivery(message)}); }
         case '/v1/relay/status': return reply(200, router.remote.setStatus(data));
         case '/v1/relay/pending': return reply(200, router.remote.pending(data));
@@ -1043,10 +1048,11 @@ export async function startRouter({ directory, port = 43130, backendRequest, hea
     router.save();
   }
   writeStartupJson(path.join(router.directory, 'connection.json'), { baseUrl: `http://127.0.0.1:${server.address().port}`, token: router.state.token, pid: process.pid });
+  gemini ??= geminiService(!directory && !backendRequest && process.env.DAB_GEMINI_ENABLED === '1');
   server.removeListener('request',initializing);server.on('request',handleRequest);
   router.healthTimer=setInterval(()=>{if(!Object.keys(router.state.healthSubscribers).length)return;for(const app of ['codex','claude','deepseek','antigravity'])void router.healthMonitor.probe(app).catch(()=>{});},30000);router.healthTimer.unref();
   router.callbackTimer=setInterval(()=>{for(const app of ['codex','claude','deepseek','antigravity'])void router.callbackForwarder.poll(app).catch(error=>{router.state.callbackErrors??={};router.state.callbackErrors[app]={code:error.code??'CALLBACK_FORWARD_FAILED',message:error.message,at:new Date().toISOString()};router.save();});},3000);router.callbackTimer.unref();
-  return { router, server, close: () => new Promise(resolve => { router.close(); server.close(resolve); server.closeAllConnections(); }) };
+  return { router, server, close: async () => { await gemini.close?.(); return new Promise(resolve => { router.close(); server.close(resolve); server.closeAllConnections(); }); } };
   }catch(error){await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});throw error;}
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

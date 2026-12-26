@@ -47,6 +47,7 @@
     "scripts/runtime/*.py",
     "scripts/runtime/*.pyw",
     "scripts/maintenance/*.py",
+    "scripts/dev/gemini-v8-trigger.ps1",
     "scripts/dev/check-source.mjs",
     "scripts/dev/pack-console.mjs",
     "scripts/dev/build-console-shell.mjs",

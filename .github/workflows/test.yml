@@ -13,6 +13,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - name: Ensure media test dependencies
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+          }
       - run: npm test
       - run: npm run test:python
       - run: npm run check

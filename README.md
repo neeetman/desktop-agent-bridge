@@ -173,3 +173,7 @@ Issues and pull requests are welcome. `npm test`, `npm run test:python` and `npm
 ## License
 
 [MIT](LICENSE). An independent project, not affiliated with or endorsed by OpenAI, Anthropic, DeepSeek or Google. Product names and icons belong to their owners.
+
+## Optional Gemini Desktop tools
+
+Codex, Claude and Antigravity share a persistent local queue via the existing desktop-bridge MCP server. Disabled by default. See [configuration, offline evidence and live acceptance limits](docs/gemini-jobs.md).

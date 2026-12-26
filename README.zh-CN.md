@@ -173,3 +173,7 @@ desktop-agent-bridge doctor
 ## 许可证
 
 [MIT](LICENSE)。本项目独立开发，与 OpenAI、Anthropic、DeepSeek、Google 没有隶属或背书关系。产品名称和图标归各自所有者。
+
+## 可选的 Gemini Desktop 工具
+
+Codex、Claude 和 Antigravity 通过现有 desktop-bridge MCP 共用本地持久队列。默认关闭，见[启用、恢复与实机验收边界](docs/gemini-jobs.md)。

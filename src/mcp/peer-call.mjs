@@ -22,6 +22,7 @@ function sameAppError(app, tool) {
 }
 
 export async function callPeerTool(name, args, { request, self, identity, callerApp }) {
+  if (name.startsWith('gemini_') && callerApp !== 'deepseek') return request('/v1/gemini',{name,args});
   const knownCaller = ALL_APPS.includes(callerApp) ? callerApp : null;
   switch (name) {
     case 'bridge_self': return identity(args);
