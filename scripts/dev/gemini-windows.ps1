@@ -52,7 +52,7 @@ function Save-Result($file,$kind) {
     $ext=[IO.Path]::GetExtension($original)
     if ($field.Current.AutomationId -ne '1001' -or
         ($kind -eq 'image' -and $original -notmatch '^Gemini_Generated_Image_[\w-]+\.(jpe?g|png|webp)$') -or
-        ($kind -eq 'music' -and $ext -ne '.mp3')) { throw 'unexpected_filename' }
+        ($kind -eq 'music' -and $ext -ne ('.'+$inputData.format))) { throw 'unexpected_filename' }
     $dest=$file+$ext
     if (Test-Path -LiteralPath $dest) { throw 'existing_file' }
     if ($field.Current.ClassName -ne 'Edit' -or !$field.Current.NativeWindowHandle -or $field.Current.ProcessId -ne $app.Id) { throw 'field_mismatch' }
@@ -73,32 +73,77 @@ function Save-Result($file,$kind) {
     } while ([datetime]::UtcNow -lt $limit)
     throw 'save_timeout'
 }
+function Get-Digest([string]$text) {
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+function Get-Chat {
+    $docs=$window.FindAll([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Document))
+    foreach ($doc in $docs) {
+        $url=Read-Value $doc
+        if ($url -match '^https://gemini\.google\.com/(?:u/\d+/)?app/[A-Za-z0-9_-]+') {
+            return Get-Digest $Matches[0]
+        }
+    }
+}
+function Get-Response {
+    # Only controls after the most recent user turn belong to this result.
+    $buttons=$window.FindAll([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Button))
+    $count=0
+    $controls=@{}
+    foreach ($button in $buttons) {
+        $name=$button.Current.Name
+        if ($name -eq '复制提示') { $count++; $controls=@{}; continue }
+        if ($count -and $name -in @('更多选项','编辑图片','答得好','下载音乐作品','下载')) {
+            if ($controls.ContainsKey($name)) { $controls[$name]=$null } else { $controls[$name]=$button }
+        }
+    }
+    return @{count=$count;controls=$controls}
+}
+function Assert-Parent {
+    if (!$inputData.conversation -or (Get-Chat) -cne $inputData.conversation -or
+        (Get-Response).count -ne ($inputData.turn-1) -or !(Find-Control $selected Button)) { throw 'conversation_changed' }
+    $texts=$window.FindAll([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::Text))
+    foreach ($text in $texts) {
+        if ((Get-Digest $text.Current.Name.Trim()) -ceq $inputData.previous) { return }
+    }
+    throw 'parent_prompt_missing'
+}
 function Assert-Request {
-    if (!(Find-Control $inputData.prompt Text) -or !(Find-Control $selected Button)) { throw 'conversation_changed' }
+    if ((Get-Response).count -ne $inputData.turn -or !(Find-Control $selected Button) -or
+        ($inputData.conversation -and (Get-Chat) -cne $inputData.conversation)) { throw 'conversation_changed' }
+    $matchesPrompt=$window.FindAll([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::NameProperty,$inputData.prompt.Trim()))
+    if (!$matchesPrompt.Count) { throw 'prompt_missing' }
 }
 function Get-Download {
     $end=[datetime]::UtcNow.AddMinutes(10)
     do {
         Start-Sleep -Seconds 2
+        $response=Get-Response
+        if ($response.count -lt $inputData.turn) { continue }
+        if ($response.count -gt $inputData.turn) { throw 'conversation_changed' }
+        $controls=$response.controls
         if ($Action -eq 'image') {
-            if (Find-Control '编辑图片' Button) {
+            if ($controls['编辑图片'] -and $controls['更多选项']) {
                 Assert-Request
-                $more=Wait-Control '更多选项' Button
+                $more=$controls['更多选项']
                 if ($more.GetCurrentPropertyValue([AutomationElement]::IsExpandCollapsePatternAvailableProperty)) { Expand-Control $more } else { Invoke-Control $more }
                 return (Wait-Control '下载' MenuItem)
             }
         } else {
-            $download=Find-Control '下载' Button
+            $download=$controls['下载音乐作品']
+            if (!$download) { $download=$controls['下载'] }
             if ($download) {
                 Assert-Request
                 if ($download.GetCurrentPropertyValue([AutomationElement]::IsExpandCollapsePatternAvailableProperty)) { Expand-Control $download } else { Invoke-Control $download }
                 Start-Sleep -Milliseconds 900
-                $options=@($window.FindAll([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::MenuItem)) | Where-Object { $_.Current.Name -match 'MP3' })
+                $options=@($window.FindAll([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::ControlTypeProperty,[ControlType]::MenuItem)) | Where-Object { $_.Current.Name -match ([regex]::Escape($inputData.format)) })
                 if ($options.Count -eq 1) { return $options[0] }
-                throw 'mp3_option_missing'
+                throw 'format_option_missing'
             }
         }
-        if ((Find-Control '答得好' Button) -and !(Find-Control '停止回答' Button)) {
+        if ($controls['答得好'] -and !(Find-Control '停止回答' Button)) {
             if (!$grace) { $grace=[datetime]::UtcNow.AddSeconds(25) }
             if ([datetime]::UtcNow -gt $grace) { throw 'no_media' }
         }
@@ -120,6 +165,7 @@ if ($Action -eq 'status') {
 }
 $inputData=[Console]::ReadLine() | ConvertFrom-Json
 if ($inputData.id -cnotmatch '^[a-z0-9][a-z0-9_-]{7,63}$' -or !$inputData.prompt.Trim()) { throw 'invalid_input' }
+if ($Action -eq 'music' -and $inputData.format -notin @('mp3','mp4')) { throw 'invalid_format' }
 $file=Join-Path $env:LOCALAPPDATA ("DAB-Gemini-Windows\jobs\"+$inputData.id+"\download.part")
 if (!(Test-Path -LiteralPath (Split-Path $file) -PathType Container)) { throw 'missing_job' }
 $mutex=[Threading.Mutex]::new($false,'Local\DAB-Gemini-Windows-UI')
@@ -130,8 +176,12 @@ try {
     if ($pattern.Current.WindowVisualState -eq 'Minimized') { $pattern.SetWindowVisualState('Normal') }
     $label=if ($Action -eq 'image') { '图片' } else { '音乐' }
     $selected='取消选择“'+$label+'”'
-    Invoke-Control (Wait-Control '发起新对话' Hyperlink)
-    Start-Sleep -Milliseconds 1200
+    if ($inputData.turn -gt 1) {
+        Assert-Parent
+    } else {
+        Invoke-Control (Wait-Control '发起新对话' Hyperlink)
+        Start-Sleep -Milliseconds 1200
+    }
     if (!(Find-Control $selected Button)) {
         Expand-Control (Wait-Control '上传和工具' Button)
         $null=Wait-Control '制作图片' CheckBox
@@ -140,20 +190,25 @@ try {
     }
     $null=Wait-Control $selected Button
     $box=Wait-Control '为 Gemini 输入提示' Edit
-    if ((Find-Control '复制提示' Button) -or (Find-Control '发送' Button)) { throw 'not_empty' }
+    if ((Get-Response).count -ne ($inputData.turn-1) -or (Find-Control '发送' Button)) { throw 'not_empty' }
     if ((Read-Value $box) -notin @('','描述你的图片','描述要创作的音乐','问问 Gemini')) { throw 'draft_changed' }
     $box.GetCurrentPattern([ValuePattern]::Pattern).SetValue($inputData.prompt)
     $send=Wait-Control '发送' Button
     if ((Read-Value $box) -cne $inputData.prompt.Trim()) { throw 'prompt_mismatch' }
     Write-Stage 'submitting'
     if ([Console]::ReadLine() -ne 'ack') { throw 'no_ack' }
+    if ($inputData.turn -gt 1) { Assert-Parent }
     if ((Read-Value $box) -cne $inputData.prompt.Trim() -or !(Find-Control $selected Button)) { throw 'draft_changed' }
     Invoke-Control $send
-    $null=Wait-Control '复制提示' Button 30
+    $until=[datetime]::UtcNow.AddSeconds(30)
+    while ((Get-Response).count -lt $inputData.turn) {
+        if ([datetime]::UtcNow -gt $until) { throw 'receipt_timeout' }
+        Start-Sleep -Milliseconds 500
+    }
     Write-Stage 'submitted'
     $target=Get-Download
     Assert-Request
-    Write-Stage 'downloading'
+    Write-Stage ("downloading "+(Get-Chat)).Trim()
     Invoke-Control $target
     Save-Result $file $Action
 } finally {

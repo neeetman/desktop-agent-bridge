@@ -31,17 +31,45 @@ that supports local commands. Replace the example path with your checkout.
    Leave the client open, with no draft or attachments. The adapter starts
    a new chat, may restore the window and opens Save As. Do not interact
    with the window during processing. Manual use can interrupt the job.
-3. Poll `gemini_job` with `{"id":"teapot-001"}`. Success returns a path
+3. Poll `gemini_job` with `{"id":"teapot-001","waitMs":15000}`. The optional
+   wait is bounded at 30 seconds. Success returns size, SHA-256 and a path
    under `%LOCALAPPDATA%\DAB-Gemini-Windows\jobs\<id>`. Results stay on
    disk, and chat history may remain in Gemini. Local IDs are shared by
    all callers under the same Windows account. Use unique, unpredictable IDs.
 
-Each server serializes its queue. A session mutex prevents overlapping
-desktop jobs across servers. A competing request may return `not_submitted`.
-An ID always refers to one request. Polling or repeating it cannot start
-another generation. When the outcome is unknown or a worker exits, check
-the Gemini conversation and job folder before taking further action.
-There is no automatic replay or restart recovery. The desktop backend
+### Continue the current chat
+
+Wait for a completed job with a conversation digest. Keep its chat selected.
+To edit the image above, call `gemini_image` with
+`{"id":"teapot-002","parentId":"teapot-001","prompt":"Change the glaze to blue"}`.
+For the next edit, use a fresh ID and set `parentId` to `teapot-002`.
+The same pattern applies to music. Every turn gets its own output folder.
+The adapter checks the chat digest, turn count, previous prompt and mode
+before submitting. It looks for download buttons after the last prompt.
+It cannot reopen an old chat, switch media types, or branch from an earlier
+turn. Keep unrelated jobs out of the queue while continuing a conversation.
+Older records without a conversation digest cannot be parents.
+
+### Output and scheduling
+
+For music set `format` to `mp3` (default) or `mp4` (cover video with audio).
+Use the same ID and format when checking a duplicate request. A different
+prompt, kind or format under an existing ID produces `id_conflict`.
+Clients that enable MCP logging at info or debug receive a best-effort
+`notifications/message` for jobs submitted during that connection.
+This does not wake an idle agent. The durable record is authoritative.
+
+Desktop processes share a FIFO SQLite queue under
+`%LOCALAPPDATA%\DAB-Gemini-Windows`. Queued prompts are stored locally
+in plaintext until claimed, then cleared from the row. Keep this directory
+private. A session mutex also guards the window. After a restart, sending
+a queued request again or submitting a new job resumes unclaimed work.
+Reading status alone does not start generation. A dead worker in preparation
+is marked `not_submitted`. Once sending could have started the outcome is
+`unknown` unless a finished download can be validated. A text-only result
+can return `no_media`. Inspect Gemini history before considering a new ID.
+Do not run older workers on the same profile. Earlier JSON records remain
+readable but cannot resume. The desktop backend
 expects a native Save As dialog. Automatic downloads, localization changes
 and different account layouts may prevent capture. Music generation and
 MP3 download remain experimental. No upload or reference edit tool is exposed.

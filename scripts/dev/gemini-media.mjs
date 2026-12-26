@@ -14,18 +14,40 @@ const home = 'https://gemini.google.com/app';
 const role = (page, name, type='button') => page.getByRole(type, { name, exact:true });
 const click = (page, name, type) => role(page,name,type).click();
 
-export function probe(file, kind) {
+export function probe(file, kind, format='mp3') {
   const info = JSON.parse(execFileSync('ffprobe', ['-v','error','-protocol_whitelist','file',
-    '-show_entries','stream=codec_name,width,height,channels,sample_rate:format=duration,format_name',
+    '-show_entries','stream=codec_type,codec_name,width,height,channels,sample_rate:stream_disposition=attached_pic:format=duration,format_name',
     '-of','json',file], {timeout:15000, windowsHide:true}));
-  const s = kind==='music'?info.streams.find(stream=>stream.codec_name==='mp3'):info.streams[0];
+  const s = kind==='music'?info.streams.find(stream=>stream.codec_type==='audio'):info.streams[0];
   if (kind === 'music') {
-    if (s?.codec_name !== 'mp3' || !(+info.format.duration > 0) || !s.channels) throw Error('invalid_audio');
+    if (!s?.channels || !(+info.format.duration>0) || !(+s.sample_rate>0)) throw Error('invalid_audio');
+    if(format==='mp4') {
+      const video=info.streams.find(v=>v.codec_type==='video'&&!v.disposition?.attached_pic);
+      if (!video?.width || !video.height || !info.format.format_name.split(',').includes('mp4')) throw Error('invalid_video');
+      return {ext:'mp4',seconds:+info.format.duration,channels:s.channels,hz:+s.sample_rate,width:video.width,height:video.height};
+    }
+    if (s.codec_name !== 'mp3'||info.format.format_name!=='mp3') throw Error('invalid_audio');
     return {ext:'mp3',seconds:+info.format.duration,channels:s.channels,hz:+s.sample_rate};
   }
   const ext = ({mjpeg:'jpg',png:'png',webp:'webp'})[s?.codec_name];
   if (!ext || !s.width || !s.height || info.streams.length !== 1) throw Error('invalid_image');
   return {ext,width:s.width,height:s.height};
+}
+
+export function finishDesktop(base,{id,kind,format}) {
+  const dir=join(base,'jobs',id);
+  const part=join(dir,'download.part');
+  const candidates=[part,...(kind==='image'?['jpg','webp','png']:[format]).map(ext=>join(dir,'result.'+ext))].filter(existsSync);
+  if (candidates.length!==1) throw Error('ambiguous_download');
+  const file=candidates[0];
+  const meta=probe(file,kind,format);
+  const path=join(dir,'result.'+meta.ext);
+  if (file!==part && file!==path) throw Error('unexpected_format');
+  const bytes=statSync(file).size;
+  if (!bytes || bytes>256*1024*1024) throw Error('unexpected_size');
+  const sha256=createHash('sha256').update(readFileSync(file)).digest('hex');
+  if (file===part) renameSync(file,path);
+  return {path,bytes,sha256,...meta};
 }
 
 export async function generate(page, kind, prompt, mark) {
@@ -144,9 +166,11 @@ function desktopRun(args,mark) {
     proc.stderr.on('data',data=>{if(failure.length<512) failure+=data.toString()});
     const lines=createInterface({input:proc.stdout});
     lines.on('line',line=>{
-      if (!['submitting','submitted','downloading'].includes(line)) return;
+      const match=/^downloading ([0-9a-f]{64})$/.exec(line);
+      if (!match&&!['submitting','submitted','downloading'].includes(line)) return;
       try {
-        mark(line);
+        if (match) mark('downloading',{conversation:match[1]});
+        else mark(line);
         if(line==='submitting') proc.stdin.end('ack\n');
       } catch(e) {proc.kill();reject(e)}
     });
@@ -164,13 +188,46 @@ const tools=['image','music','job'].map(kind=>({
   description:kind==='job'?'Read a local job by id.':(desktop?'Uses the visible Gemini Windows app and subscription. ':kind==='music'?'Short instrumental via Gemini Web. ':'Image via Gemini Web. ')+'Submit once. Reuse the same unique id on timeout. Never resubmit an unknown job.',
   inputSchema:{type:'object',additionalProperties:false,properties:kind==='job'?{id:idField}:{id:idField,prompt:{type:'string',minLength:1,maxLength:8000}},required:kind==='job'?['id']:['id','prompt']}
 }));
-if(desktop) tools.push({name:'gemini_status',description:'Read Gemini Windows availability without submitting.',inputSchema:{type:'object',properties:{},additionalProperties:false}});
+let jobs,logging=false;
+const watchers=new Map();
+const stop=new AbortController();
+if(desktop) {
+  for (const tool of tools.slice(0,2)) {
+    tool.inputSchema.properties.parentId={...idField,description:'Continue the last completed same-kind job in the currently open chat. Use a new id.'};
+  }
+  tools.push({name:'gemini_status',description:'Read Gemini Windows availability without submitting.',inputSchema:{type:'object',properties:{},additionalProperties:false}});
+  tools[1].inputSchema.properties.format={type:'string',enum:['mp3','mp4'],default:'mp3'};
+  tools[2].inputSchema.properties.waitMs={type:'integer',minimum:0,maximum:30000};
+  tools[2].description+=' Optionally wait up to 30000 ms for completion.';
+}
+function watch(id) {
+  if (!logging || watchers.has(id)) return;
+  const pending=jobs.wait(id,30*60*1000,stop.signal).then(data=>{
+    if (logging&&!stop.signal.aborted&&['completed','unknown','no_media','not_submitted'].includes(data.status)) {
+      console.log(JSON.stringify({jsonrpc:'2.0',method:'notifications/message',params:{level:'info',logger:'gemini-windows',data}}));
+    }
+  }).catch(()=>{}).finally(()=>watchers.delete(id));
+  watchers.set(id,pending);
+}
+async function desktopRequest(args,params) {
+  if (!jobs) {
+    const {openQueue}=await import('./gemini-queue.mjs');
+    jobs=openQueue(root,desktopRun,row=>finishDesktop(root,row));
+  }
+  const waitMs=params.waitMs??0;
+  if (!Number.isInteger(waitMs)||waitMs<0||waitMs>30000) throw Error('invalid_input');
+  const result=jobs.request({...args,format:params.format,parentId:params.parentId});
+  if (args.kind && result.status==='queued') enqueue(()=>jobs.drain());
+  if (args.kind && ['queued','preparing','submitting','submitted','downloading'].includes(result.status)) watch(args.id);
+  return waitMs?jobs.wait(args.id,waitMs):result;
+}
 let queue=Promise.resolve();
 function enqueue(execute) {
   queue=queue.then(execute).catch(()=>console.error('Job state unavailable. Check Gemini before retrying.'));
 }
 async function handle({method,params}) {
-  if (method==='initialize') return {protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:desktop?'gemini-windows':'gemini-web-p0',version:'0.1.0'}};
+  if (method==='initialize') return {protocolVersion:params.protocolVersion,capabilities:desktop?{tools:{},logging:{}}:{tools:{}},serverInfo:{name:desktop?'gemini-windows':'gemini-web-p0',version:'0.2.0'}};
+  if (desktop&&method==='logging/setLevel') {logging=['debug','info'].includes(params.level);return {}}
   if (method==='ping') return {};
   if (method==='tools/list') return {tools};
   if (method!=='tools/call'||!tools.some(t=>t.name===params.name)) throw Error('unsupported');
@@ -182,7 +239,7 @@ async function handle({method,params}) {
     } catch {return {isError:true,content:[{type:'text',text:'Gemini window unavailable or incompatible'}]}}
   }
   const args={id:params.arguments.id,prompt:params.arguments.prompt,kind:kind==='job'?undefined:kind};
-  const result=await job(root,args,(mark,file)=>desktop?desktopRun(args,mark):browserRun(args,mark,file),enqueue);
+  const result=desktop?await desktopRequest(args,params.arguments):await job(root,args,(mark,file)=>browserRun(args,mark,file),enqueue);
   return {content:[{type:'text',text:JSON.stringify(result)}],isError:['unknown','not_submitted','no_media'].includes(result.status)};
 }
 if (import.meta.main) {
@@ -197,9 +254,13 @@ if (import.meta.main) {
         id=request.id;
         console.log(JSON.stringify({jsonrpc:'2.0',id,result:await handle(request)}));
       } catch(e) {
-        const message=['unsupported','invalid_id','invalid_input','id_conflict'].includes(e.message)?e.message:'request_failed';
+        const message=['unsupported','invalid_id','invalid_input','invalid_parent','id_conflict','job_missing'].includes(e.message)?e.message:'request_failed';
         console.log(JSON.stringify({jsonrpc:'2.0',id,error:{code:message==='unsupported'?-32601:-32602,message}}));
       }
     }
+    stop.abort();
+    await queue;
+    await Promise.all(watchers.values());
+    jobs?.close();
   }
 }
