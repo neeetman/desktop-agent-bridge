@@ -21,7 +21,8 @@ class RouterDeltaRetentionTest(unittest.TestCase):
  def setUp(self):
   temp=tempfile.TemporaryDirectory(prefix='bridge-retention-delta-')
   self.addCleanup(temp.cleanup)
-  self.runtime=pathlib.Path(temp.name)/'runtime'
+  # plan() resolves its paths; a short 8.3 temp path would never equal them.
+  self.runtime=pathlib.Path(temp.name).resolve()/'runtime'
   directory=self.runtime/'router';directory.mkdir(parents=True)
   self.identifier='12345678-1234-1234-1234-123456789012'
   self.message=directory/f'message-{self.identifier}.md'
