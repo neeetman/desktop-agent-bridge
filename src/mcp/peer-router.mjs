@@ -9,12 +9,14 @@ import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '../core/contracts.mjs';
 import { writeJson, writeStartupJson } from '../lib/json-storage.mjs';
 import { RouterStateStore } from './router-state-store.mjs';
+import { readRouterSnapshot } from './router-persistence.mjs';
 import { WaitingAnswers } from './waiting-answers.mjs';
 import {publicResult,bridgeHeader,errorData} from '../core/collaboration.mjs';
 import {coordinator} from '../compat/compatibility.mjs';
 import {canaryReceipt} from '../compat/canary-receipts.mjs';
 import {delegationFile, delegationNotice, ownerDelegation, verifiedPeer} from './delegations.mjs';
 import {HealthMonitor} from './health-monitor.mjs';
+import healthSnapshot from '../core/health-snapshot.cjs';
 import {CallbackForwarder} from './callback-forwarder.mjs';
 import {SCRIPT_ROUTE,scriptCreateTask} from './script-callers.mjs';
 import {skillGuide,skillLookup} from './bridge-skill.mjs';
@@ -93,7 +95,8 @@ export class PeerRouter {
     // <root>/runtime/router -> <root>/archive, next to the protocol-file archives.
     this.archiveDirectory = archiveDirectory ?? path.resolve(directory, '..', '..', 'archive');
     this.stateFile = path.join(directory, 'state.json');
-    this.state = fs.existsSync(this.stateFile) ? JSON.parse(fs.readFileSync(this.stateFile)) : { version: 1, token: crypto.randomBytes(32).toString('hex'), messages: {}, jobs: {}, decisions: {}, keys: {} };
+    const recovered = readRouterSnapshot(this.stateFile, {allowNew:true});
+    this.state = recovered ? recovered.state : { version: 1, token: crypto.randomBytes(32).toString('hex'), messages: {}, jobs: {}, decisions: {}, keys: {} };
     for (const [key, entry] of Object.entries(this.state.keys)) {
       const message = this.state.messages[entry.id];
       if (!message || message.callerId) continue;
@@ -110,7 +113,7 @@ export class PeerRouter {
     this.answers=new WaitingAnswers({router:this,remote:this.remote,directory:path.join(directory,'..','approvals')});
     this.healthMonitor=new HealthMonitor({...healthOptions,initial:this.state.health,request:(...args)=>this.backendRequest(...args),onResult:(row,transition)=>this.recordHealth(row,transition)});
     this.requeueRefused();
-    this.store = new RouterStateStore({ file: this.stateFile, state: this.state, ...storeOptions });
+    this.store = new RouterStateStore({file:this.stateFile, state:this.state, incremental:'auto', ...storeOptions, previousBase:recovered?.previousBase});
     this.store.coolDown(); this.coolTimer = setInterval(() => this.store.coolDown(), 600000); this.coolTimer.unref();
     this.timer = setInterval(() => void this.tick(), pollMs); this.timer.unref(); this.save();
   }
@@ -519,6 +522,7 @@ export class PeerRouter {
     const leadMessage = this.state.messages[lead.id];
     for (const id of lead.batch) {
       if (id === lead.id || !this.state.jobs[id]) continue;
+      if (Object.isFrozen(this.state.jobs[id])) this.mutable(id);
       const job = this.state.jobs[id], before = job.status;
       job.status = lead.status; job.taskId = lead.taskId; job.observedTurnId = lead.observedTurnId;
       if (lead.error) job.error = lead.error; else delete job.error;
@@ -607,6 +611,7 @@ export class PeerRouter {
       // Write-ahead: after a crash a 'dispatching' record makes the restart look the
       // dispatch up by its durable key instead of posting it again.
       if (!await this.save()) return this.postponeDispatch(job);
+      if (this.store.closed) return;
       let task;
       try {
         if(message.kind==='decision_answer'){
@@ -621,6 +626,7 @@ export class PeerRouter {
           // Persist the exact link before dispatch; after a restart the callback may
           // already be answered, so keep using its durable continuation result.
           if (!await this.save()) return this.postponeDispatch(job);
+          if (this.store.closed) return;
           if(job.resumeDecisionId){
             const snapshot=await this.backendRequest(message.to.app,`/v1/threads/${message.to.threadId}`);
             if(snapshot.thread?.status?.type==='active'){
@@ -724,7 +730,11 @@ export class PeerRouter {
       try { this.remote.tick(); } catch (error) { console.error(`remote tick failed: ${error.message}`); }
       const candidates = new Map();
       // Answers unblock paused tasks and may overtake older unsent notifications.
-      const jobs=Object.values(this.state.jobs).sort((a,b)=>Number(this.state.messages[b.id]?.kind==='decision_answer')-Number(this.state.messages[a.id]?.kind==='decision_answer'));
+      // Completed history cannot dispatch. Keep batch followers for the repair
+      // pass below, even when their job has already been marked completed.
+      const jobs=Object.values(this.state.jobs)
+        .filter(job=>job.batchLead || (!job.relay && (job.needsLookup || ['queued','dispatching','delivered'].includes(job.status))))
+        .sort((a,b)=>Number(this.state.messages[b.id]?.kind==='decision_answer')-Number(this.state.messages[a.id]?.kind==='decision_answer'));
       // A batch follower only moves with its lead. If the router stopped between the lead's
       // dispatch and the copy to its followers, copy now; a follower whose lead is gone is unknown.
       for (const job of jobs) {
@@ -925,25 +935,67 @@ export class PeerRouter {
   close() { clearInterval(this.timer);clearInterval(this.healthTimer);clearInterval(this.callbackTimer);clearInterval(this.maintenanceTimer);clearInterval(this.coolTimer);this.healthMonitor.close();this.store.close(); }
 }
 
+// Only deep-frozen pairs can reuse a redacted receipt. Mutable receipts can
+// change between saves, and thawing replaces the message or job identity.
+function queueResponse(router, cache, request, response) {
+  const rows = Object.values(router.state.messages).reverse();
+  const hash = crypto.createHash('sha256').update('{"messages":[');
+  for (let i = 0; i < rows.length; i++) {
+    const message = rows[i], job = router.state.jobs[message.id];
+    const cached = cache.get(message);
+    let text;
+    if (cached && cached.job === job) text = cached.text;
+    else {
+      text = JSON.stringify(publicResult(router.delivery(message)));
+      if (Object.isFrozen(message) && Object.isFrozen(job)) cache.set(message, {job, text});
+    }
+    if (i) hash.update(',');
+    hash.update(text);
+    rows[i] = text;
+  }
+  const tag = '"' + hash.update(']}').digest('hex') + '"';
+  response.setHeader('ETag', tag);
+  response.setHeader('Cache-Control', 'no-store');
+  if (request.headers['if-none-match'] === tag) {
+    response.writeHead(304); response.end(); return;
+  }
+  response.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+  response.end('{"messages":[' + rows.join(',') + ']}');
+}
+
 export async function startRouter({ gemini, directory, port = 43130, backendRequest, healthOptions, delegationPath, storeOptions } = {}) {
   const initializing=(req,res)=>{res.writeHead(503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Router is initializing',code:'SERVICE_INITIALIZING'}));};
   const server=http.createServer(initializing);
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   try {
   const router = new PeerRouter({ directory, backendRequest, healthOptions, delegationPath, storeOptions });
+  const receiptCache = new WeakMap();
+  // Independent native operations do not report Router state. Never replace
+  // their actual outcome with an unrelated queue flush error.
+  const independent = new Set(['/health','/v1/health/snapshot','/v1/compatibility','/v1/native',
+    '/v1/gemini','/v1/create-task','/v1/set-permissions','/v1/waiting/read','/v1/waiting/answer']);
   if (!backendRequest) router.remote.openApps = openApps;
   const handleRequest = async (request, response) => {
     // A response never runs ahead of the state it reports: if anything changed while
     // the request was handled, answer once that change is on disk (as the old
     // synchronous save did), without holding up other requests meanwhile.
-    const generation = router.store.generation;
+    let pathname;
     const reply = async (status, body) => {
       const payload = JSON.stringify(publicResult(body));
-      if (router.store.generation !== generation) await router.store.whenDurable();
+      // A duplicate can arrive after the first request mutated memory but
+      // before its write completed. Do not acknowledge either on a failed save.
+      const needsCommit = router.store.pending && !independent.has(pathname);
+      if (status < 300 && needsCommit && !await router.store.whenDurable()) {
+        response.writeHead(503, {'Content-Type': 'application/json; charset=utf-8'});
+        response.end(JSON.stringify({code:'STATE_NOT_DURABLE',dispatchStage:'unknown',
+          error:'Router state could not be saved. Check the existing request before retrying.'}));
+        return;
+      }
       response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(payload);
     };
     try {
       const url = new URL(request.url, 'http://localhost');
+      pathname = url.pathname;
       if (request.headers.origin) throw bad(401, 'Local router authorization required');
       // Script callers authenticate with their own whitelisted credential, never the router token.
       if (request.method === 'POST' && url.pathname === SCRIPT_ROUTE) {
@@ -952,6 +1004,7 @@ export async function startRouter({ gemini, directory, port = 43130, backendRequ
       }
       if (request.headers.authorization !== `Bearer ${router.state.token}`) throw bad(401, 'Local router authorization required');
       if (request.method === 'GET' && url.pathname === '/health') return reply(200, { ok: true, canaryProtocol:1, pid: process.pid, messages: Object.keys(router.state.messages).length });
+      if (request.method === 'GET' && url.pathname === '/v1/health/snapshot') return reply(200, { health: healthSnapshot(router.state.health) });
       if(request.method==='GET'&&url.pathname==='/v1/compatibility')return reply(200,await coordinator.doctor());
       let data = {}; if (request.method === 'POST') { let bytes = 0; const chunks = []; for await (const chunk of request) { bytes += chunk.length; if (bytes > 1024 * 1024) throw bad(413, 'Request too large'); chunks.push(chunk); } data = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
       const validation=canaryReceipt(router.directory,url.pathname,data);
@@ -1034,7 +1087,9 @@ export async function startRouter({ gemini, directory, port = 43130, backendRequ
         // Without who: every decision (the console's waiting list); with it, the ones that chat answers.
         case '/v1/decisions': return reply(200, { decisions: Object.values(router.state.decisions).filter(row => (data.who === undefined || equal(row.to, address(data.who))) && (!data.status || row.status === data.status)) });
         case '/v1/outbox': return reply(200, router.outbox(data));
-        case '/v1/queue': return reply(200,{messages:Object.values(router.state.messages).map(m=>router.delivery(m)).reverse()});
+        case '/v1/queue':
+          if (request.method === 'GET') return queueResponse(router, receiptCache, request, response);
+          return reply(200,{messages:Object.values(router.state.messages).map(m=>router.delivery(m)).reverse()});
         case '/v1/message': { const alias=data.from && router.state.keys[`${address(data.from).app}:${data.from.threadId}:${data.id}`]; const message = router.state.messages[alias?.id ?? data.id]; if (!message) throw bad(404, 'Message not found'); return reply(200, { message, job: router.state.jobs[message.id], delivery:router.delivery(message) }); }
         case '/v1/native': { if (!['codex', 'claude', 'deepseek', 'antigravity'].includes(data.app) || !/^\/v1\/(threads|projects|models|capabilities|tasks)(?:[/?]|$)/.test(data.route) || (data.method && data.method !== 'GET')) throw bad(400, 'Read-only native route required'); return reply(200, await router.backendRequest(data.app, data.route)); }
         default: throw bad(404, 'Unknown route');

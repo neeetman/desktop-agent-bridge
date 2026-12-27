@@ -81,10 +81,85 @@ function rendererFixture(bridge) {
       loginStartup: async () => false, onMaximized() {}, windowAction: async () => false, theme: async () => ({}),
       canaryWatch: async () => ({enabled: false, attempts: {}}), maintenance: async () => null, ...bridge}}};
   vm.createContext(context);
-  for (const file of ['i18n.js', 'hive-model.js', 'hive-view.js', 'answer-card.js', 'renderer.js'])
+  for (const file of ['i18n.js', 'hive-model.js', 'hive-view.js', 'answer-card.js', 'workbench.js', 'renderer.js'])
     vm.runInContext(fs.readFileSync(new URL(file, consoleRoot), 'utf8') + (file === 'renderer.js' ? '\nglobalThis.api={select,page,state,toggleAsk};' : ''), context);
   return {element, api: () => context.api};
 }
+
+test('the workbench loads on demand and a late memory response cannot replace the selected chats', async () => {
+  const calls = [], opened = [];
+  let finish;
+  const f = rendererFixture({
+    resources: () => new Promise(resolve => { calls.push('memory'); finish = resolve; }),
+    sessions: async source => {
+      calls.push(source);
+      return {source, limit: 50, unavailable: [], sources: [{id:'local'}, {id:'codex'}],
+        rows: [{app: 'codex', title: '<script>1</script>', project: 'Alpha', threadId: 'safe-id',
+          canOpen: true, status: 'active', hostId: source === 'local' ? 'local' : 'ssh:remote'},
+          {app: 'claude', title: 'title', threadId: 'other', protected: true, awaiting: 'input'}]};
+    },
+    threads: async (...args) => { if (args[0] === 'open-indexed') opened.push(args); return {}; },
+    queue: async () => ({messages: []}), icons: async () => ({}),
+  });
+  const tick = () => new Promise(setImmediate);
+  await tick();
+  assert.deepEqual(calls, []);
+  f.api().page('workbench');
+  assert.deepEqual(calls, ['memory']);
+  f.element('wb-tabs').onclick({target:{closest:() => ({dataset:{wbTab:'sessions'}})}});
+  await tick();
+  const content = f.element('wb-content');
+  const html = content.innerHTML;
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(html, /受保护会话/);
+  assert.doesNotMatch(html, /<script>|data-wb-copy="1"/);
+  finish({rows: []});
+  await tick();
+  assert.equal(content.innerHTML, html);
+  const open = () => content.onclick({target:{closest:() => ({dataset:{wbOpen:'0'}})}});
+  await open();
+  assert.deepEqual(opened, [['open-indexed','codex','safe-id']]);
+  f.element('wb-status').value = 'waiting';
+  f.element('wb-status').onchange();
+  assert.doesNotMatch(content.innerHTML, /Alpha/);
+  f.element('wb-source').value = 'codex';
+  f.element('wb-source').onchange();
+  await tick();
+  assert.match(content.innerHTML, /ssh:remote/);
+  assert.doesNotMatch(content.innerHTML, /data-wb-open/);
+  await open();
+  assert.equal(opened.length, 1);
+  f.element('wb-search').value = 'absent';
+  f.element('wb-search').oninput();
+  assert.match(content.innerHTML, /没有符合条件的会话/);
+  f.api().page('space');
+  assert.equal(content.innerHTML, '');
+  assert.deepEqual(calls, ['memory', 'local', 'codex']);
+});
+
+test('workbench separates memory measures and marks missing usage and historical limits', async () => {
+  const row = (id, value) => ({id, processes: 1, workingSetPrivate: value * 2 ** 20, privateBytes: 308 * 2 ** 20});
+  const usage = {status:'partial', records:1, reasons:['budget'], totals:{total:123, input:110, output:13},
+    daily:[{date:'2026-04-04', records:1, total:123}], limits:[]};
+  const f = rendererFixture({
+    resources: async () => ({rows:[row('mcp',10),row('claude',200)]}),
+    usage: async () => ({start:'2026-03-29', end:'2026-04-04', apps:{claude:usage,
+      codex:{...usage, limits:[{windowMinutes:300, usedPercent:125, observedAt:1000, resetsAt:2000}]}}}),
+    queue: async () => ({messages: []}), icons: async () => ({}), threads: async () => ({}),
+  });
+  const content = f.element('wb-content');
+  f.api().page('workbench');
+  await new Promise(setImmediate);
+  assert.match(content.innerHTML, /210 MiB/);
+  assert.match(content.innerHTML, /308 MiB/);
+  f.element('wb-tabs').onclick({target:{closest:() => ({dataset:{wbTab:'usage'}})}});
+  await new Promise(setImmediate);
+  assert.match(content.innerHTML, /已达扫描上限/);
+  assert.match(content.innerHTML, /缓存写入<\/dt><dd>—/);
+  assert.match(content.innerHTML, /非实时/);
+  assert.match(content.innerHTML, /125%/);
+  assert.doesNotMatch(content.innerHTML, /data-w="125"|NaN|undefined|style=/);
+});
 
 test('the console opens on the board and explains a selected message', async () => {
   const rows = [

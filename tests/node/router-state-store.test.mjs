@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PeerRouter, startRouter } from '../../src/mcp/peer-router.mjs';
-import { COLD_AFTER_MS, RouterStateStore } from '../../src/mcp/router-state-store.mjs';
+import { COLD_AFTER_MS, RouterStateStore, loadRouterState } from '../../src/mcp/router-state-store.mjs';
 
 const refusal = code => Object.assign(new Error(code), { code });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -76,7 +76,7 @@ test('large state: /health answers well within the supervisor budget while saves
     assert.ok(latencies.length >= 20, 'health was polled throughout the saves');
     assert.ok(refused >= 8, 'saves really went through EPERM retries');
     assert.ok(worst < 2500, `worst /health latency ${worst} ms`);
-    const saved = JSON.parse(fs.readFileSync(path.join(directory, 'state.json'), 'utf8'));
+    const saved = loadRouterState(path.join(directory, 'state.json'));
     assert.equal(Object.keys(saved.messages).length, COUNT + HOT);
     assert.equal(saved.token, router.state.token);
     assert.ok(hotIds.slice(0, 480).every(id => saved.jobs[id].status === 'completed' && saved.messages[id].status === 'completed'));
@@ -97,6 +97,8 @@ test('serialized state matches JSON.stringify and old finished local messages ar
   state.messages[waiting] = message(waiting, { status: 'queued' }); state.jobs[waiting] = { id: waiting, status: 'queued' };
   const store = new RouterStateStore({ file: path.join(os.tmpdir(), 'unused.json'), state });
   assert.equal(store.coolDown(), 3);
+  assert.ok(Object.isFrozen(state.keys['codex:sender:k0']));
+  assert.equal(Object.isFrozen(state.keys['codex:sender:k3']),false);
   assert.ok(Object.isFrozen(state.messages[cold]) && Object.isFrozen(state.jobs[cold]) && Object.isFrozen(state.messages[cold].consumption));
   for (const id of [hot, reply, relayed, waiting]) assert.equal(Object.isFrozen(state.messages[id]), false, id);
   assert.equal(store.serialize(), JSON.stringify(state) + '\n');
@@ -108,6 +110,68 @@ test('serialized state matches JSON.stringify and old finished local messages ar
   assert.deepEqual(Object.keys(state.messages), order);
   assert.equal(store.serialize(), JSON.stringify(state) + '\n');
   assert.equal(JSON.parse(store.serialize()).messages[cold].archivedAt, 'now');
+});
+
+test('chunked router snapshot preserves UTF-8 bytes across large keys, cold and hot rows, and omitted values', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'router-chunks-'));
+  const file = path.join(directory, 'state.json');
+  const state = largeState(2, 2);
+  const [cold, , hot] = Object.keys(state.messages);
+  const text = '消息 📦🧪 "引号" \\ \n'.repeat(12000);
+  state.messages[cold].text = text;
+  state.jobs[hot].prompt = text;
+  state.messages[hot].extra = undefined;
+  state.extra = undefined;
+  state.relay = { values: [undefined, '缓存 🧩', null] };
+  for (let n = 0; n < 512; n++)
+    state.keys['键🔑' + n] = { id: hot, fingerprint: '指纹🦋'.repeat(200), omitted: undefined };
+  state.keys.missing = undefined;
+  const store = new RouterStateStore({ file, state });
+  try {
+    assert.equal(store.coolDown(), 2);
+    assert.equal(Object.isFrozen(state.jobs[cold]), true);
+    assert.equal(Object.isFrozen(state.jobs[hot]), false);
+    const expected = Buffer.from(JSON.stringify(state) + '\n', 'utf8');
+    const chunks = store.serializeChunks();
+    assert.ok(Array.isArray(chunks) && chunks.length > 1);
+    assert.ok(chunks.every(chunk => typeof chunk === 'string'));
+    assert.ok(Buffer.concat(chunks.map(chunk => Buffer.from(chunk, 'utf8'))).equals(expected),
+      'encoding each chunk independently must preserve surrogate pairs');
+    assert.ok(Buffer.from(store.serialize(), 'utf8').equals(expected));
+    assert.equal(await store.save(), true);
+    assert.ok(fs.readFileSync(file).equals(expected), 'the published file must match JSON.stringify byte for byte');
+  } finally { store.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('chunked router snapshot isolates an in-flight save from later mutations of live rows', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'router-snapshot-'));
+  const file = path.join(directory, 'state.json');
+  const state = largeState(1, 1);
+  const [, hot] = Object.keys(state.messages);
+  state.keys['codex:sender:k1'].fingerprint = '快照🌏'.repeat(100000);
+  const expected = Buffer.from(JSON.stringify(state) + '\n', 'utf8');
+  const store = new RouterStateStore({ file, state });
+  try {
+    const capture = store.serializeChunks.bind(store);
+    let captures = 0;
+    store.serializeChunks = () => {
+      const chunks = capture();
+      if (++captures === 1) {
+        state.messages[hot].consumption.status = 'acknowledged';
+        state.jobs[hot].status = 'completed';
+        state.keys['codex:sender:k1'].fingerprint = 'changed';
+        state.keys.added = { id: hot, fingerprint: 'later' };
+      }
+      return chunks;
+    };
+    assert.equal(await store.save(), true);
+    assert.equal(captures, 1, 'save must take one synchronous snapshot before writing');
+    assert.ok(fs.readFileSync(file).equals(expected), 'the first generation contains only pre-mutation values');
+    const changed = Buffer.from(JSON.stringify(state) + '\n', 'utf8');
+    assert.ok(!changed.equals(expected));
+    assert.equal(await store.save(), true);
+    assert.ok(fs.readFileSync(file).equals(changed), 'the next save publishes the changed generation');
+  } finally { store.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('acknowledging, archiving, replying to and deleting frozen messages persists across a restart', async () => {

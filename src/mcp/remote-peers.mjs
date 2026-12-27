@@ -51,19 +51,35 @@ export function boundedTurns(turns, { turnLimit = READ_LIMITS.defaultTurns, limi
   const wanted = Math.min(Math.max(1, Number.isSafeInteger(turnLimit) ? turnLimit : limits.defaultTurns), limits.maxTurns);
   let kept = (Array.isArray(turns) ? turns : []).slice(0, wanted).map(shorten);
   const available = Array.isArray(turns) ? turns.length : 0;
-  // Linear: every turn and item is measured once (this runs on the router's main thread,
-  // and repeated JSON.stringify of a long chat blocked it for seconds).
+  // Stop measuring when the next turn cannot fit. Serializing every discarded
+  // turn first can materialize tens of MiB for a 96 KiB result. Keep shortening
+  // above unchanged so truncatedStrings still counts the whole requested slice.
   const bytes = value => Buffer.byteLength(JSON.stringify(value));
-  const sizes = kept.map(bytes);
+  const itemBytes = item => item === undefined ? 4 : bytes(item); // JSON arrays encode holes as null.
   let total = 2, count = 0; // "[" + "]"
-  while (count < kept.length && total + sizes[count] + (count ? 1 : 0) <= limits.maxBytes) { total += sizes[count] + (count ? 1 : 0); count++; }
+  for (const turn of kept) {
+    const items = Array.isArray(turn?.items) ? turn.items : null;
+    let next = total + (count ? 1 : 0) + bytes(items ? { ...turn, items: [] } : turn);
+    if (items) {
+      for (let i = 0; i < items.length && next <= limits.maxBytes; i++)
+        next += (i ? 1 : 0) + itemBytes(items[i]);
+    }
+    if (next > limits.maxBytes) break;
+    total = next;
+    count++;
+  }
   let droppedItems = 0;
   if (count === 0 && kept.length && Array.isArray(kept[0].items)) {
     // The newest turn alone is too large: keep its latest items so the newest replies stay visible.
-    const items = kept[0].items, itemSizes = items.map(bytes);
+    const items = kept[0].items;
     const shell = bytes({ ...kept[0], items: [], droppedEarlierItems: items.length }) + 2; // + "[" "]" around the turn list
     let used = shell, first = items.length;
-    while (first > 0 && used + itemSizes[first - 1] + (first < items.length ? 1 : 0) <= limits.maxBytes) { used += itemSizes[first - 1] + (first < items.length ? 1 : 0); first--; }
+    while (first > 0) {
+      const size = itemBytes(items[first - 1]) + (first < items.length ? 1 : 0);
+      if (used + size > limits.maxBytes) break;
+      used += size;
+      first--;
+    }
     if (first < items.length) { droppedItems = first; kept = [{ ...kept[0], items: items.slice(first), droppedEarlierItems: first }]; }
     else kept = [];
   } else kept = kept.slice(0, count);
@@ -289,7 +305,8 @@ export class RemotePeers {
     if (record) return this.commandOutcome(record);
     const base = { action: command.action, controller: controllerId, startedAt: new Date().toISOString(), expiresAt: command.expiresAt };
     this.state.commands[command.id] = { ...base, status: 'started' };
-    this.router.save(); await this.router.store?.whenDurable?.();
+    if (await this.router.save() === false || this.router.store?.closed)
+      throw error(503, 'STATE_NOT_DURABLE', 'Command start could not be saved. The action was not executed.');
     let result;
     try { result = { outcome: 'ok', result: await this.runAction(command) }; }
     catch (caught) { result = { outcome: 'error', error: { code: caught.code ?? 'ERROR', message: caught.message } }; }
@@ -658,12 +675,15 @@ export class RemotePeers {
 
   expireItems() {
     const now = Date.now();
+    let changed = false;
     for (const item of Object.values(this.state.items)) {
       if (item.status !== 'pending' || item.expiresAt > now) continue;
       delete this.state.items[item.id];
+      changed = true;
       const job = this.router.state.jobs[item.id], message = this.router.state.messages[item.id];
       if (job?.relay && job.status === 'queued') { job.status = message.status = 'expired'; job.error = 'Message TTL elapsed before it reached the relay'; }
     }
+    if (changed) this.router.save();
   }
 
   // Runs on every router tick.

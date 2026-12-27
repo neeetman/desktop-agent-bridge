@@ -6,6 +6,7 @@ import {withCapability} from '../../compat/compatibility.mjs';
 import {DELEGATION_NOTICE_LEAD} from '../../mcp/delegations.mjs';
 import answerLib from '../../core/answer-gate.cjs';
 import claudeAnswer from './claude-answer.cjs';
+import {ClaudeHistory, startsTurn, archivedTurn, noteHistorySize} from './claude-history.mjs';
 
 const answers = claudeAnswer(answerLib);
 
@@ -66,6 +67,8 @@ export class ClaudeNative {
     const response = await fetch(`${connection.baseUrl}/rpc`, { method: 'POST', headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ method, args }), signal: AbortSignal.timeout(65000) });
     const body = await response.json();
     if (!response.ok || body.error) throw Object.assign(new Error(body.error ?? `Native relay HTTP ${response.status}`), {status:response.status, code:body.code, dispatchNotStarted:body.dispatchNotStarted});
+    if(method==='getTranscriptPage'||method==='getTranscriptTail')
+      noteHistorySize(body.result,Number(response.headers?.get?.('content-length')));
     return body.result;
   }
 }
@@ -73,12 +76,9 @@ export class ClaudeNative {
 export function claudeTurns(messages, session) {
   const turns = []; let current;
   for (const row of messages) {
+    if(row.isSidechain)continue;
     const content = row.message?.content;
-    const userText = typeof content === 'string' ? content : Array.isArray(content) ? content.filter(x => x.type === 'text').map(x => x.text).join('\n') : '';
-    // CLI-local commands are logged as user rows, but do not start model turns.
-    // They can arrive after a dispatch baseline when the transcript is flushed.
-    const localCommand = /^\s*<(?:command-name|local-command-(?:stdout|stderr|caveat))>/.test(userText);
-    if (row.type === 'user' && userText && !row.isMeta && !localCommand && !(Array.isArray(content)&&content.some(item=>item.type==='tool_result'))) {
+    if (startsTurn(row)) {
       if(current?.status==='inProgress'){
         if(current.items.some(item=>item.phase==='final_answer')){
           current.status='completed';current.completedAt=current.finalMessageAt;current.completionEvidence='native-final-message-before-next-user';
@@ -151,6 +151,8 @@ export function existingDirectory(cwd) {
 }
 
 export class ClaudeTools {
+  history = new ClaudeHistory();
+  archivedSnapshots = new WeakMap();
   provider = 'claude';
   transport = 'claude-desktop-native-main-renderer-rpc';
   callerThread = 'claude-desktop-native-controller';
@@ -238,15 +240,56 @@ export class ClaudeTools {
     }
     return this.call('send_message_to_thread',args);
   }
-  async readTrackedTurn(threadId,turnId){
-    let cursor='',rows=[];const cursors=new Set();
-    for(let page=0;page<40;page++){
-      const result=await this.native.request('getTranscriptPage',[threadId,cursor,200]);
-      if(!Array.isArray(result.messages)||result.found===false)return null;
-      rows=[...result.messages,...rows];const index=rows.findIndex(row=>row.type==='user'&&row.uuid===turnId);
-      if(index>=0){const session=await this.native.request('getSession',[threadId]);return claudeTurns(rows.slice(index),session).find(turn=>turn.id===turnId)??null;}
-      if(!result.hasMore||!result.messages.length)return null;
-      cursor=result.messages[0].uuid;if(!cursor||cursors.has(cursor))return null;cursors.add(cursor);
+  async readThread(args,watch=false) {
+    const {threadId,turnLimit=10}=args;
+    const session=await this.native.request('getSession',[threadId]);
+    if(!session||session.sessionId!==threadId)throw Object.assign(new Error('Claude session not found'),{status:404,code:'THREAD_NOT_FOUND',dispatchNotStarted:true,dispatchStage:'notStarted'});
+    const active=!!(session.turnRunning||session.isRunning);
+    const short=watch && session.isArchived===true && !active && session.sessionId===threadId;
+    const parts=[];
+    let hasMore=false,count=0;
+    for await (const page of this.history.pages(this.native,threadId,{tail:true,short})) {
+      parts.push(page.rows);
+      count+=page.rows.filter(row=>row.type==='user').length;
+      hasMore=page.more;
+      if(count>=turnLimit)break;
+    }
+    const rows=parts.reverse().flat();
+    const turns=claudeTurns(rows,session).reverse();
+    const snapshot={thread:{id:session.sessionId,kind:'claude',hostId:'local',title:session.title,cwd:session.cwd,
+      archived:session.isArchived===true,status:{type:active?'active':'idle'}},
+      turns:turns.slice(0,turnLimit),hasMore:hasMore||turns.length>turnLimit};
+    if(short&&!turns.length && rows.at(-1)?.message?.stop_reason==='end_turn')
+      this.archivedSnapshots.set(snapshot,{session,anchor:rows.at(-1)});
+    return snapshot;
+  }
+  async readWatch(args) { return this.readThread(args,true); }
+  async readTrackedTurn(threadId,turnId,snapshot) {
+    const archived=this.archivedSnapshots.get(snapshot);
+    if(archived?.session.sessionId===threadId) {
+      const {session,anchor}=archived;
+      const turn=await archivedTurn(session,turnId,anchor);
+      if(turn) {
+        const current=await this.native.request('getSession',[threadId]);
+        if(current?.sessionId===threadId&&current.cliSessionId===session.cliSessionId&&current.isArchived&&
+           !current.turnRunning&&!current.isRunning&&current.lastActivityAt===session.lastActivityAt)return turn;
+        return null;
+      }
+    }
+    // Retain the next real user as a boundary, discarding all newer turns.
+    // Evaluate the target only when its original user UUID has been reached.
+    const suffix=[];
+    for await(const page of this.history.pages(this.native,threadId)) {
+      for(let i=page.rows.length-1;i>=0;i--){
+        const row=page.rows[i];
+        if(row.type==='user'&&row.uuid===turnId){
+          const session=await this.native.request('getSession',[threadId]);
+          if(!session||(session.sessionId&&session.sessionId!==threadId))return null;
+          return claudeTurns([row,...suffix.reverse()],session).find(turn=>turn.id===turnId)??null;
+        }
+        if(row.type==='user')suffix.length=0;
+        suffix.push(row);
+      }
     }
     return null;
   }
@@ -301,12 +344,7 @@ export class ClaudeTools {
           // The server id of a chat that has one: Claude's own links find the local chat from it.
           ...(serverSession(x) ? { linkId: serverSession(x) } : {}) })) };
       }
-      case 'read_thread': {
-        const session = await this.native.request('getSession', [args.threadId]);
-        if (!session) throw Object.assign(new Error('Claude session not found'), {status: 404, code: 'THREAD_NOT_FOUND', dispatchNotStarted: true, dispatchStage: 'notStarted'});
-        const tail = await this.native.request('getTranscriptTail', [args.threadId, 200]);
-        return { thread: { id: session.sessionId, kind: 'claude', hostId: 'local', title: session.title, cwd: session.cwd, archived: session.isArchived===true, status: { type: session.turnRunning || session.isRunning ? 'active' : 'idle' } }, turns: claudeTurns(tail.messages, session).reverse().slice(0, args.turnLimit ?? 10), hasMore: tail.hasMore };
-      }
+      case 'read_thread': return this.readThread(args);
       case 'create_thread': {
         let cwd;
         if (args.cwd) cwd = existingDirectory(args.cwd);

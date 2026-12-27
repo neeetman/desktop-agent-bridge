@@ -64,6 +64,27 @@ test('a Codex build without the history mode keeps the recent list', async () =>
   assert.equal(tools.resolveThreadHostId('p'), SSH);
 });
 
+test('strict console listings cannot fall back to a combined sidebar or alter the delivery cache', async () => {
+  const old = desktop(() => ({}), {modes: null});
+  await assert.rejects(old.tools.call('list_threads', {threadScope: 'host', hostId: 'local'}), {code: 'CAPABILITY_UNSUPPORTED'});
+  assert.deepEqual(old.calls, []);
+  const {tools, calls} = desktop((name, args) => {
+    if (name === 'list_hosts') return {hosts: ['local', REMOTE, SSH, SSH, 'durable'].map(hostId => ({hostId}))};
+    if (args.hostId === SSH) throw Error('offline');
+    return {threads: [row('same-id', args.hostId, 12), row('other', 'durable', 13)]};
+  });
+  const remote = await tools.call('list_threads', {threadScope: 'remote'});
+  assert.deepEqual(calls.map(c => c.args.hostId), [undefined, REMOTE, SSH]);
+  assert.deepEqual(remote.remoteHostIds, [REMOTE, SSH]);
+  assert.deepEqual(remote.unavailableHosts.map(h => h.hostId), [SSH]);
+  assert.deepEqual(remote.threads.map(t => t.id), ['same-id']);
+  assert.equal(tools.resolveThreadHostId('same-id'), 'local');
+  const selected = await tools.call('list_threads', {threadScope: 'host', hostId: REMOTE});
+  assert.deepEqual(calls.at(-1).args, {mode: 'history', hostId: REMOTE, limit: 50});
+  assert.deepEqual(selected.threads.map(t => t.id), ['same-id']);
+  assert.equal(tools.resolveThreadHostId('same-id'), 'local');
+});
+
 test('a health probe asks Codex about this machine only', async () => {
   assert.equal(nativeProbeRoute('codex'), '/v1/threads?limit=1&hostId=local');
   assert.equal(nativeProbeRoute('claude'), '/v1/threads?limit=1');

@@ -175,14 +175,17 @@ export class DesktopTools {
   // The default "recent" list builds the whole sidebar: it pages through every stored chat
   // and waits for every host, so with hundreds of chats it takes 15 s or never answers.
   // "history" returns one page of one host with the same rows. Builds without it keep "recent".
-  // With hostId only that host is asked, so a health probe never waits for another machine.
-  async listRecent(invokeTool, {hostId: only, ...args} = {}) {
+  // In history mode a hostId limits the query to that one host.
+  // The console opts into a strict scope. Do not change the delivery cache
+  // while browsing or let a legacy combined sidebar query contact other hosts.
+  async listRecent(invokeTool, {hostId: only, threadScope, ...args} = {}) {
     if (this.historyList === undefined) {
       const {tools} = await this.rpc.request('tools/list', {threadStartKind: 'all'});
       const modes = tools?.find(item => item.name === 'list_threads')?.inputSchema?.properties?.mode?.enum;
       this.historyList = Array.isArray(modes) && modes.includes('history');
     }
     if (!this.historyList) {
+      if (threadScope) throw compatError('CAPABILITY_UNSUPPORTED', 'This desktop cannot list Codex chats by host');
       const value = await invokeTool('list_threads', args);
       this.cacheThreadList(value);
       return value;
@@ -191,25 +194,34 @@ export class DesktopTools {
     const page = async (hostId, timeoutMs) => {
       const {threads} = await invokeTool('list_threads', {mode: 'history', hostId, limit}, timeoutMs);
       if (!Array.isArray(threads)) throw compatError('CONTRACT_MISMATCH', 'Native list_threads history response changed');
-      return threads;
+      return threadScope ? threads.filter(thread => thread?.hostId === hostId) : threads;
     };
     if (only) {
       const threads = await page(only);
-      this.cacheThreadList({threads});
+      if (!threadScope) this.cacheThreadList({threads});
       return {pinnedThreads: [], threads};
     }
-    const unavailableHosts = [];
+    const unavailableHosts = [], remoteOnly = threadScope === 'remote';
+    let remoteHostIds;
     const remotes = async () => {
       let hosts;
-      try { hosts = (await invokeTool('list_hosts', {}, REMOTE_LIST_TIMEOUT_MS)).hosts ?? []; }
+      try {
+        hosts = (await invokeTool('list_hosts', {}, REMOTE_LIST_TIMEOUT_MS)).hosts;
+        if (remoteOnly && !Array.isArray(hosts)) throw Error('Host list unavailable');
+        hosts ??= [];
+      }
       catch (error) { unavailableHosts.push({hostId: null, error: error.message}); return []; }
-      const pages = await Promise.all(hosts.map(host => host.hostId).filter(isDeliverableCodexRemoteHost).map(hostId =>
+      const ids = hosts.map(host => host.hostId).filter(isDeliverableCodexRemoteHost);
+      remoteHostIds = remoteOnly ? [...new Set(ids)].slice(0, 50) : ids;
+      const pages = await Promise.all(remoteHostIds.map(hostId =>
         page(hostId, REMOTE_LIST_TIMEOUT_MS).catch(error => { unavailableHosts.push({hostId, error: error.message}); return []; })));
       return pages.flat();
     };
-    const [local, remote] = await Promise.all([page('local'), remotes()]);
+    const [local, remote] = await Promise.all([remoteOnly ? [] : page('local'), remotes()]);
     const threads = [...local, ...remote].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    this.cacheThreadList({threads});
+    if (!threadScope) this.cacheThreadList({threads});
+    if (remoteOnly) return {pinnedThreads: [], threads: threads.slice(0, limit), remoteHostIds: remoteHostIds ?? [], unavailableHosts,
+      coverage: 'One page of recent unarchived Codex chats from up to 50 connected remote hosts.'};
     return {pinnedThreads: [], threads: threads.slice(0, limit), ...unavailableHosts.length ? {unavailableHosts} : {},
       coverage: 'Filters apply to the most recently updated unarchived Codex chats on this machine and its connected remote hosts; this is not an exhaustive historical search.'};
   }

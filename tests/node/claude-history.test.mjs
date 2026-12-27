@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {ClaudeTools, claudeTurns} from '../../src/adapters/claude/claude-native.mjs';
+import {archivedTurn, ClaudeHistory} from '../../src/adapters/claude/claude-history.mjs';
+
+const user=uuid=>({type:'user',uuid,message:{content:'question'}});
+const final=(uuid,text='done')=>({type:'assistant',uuid,timestamp:'2026-11-10T12:00:00Z',
+  message:{stop_reason:'end_turn',content:[{type:'text',text}]}});
+const tool=uuid=>({type:'user',uuid,message:{content:[{type:'tool_result',content:'x'.repeat(10000)}]}});
+const tooLarge=()=>Object.assign(Error('Lifecycle response too large'),{status:502});
+
+test('smaller pages preserve turn boundaries, discard tool payloads and remember only the width',async()=>{
+  const calls=[],tools=new ClaudeTools();
+  let answer='first';
+  tools.native={async request(method,args){
+    if(method==='getSession')return {sessionId:'one',isRunning:true};
+    calls.push([method,...args]);
+    if(method==='getTranscriptTail') {
+      if(args[1]>16)throw tooLarge();
+      return {messages:[tool('tool'),final('answer',answer),user('next')],hasMore:true};
+    }
+    assert.equal(args[1],'tool');
+    if(args[2]>8)throw tooLarge();
+    return {messages:[user('question'),tool('tool')],hasMore:false,found:true};
+  }};
+  const read=()=>tools.call('read_thread',{threadId:'one',turnLimit:2});
+  const first=await read();
+  assert.deepEqual(first.turns.map(x=>[x.id,x.status]),[['next','inProgress'],['question','completed']]);
+  assert.equal(first.turns[1].items[0].text,'first');
+  assert.deepEqual(calls.map(x=>x.at(-1)),[32,16,16,8]);
+  answer='new';
+  const second=await read();
+  assert.equal(second.turns[1].items[0].text,'new');
+  assert.deepEqual(calls.slice(4).map(x=>x.at(-1)),[8,8]);
+  assert.ok(!JSON.stringify(second).includes('x'.repeat(100)));
+});
+
+test('single-row overflow, transient native failures and non-advancing cursors fail closed',async()=>{
+  const history=new ClaudeHistory();
+  async function read(request,id){
+    for await(const page of history.pages({request},id))assert.equal(page.more,true);
+  }
+  const sizes=[];
+  await assert.rejects(read(async(method,args)=>{sizes.push(args.at(-1));throw tooLarge();},'chat'),/too large/);
+  assert.deepEqual(sizes,[32,16,8,4,2,1]);
+  let n=0;
+  await assert.rejects(read(async()=>{n++;throw new Error('unavailable');},'chat2'),/unavailable/);
+  assert.equal(n,1);
+  await assert.rejects(read(async()=>({messages:[user('repeated')],hasMore:true}),'chat3'),{code:'CLAUDE_HISTORY_INCOMPLETE'});
+  await assert.rejects(read(async()=>({messages:[],found:false}),'chat4'),{code:'CLAUDE_HISTORY_INCOMPLETE'});
+  await assert.rejects(read(async()=>({messages:[user(undefined)],hasMore:false}),'chat5'),{code:'CLAUDE_HISTORY_INCOMPLETE'});
+  assert.equal(claudeTurns([user('parent'),{type:'result',isSidechain:true}],{})[0].status,'inProgress');
+});
+
+test('archived completion needs the native final plus an unbroken compacted chain to that very user',async t=>{
+  const projects=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-history-'));
+  t.after(()=>fs.rmSync(projects,{recursive:true,force:true}));
+  const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+  const session={cliSessionId:id(0),originCwd:path.resolve('fixture-project'),isArchived:true,turnRunning:false,isRunning:false};
+  const folder=path.join(projects,session.originCwd.replace(/[^A-Za-z0-9]/g,'-'));
+  fs.mkdirSync(folder);
+  const file=path.join(folder,id(0)+'.jsonl');
+  const question=user(id(1)),anchor=final(id(4));
+  const rows=[question,{uuid:id(2),type:'system',subtype:'compact_boundary',logicalParentUuid:id(1)},
+    {...user(id(3)),isCompactSummary:true,parentUuid:id(2)},{...anchor,parentUuid:id(3)}];
+  const save=items=>fs.writeFileSync(file,items.map(x=>JSON.stringify({sessionId:id(0),...x})).join('\n'));
+  const verify=(state=session,turn=id(1),last=anchor)=>archivedTurn(state,turn,last,{projects});
+  save(rows);
+  assert.equal(claudeTurns(rows,session).length,1);
+  const match=await verify();
+  assert.equal(match.id,id(1));
+  assert.equal(match.completedAt,anchor.timestamp);
+  assert.equal(match.completionEvidence,'native-final-after-compaction');
+  assert.equal(match.items[0].text,'done');
+  assert.equal(await verify({...session,isRunning:true}),null);
+  assert.equal(await verify({...session,isArchived:false}),null);
+  assert.equal(await verify(session,id(3)),null);
+  assert.equal(await verify(session,id(1),final(id(4),'different')),null);
+  assert.equal(await verify({...session,cliSessionId:'../elsewhere'}),null);
+  for(const override of [{isCompactSummary:false},{parentUuid:id(8)},{isSidechain:true},{parentUuid:id(3)},{sessionId:id(8)}]){
+    save(rows.map((r,i)=>i===2?{...r,...override}:r));
+    assert.equal(await verify(),null);
+  }
+  save([...rows,question]);
+  assert.equal(await verify(),null);
+  save([...rows,{type:'result',uuid:id(5),parentUuid:anchor.uuid,is_error:true}]);
+  assert.equal(await verify(),null);
+  save(rows);fs.appendFileSync(file,'\n{');
+  assert.equal(await verify(),null);
+});

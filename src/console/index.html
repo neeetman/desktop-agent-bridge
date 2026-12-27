@@ -10,6 +10,7 @@
     <title>Desktop Agent Bridge</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="console.css" />
+    <link rel="stylesheet" href="workbench.css" />
   </head>
   <body>
     <header class="titlebar">
@@ -23,6 +24,7 @@
       </div>
       <nav class="lamps" id="lamps" aria-label="系统状态"></nav>
       <div class="top-actions">
+        <button id="workbench-button" data-page="workbench" aria-pressed="false" title="工作台" aria-label="工作台"><i data-icon="overview"></i><span>工作台</span></button>
         <span class="checked" id="checked-at"></span>
         <button class="icon-button" id="refresh" title="刷新" aria-label="刷新"><i data-icon="refresh"></i></button>
         <button class="icon-button theme-toggle" id="theme-toggle" title="切换主题" aria-label="切换主题">
@@ -89,6 +91,31 @@
         <button id="sheet-close" class="icon-button" aria-label="关闭，回到空间" title="回到空间 (Esc)">×</button>
       </header>
       <div class="sheet-body" id="sheet-body">
+        <section data-view="workbench" hidden>
+          <div class="wb-bar">
+            <div class="segmented" id="wb-tabs" role="group" aria-label="工作台">
+              <button data-wb-tab="resources" aria-pressed="true" class="active">内存</button>
+              <button data-wb-tab="sessions" aria-pressed="false">会话</button>
+              <button data-wb-tab="usage" aria-pressed="false">用量</button>
+            </div>
+            <span id="wb-time" class="muted small"></span>
+            <button id="wb-reload" class="secondary"><i data-icon="refresh"></i>刷新</button>
+          </div>
+          <div id="wb-clients" hidden></div>
+          <div id="wb-tools" hidden>
+            <select id="wb-source" aria-label="会话来源"></select>
+            <select id="wb-app" aria-label="按应用筛选"></select>
+            <select id="wb-status" aria-label="按状态筛选">
+              <option value="">全部状态</option>
+              <option value="waiting">等待处理</option>
+              <option value="busy">运行中</option>
+              <option value="idle">空闲</option>
+            </select>
+            <label class="search"><i data-icon="search"></i><input id="wb-search" type="search" placeholder="搜索标题、项目或会话 ID" aria-label="搜索会话" /></label>
+          </div>
+          <p id="wb-note" role="status" class="muted small"></p>
+          <div id="wb-content"></div>
+        </section>
         <section data-view="messages" hidden>
           <div class="toolbar">
             <label class="search"><i data-icon="search"></i><input id="search" placeholder="搜索消息 ID、会话、应用或节点" aria-label="搜索消息" /></label>
@@ -264,6 +291,7 @@
     <script src="hive-model.js"></script>
     <script src="hive-view.js"></script>
     <script src="answer-card.js"></script>
+    <script src="workbench.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

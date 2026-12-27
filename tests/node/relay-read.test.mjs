@@ -22,6 +22,18 @@ test('read results shorten long strings and drop older turns to fit one envelope
   assert.equal(boundedTurns(undefined).returnedTurns, 0);
 });
 
+test('remote history limits count escaped UTF-8, delimiters and the shortened strings of dropped turns', () => {
+  const first = {id:'1',items:[{text:'a"\\'}, {text:'我🌍\n'}, null]};
+  const second = {id:'2',items:[]};
+  const extra = {id:'3',items:[{text:'x'.repeat(100)}]};
+  const exact = Buffer.byteLength(JSON.stringify([first,second]));
+  const run = maxBytes => boundedTurns([first,second,extra],{limits:{...READ_LIMITS,maxStringChars:10,maxBytes}});
+  assert.deepEqual(run(exact).turns,[first,second]);
+  assert.deepEqual(run(exact-1).turns,[first]);
+  assert.equal(run(exact-1).truncatedStrings,1);
+  assert.equal(run(exact-1).truncated,true);
+});
+
 test('bounding a very long chat stays fast (it runs on the router main thread)', () => {
   const turns = Array.from({ length: 10 }, (_, i) => ({ id: 't' + i, items: Array.from({ length: 400 }, (_, j) => ({ text: '字'.repeat(3000) + j })) }));
   const started = performance.now();

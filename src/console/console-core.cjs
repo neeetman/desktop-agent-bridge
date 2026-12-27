@@ -33,16 +33,19 @@ function beginMaintenance(label) {
 async function read(file) {
   return JSON.parse(await fs.readFile(path.join(root, file), "utf8"));
 }
-async function local(file, route, timeoutMs = 5000) {
+async function localResponse(file, route, timeoutMs, etag) {
   const c = await read(file);
   const base = new URL(c.baseUrl);
   if (base.protocol !== "http:" || base.hostname !== "127.0.0.1")
     throw Error("Invalid local endpoint");
-  const res = await fetch(new URL(route, base), {
-    headers: { Authorization: "Bearer " + c.token },
+  return fetch(new URL(route, base), {
+    headers: { Authorization: "Bearer " + c.token, ...(etag ? { "If-None-Match": etag } : {}) },
     redirect: "error",
     signal: AbortSignal.timeout(timeoutMs),
   });
+}
+async function local(file, route, timeoutMs = 5000) {
+  const res = await localResponse(file, route, timeoutMs);
   if (!res.ok) throw Error("HTTP " + res.status);
   return res.json();
 }
@@ -91,22 +94,34 @@ async function cli(...args) {
   );
 }
 const REVIEW_LABELS = { confirmed_delivered: "已确认送达或已执行", confirmed_not_delivered: "已确认没有送达", ignored: "忽略" };
-async function queueWithReviews() {
-      const queue = await local("runtime/router/connection.json", "/v1/queue", 20000);
-      const reviews = await read("runtime/console-reviews.json").catch(error => {
-        if (error.code === "ENOENT") return {};
-        throw error;
-      });
-      for (const row of queue.messages) {
-        // The router's record wins; console-reviews.json holds notes written before it had one.
-        if (row.review) { row.reviewOutcome = row.review.outcome; row.reviewNote = row.review.note; row.reviewedAt = row.review.reviewedAt;
-          row.review = REVIEW_LABELS[row.review.outcome] + (row.review.note ? "：" + row.review.note : ""); continue; }
-        const review = reviews[row.id];
-        if (review && review.stage === row.stage && review.jobStatus === row.jobStatus && review.reason === row.reason)
-          row.review = review.note;
-      }
-      relayView.annotateQueue(queue.messages, await relayNodes());
-      return queue;
+async function queueWithReviews(previous) {
+  const reviews = await read("runtime/console-reviews.json").catch(error => {
+    if (error.code === "ENOENT") return {};
+    throw error;
+  });
+  // A node rename or a legacy review changes the view even when the router
+  // receipts are identical. Ignore unrelated relay heartbeat timestamps.
+  const nodes = await relayNodes();
+  const names = nodes?.configured ? [nodes.self, ...(nodes.nodes ?? [])].map(n => [n?.nodeId, n?.name]) : [];
+  const view = createHash("sha256").update(JSON.stringify([reviews, names])).digest("hex");
+  const tag = previous?.view === view && typeof previous.etag === "string" &&
+    /^"[a-f0-9]{64}"$/.test(previous.etag) ? previous.etag : null;
+  const res = await localResponse("runtime/router/connection.json", "/v1/queue", 20000, tag);
+  if (tag && res.status === 304) return { unchanged: true };
+  if (!res.ok) throw Error("HTTP " + res.status);
+  const queue = await res.json();
+  const etag = res.headers.get("etag");
+  if (etag) queue.revision = { etag, view };
+  for (const row of queue.messages) {
+    // The router's record wins; console-reviews.json holds notes written before it had one.
+    if (row.review) { row.reviewOutcome = row.review.outcome; row.reviewNote = row.review.note; row.reviewedAt = row.review.reviewedAt;
+      row.review = REVIEW_LABELS[row.review.outcome] + (row.review.note ? "：" + row.review.note : ""); continue; }
+    const review = reviews[row.id];
+    if (review && review.stage === row.stage && review.jobStatus === row.jobStatus && review.reason === row.reason)
+      row.review = review.note;
+  }
+  relayView.annotateQueue(queue.messages, nodes);
+  return queue;
 }
 
 // Multi-machine view. Sources: runtime/relay/{config,identity,heartbeat,exposure}.json
@@ -230,18 +245,7 @@ function monitorRow(value) {
   return row ? {state: row.state ?? null, code: row.code ?? null, error: row.error ?? row.detail ?? null,
     time: typeof row.time === "number" ? new Date(row.time * 1000).toISOString() : null} : null;
 }
-// The router persists the latest probe result per app. Probes run only when a
-// session calls bridge_health, so the console shows the sample's age and never
-// starts a probe itself. Only health fields leave this function.
-async function latestHealth() {
-  const saved = (await optionalJson("runtime/router/state.json"))?.health ?? {};
-  return Object.fromEntries(Object.entries(saved).filter(([, row]) => row && typeof row === "object").map(([app, row]) => [app, {
-    status: row.status, ok: row.ok, checkedAt: row.checkedAt, elapsedMs: row.elapsedMs,
-    failedStep: row.failedStep, errorCode: row.errorCode, error: row.error, repair: row.repair,
-    consecutiveFailures: row.consecutiveFailures, lastSuccessAt: row.lastSuccessAt,
-    steps: (row.steps ?? []).map(({step, elapsedMs, timeoutMs, ok, errorCode}) => ({step, elapsedMs, timeoutMs, ok, errorCode})),
-  }]));
-}
+const latestHealth = require("./health.cjs")({ root, local, read });
 async function certification(profileId) {
   const run = /-caps-([0-9a-f]{8})$/.exec(profileId ?? "")?.[1];
   if (!run) return null;
@@ -385,6 +389,12 @@ async function activateWhenIdle(app, profileId) {
   await cli("compat", "prune").catch((e) => logLine("Package cleanup:", e.message));
 }
 const handlers = {};
+const sessionIndex = require("./session-index.cjs")({ local, localPost, relayNodes, read });
+const resources = require("./resources.cjs");
+const usage = require("./usage.cjs");
+handlers["resources"] = () => resources();
+handlers["usage"] = () => usage();
+handlers["sessions"] = source => sessionIndex(source);
 handlers["queue"] = queueWithReviews;
 // Owner deletion of one finished message (and its linked reply): preview, confirm, then
 // the router archives the records under archive/ before deleting them.
@@ -609,18 +619,22 @@ const SESSION_LINKS = {
 function linkCommand(url, platform = process.platform) {
   return platform === "win32" ? ["rundll32.exe", ["url.dll,FileProtocolHandler", url]] : platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
 }
-function openSession(app, threadId) {
-  // The server id comes from this host's own list of waiting chats, never from the page.
-  const linkId = waiting.value?.find((row) => row.app === app && row.threadId === threadId)?.linkId;
+async function openSession(app, threadId, indexed = false) {
+  // Only the host can supply a server id. A remote row must never open a local chat.
+  if (indexed && !await sessionIndex.authorizeOpen(app, threadId)) throw Error("Unsupported chat link");
+  const linkId = indexed ? sessionIndex.linkId(threadId) :
+    waiting.value?.find((row) => row.app === app && row.threadId === threadId)?.linkId;
   const url = typeof threadId === "string" && Object.hasOwn(SESSION_LINKS, app) && SESSION_LINKS[app](threadId, linkId);
   if (!url) throw Error("Unsupported chat link");
   const [command, args] = linkCommand(url);
-  execFile(command, args, { windowsHide: true }, () => {});
+  await new Promise((resolve, reject) => execFile(command, args, { windowsHide: true, timeout: 10000 },
+    error => error ? reject(Error("Could not open chat link")) : resolve()));
   return { opened: true };
 }
 // "titles" (default): names for the board, keyed [node|]app|chat. "waiting": chats that wait for their person.
 // "open": show one chat in its app. One method keeps the console shells' method lists unchanged.
 handlers["threads"] = async (what, app, threadId) => {
+  if (what === "open-indexed") return openSession(app, threadId, true);
   if (what === "open") return openSession(app, threadId);
   if (what === "waiting") {
     const remote = remoteWaiting().catch(() => []), decisions = localDecisions();

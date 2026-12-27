@@ -27,6 +27,8 @@ The status request waits approximately 2.5 seconds for new probes. If a probe is
 
 `runtime/router/health-probes.jsonl` records every failed probe and confirmed transition, plus one successful sample per app every five minutes. Failure notices include the failing step, elapsed time, and error code. Treat these as local operational data.
 
+The console reads the most recent samples through the authenticated local `GET /v1/health/snapshot` endpoint. Reading this snapshot never starts a probe or changes a subscription. The original timestamps indicate the age of each result. When the router is offline or lacks this endpoint, the console reads the saved state and caches only the displayed health fields until the file changes.
+
 ## Listing Codex chats
 
 A Codex listing asks this machine and each connected remote host for one page of recent chats and merges them by update time. This machine's answer is required; a remote host that does not answer within 8 seconds is named in `unavailableHosts`. Codex's combined list is not used, so a listing carries no pins, sidebar sections, cloud chats or ChatGPT conversations. With `hostId` only that host is asked. Codex builds without per-host pages keep the combined list.

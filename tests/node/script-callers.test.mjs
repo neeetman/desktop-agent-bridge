@@ -70,6 +70,29 @@ test('creates a Claude task attributed to the script caller under standing owner
   }finally{await f.close();}
 });
 
+test('an unsaved script reservation and its duplicate cannot dispatch',async()=>{
+  const f=await fixture();
+  const store=f.running.router.store;
+  let refuse=true;
+  try{
+    store.incremental=true;
+    store.retryMs=20;
+    store.replace={attempts:1,rename(from,to){
+      if(refuse)throw Object.assign(new Error('refused'),{code:'EPERM'});
+      fs.renameSync(from,to);
+    }};
+    const request={idempotencyKey:'evt-unsaved-001'};
+    for(let i=0;i<2;i++)await assert.rejects(f.create(request),{code:'STATE_NOT_DURABLE'});
+    assert.equal(f.posts.length,0);
+    // A retry may already have captured the replace options while awaiting I/O.
+    // Let that same attempt observe the disk becoming available.
+    refuse=false;
+    assert.equal(await store.whenDurable(),true);
+    assert.equal((await f.create(request)).id,'task-1');
+    assert.equal(f.posts.length,1);
+  }finally{refuse=false;store.replace={};await f.close();}
+});
+
 test('missing or wrong token is rejected before anything is dispatched',async()=>{
   const f=await fixture();
   try{

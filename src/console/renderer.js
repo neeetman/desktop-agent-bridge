@@ -107,6 +107,7 @@ const kinds = { message: tr("消息"), reply: tr("回复"), health: tr("健康�
 const PENDING = ["queued", "waiting_for_adapter", "waiting_for_contract", "waiting_for_connection", "dispatching", "awaiting_ack", "relayed", "accepted"];
 const FILTERS = [["", tr("全部")], ["pending", tr("待处理")], ["delivered", tr("已投递")], ["read", tr("已读 / 已回复")], ["issue", tr("需检查")], ["reviewed", tr("已复核")]];
 const PAGES = {
+  workbench: [tr("工作台"), tr("客户端内存、近期会话与本机用量")],
   messages: [tr("消息台账"), tr("全部投递记录：筛选、复核记录与删除")],
   relay: [tr("多机"), tr("经公网中继连接的其他机器与会话共享")],
   compat: [tr("适配"), tr("桌面构建与适配包：从 GitHub 获取或验收")],
@@ -1359,9 +1360,12 @@ function render() {
   renderAbout();
   hydrate();
 }
+let workbench;
 // "space" is home. Every other page is a sheet laid over the space from the right.
 function page(name, options = {}) {
+  if (state.page === "workbench") workbench?.close();
   state.page = name;
+  $("workbench-button").setAttribute("aria-pressed", String(name === "workbench"));
   state.index = 0;
   if (options.filter !== undefined) state.filter = options.filter;
   const open = name !== "space";
@@ -1374,6 +1378,10 @@ function page(name, options = {}) {
     $("sheet-body").scrollTo(0, 0);
   }
   render();
+  if (name === "workbench") {
+    workbench ??= window.createWorkbench({ $, esc, tr, time, badge, monogram, hydrate, toast, appName, locale: I18n.locale, bridge: window.bridge });
+    workbench.open();
+  }
   if (name === "setup" && !state.setupLoading) void loadSetup();
   if (name === "relay") void loadRelay();
 }
@@ -1611,17 +1619,21 @@ function errors() {
   $("alert").textContent = msg;
   $("alert").title = msg;
 }
-let fetching = false, inspecting = false;
+let fetching = false, inspecting = false, queueRevision;
 async function queue() {
   if (fetching) return;
   fetching = true;
   try {
-    const { messages } = await window.bridge.queue();
-    const changed = JSON.stringify(messages) !== JSON.stringify(state.rows) || state.queueError;
+    const { messages, revision, unchanged } = await window.bridge.queue(queueRevision);
+    if (unchanged) return;
+    // Older routers have no revision. Keep their existing comparison path.
+    const changed = revision || state.queueError || JSON.stringify(messages) !== JSON.stringify(state.rows);
     state.rows = messages;
+    queueRevision = revision;
     state.queueError = "";
     if (changed) { state.detail = null; render(); }
   } catch (e) {
+    queueRevision = undefined;
     state.queueError = tr("无法读取队列。{0}", e.message);
     render();
   } finally { fetching = false; errors(); }
@@ -1761,7 +1773,10 @@ function schemeChanged() {
 $("theme-toggle").addEventListener("click", () => void applyTheme(darkScheme() ? "light" : "dark"));
 if (typeof matchMedia === "function") matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", schemeChanged);
 
-$("refresh").onclick = () => { queue(); desktops(); loadRelay(); void loadTitles(); void loadWaiting(); if (state.page === "setup") loadSetup(); };
+$("refresh").onclick = () => {
+  if (state.page === "workbench") return workbench.refresh();
+  queue(); desktops(); loadRelay(); void loadTitles(); void loadWaiting(); if (state.page === "setup") loadSetup();
+};
 let reopen = null;
 try { reopen = sessionStorage.getItem("reopen"); sessionStorage.removeItem("reopen"); } catch {}
 page(reopen === "settings" ? "settings" : "space");

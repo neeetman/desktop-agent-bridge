@@ -4,6 +4,9 @@
 // never reads a token.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod clients;
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -204,7 +207,7 @@ fn only(window: &WebviewWindow, label: &str) -> Result<(), String> {
 const METHODS: &[&str] = &[
     "queue", "delete-message", "maintenance", "desktops", "relay", "relay-exposure", "relay-rename",
     "message-detail", "update", "certify", "setup", "canary-watch", "review-message",
-    "threads", "previews", "icons", "answers", "language",
+    "threads", "previews", "icons", "answers", "language", "resources", "usage", "sessions",
 ];
 
 #[tauri::command]
@@ -226,6 +229,8 @@ fn window_action(window: WebviewWindow, action: String) -> Result<Value, String>
         "toggleMaximize" => done(if window.is_maximized().unwrap_or(false) { window.unmaximize() } else { window.maximize() }),
         "drag" => done(window.start_dragging()),
         "close" => done(window.close()),
+        #[cfg(windows)]
+        name if name.starts_with("client:") => Ok(Value::Bool(clients::focus(&name[7..]))),
         _ => Err("Invalid window action".into()),
     }
 }

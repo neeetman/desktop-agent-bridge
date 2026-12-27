@@ -79,7 +79,17 @@ export function writeText(file, text, options) {
   try {
     // Atomic replacement alone can publish a filename before its contents
     // survive an unexpected shutdown.
-    fs.writeFileSync(temporary, text, { flag: 'wx', mode: 0o600, flush: true });
+    if (typeof text === 'string' || ArrayBuffer.isView(text)) {
+      fs.writeFileSync(temporary, text, { flag: 'wx', mode: 0o600, flush: true });
+    } else {
+      // A synchronous shutdown may need to flatten a large Router snapshot.
+      // Consume each buffer before the generator reuses it, then flush once.
+      const fd = fs.openSync(temporary, 'wx', 0o600);
+      try {
+        for (const chunk of text) fs.writeFileSync(fd, chunk);
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+    }
     replaceFile(temporary, file, options);
   } catch (error) {
     try { fs.rmSync(temporary, { force: true }); } catch {}

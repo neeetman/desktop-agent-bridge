@@ -1,5 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { writeText, writeTextAsync } from '../lib/json-storage.mjs';
+import { prepareSnapshot, publishSnapshot, removeBase } from './router-persistence.mjs';
+export { loadRouterState } from './router-persistence.mjs';
 
 // Persists the router state without stopping the event loop.
 //
@@ -19,6 +21,24 @@ export const COLD_AFTER_MS = 24 * 3600 * 1000;
 const COLD_JOB = new Set(['completed', 'failed', 'interrupted', 'expired']);
 const COLD_MESSAGE = new Set(['completed', 'replied', 'consumed', 'delivered', 'failed', 'interrupted', 'expired']);
 
+// writeFile awaits each iterable chunk before asking for the next one. Reuse
+// that scratch space only inside one write, never across overlapping saves.
+function* encodeSnapshot(parts) {
+  const block = Buffer.allocUnsafe(256 * 1024);
+  let used = 0;
+  for (const part of parts) {
+    const text = typeof part === 'string' ? part : JSON.stringify(part);
+    const bytes = Buffer.byteLength(text);
+    if (used && used + bytes > block.length) {
+      yield block.subarray(0, used);
+      used = 0;
+    }
+    if (bytes > block.length) yield Buffer.from(text);
+    else used += block.write(text, used);
+  }
+  if (used) yield block.subarray(0, used);
+}
+
 export function deepFreeze(value) {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     Object.freeze(value);
@@ -28,8 +48,12 @@ export function deepFreeze(value) {
 }
 
 export class RouterStateStore {
-  constructor({ file, state, log = message => console.error(message), retryMs = 2000, coalesceMs = 0, replace = {}, now = Date.now } = {}) {
-    Object.assign(this, { file, state, log, retryMs, coalesceMs, replace, now });
+  constructor({ file, state, log = message => console.error(message), retryMs = 2000, coalesceMs = 0, replace = {}, now = Date.now,
+    incremental = false, previousBase } = {}) {
+    Object.assign(this, { file, state, log, retryMs, coalesceMs, replace, now, incremental });
+    this.baseFile = previousBase;
+    this.base = null;
+    this.checkpointGeneration = 0;
     this.generation = 0; this.durableGeneration = 0;
     this.waiters = []; this.timer = null; this.writing = null; this.closed = false;
     this.failure = null; this.cache = new WeakMap(); this.lastSerializeMs = 0;
@@ -40,6 +64,13 @@ export class RouterStateStore {
     this.generation++;
     this.schedule(this.failure ? this.retryMs : this.coalesceMs);
     return this.whenDurable();
+  }
+
+  // Like save(), this waits for the requested generation, including when an
+  // older write is already running. A failed checkpoint is retried as one.
+  checkpoint() {
+    this.checkpointGeneration = this.generation + 1;
+    return this.save();
   }
 
   whenDurable(generation = this.generation) {
@@ -68,11 +99,22 @@ export class RouterStateStore {
     let failed = false;
     this.writing = (async () => {
       const started = performance.now();
-      const text = this.serialize();
+      const useDelta = this.incremental === true || (this.incremental === 'auto' &&
+        (this.baseFile || Object.keys(this.state.messages).length >= 512 || Object.keys(this.state.keys).length >= 512));
+      const rebase = this.checkpointGeneration > this.durableGeneration;
+      const snapshot = useDelta ? prepareSnapshot(this.state, rebase ? null : this.base) : null;
+      const chunks = snapshot ? null : this.serializeChunks();
       this.lastSerializeMs = performance.now() - started;
       // A newer copy written synchronously by close() wins; this one is discarded.
-      const attempts = await writeTextAsync(this.file, text, { ...this.replace, proceed: () => !this.closed });
-      if (!attempts) return;
+      const options = { ...this.replace, proceed: () => !this.closed };
+      const published = snapshot
+        ? await publishSnapshot(this.file, snapshot, options, encodeSnapshot)
+        : await writeTextAsync(this.file, encodeSnapshot(chunks), options);
+      if (!published || this.closed) return;
+      const old = this.baseFile;
+      this.base = snapshot?.base;
+      this.baseFile = this.base?.file;
+      if (old && old !== this.baseFile) removeBase(old);
       this.durableGeneration = Math.max(this.durableGeneration, generation);
       if (this.failure) { this.log(`router state saved after ${this.failure.count} failed attempt(s)`); this.failure = null; }
       this.settle(generation, true);
@@ -94,35 +136,54 @@ export class RouterStateStore {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.timer); this.timer = null;
-    if (this.pending || this.writing) {
-      try { writeText(this.file, this.serialize(), this.replace); this.durableGeneration = this.generation; }
+    if (this.pending || this.writing || this.baseFile) {
+      try {
+        writeText(this.file, encodeSnapshot(this.serializeChunks(true)), this.replace);
+        this.durableGeneration = this.generation;
+        removeBase(this.baseFile);
+        this.base = this.baseFile = null;
+      }
       catch (error) { this.log(`router state save failed at shutdown (${error.code ?? 'SAVE_FAILED'})`); }
     }
     this.settle(Infinity, this.durableGeneration >= this.generation);
   }
 
-  // The same document JSON.stringify(state) produces, reusing the text of frozen records.
-  serialize() {
-    const parts = [];
+  // Snapshot every mutable row before yielding to I/O. Keep complete JSON
+  // strings as separate pieces so cached rows never need to be concatenated
+  // and a UTF-16 surrogate pair is never split across two encodings.
+  serializeChunks(streamFrozen = false) {
+    const chunks = ['{'];
+    let comma = '';
     for (const [key, value] of Object.entries(this.state)) {
-      const text = (key === 'messages' || key === 'jobs') && value && typeof value === 'object' ? this.serializeMap(value) : JSON.stringify(value);
-      if (text !== undefined) parts.push(`${JSON.stringify(key)}:${text}`);
+      if (['messages', 'jobs', 'keys'].includes(key) && value && typeof value === 'object' && !Array.isArray(value)) {
+        chunks.push(comma + JSON.stringify(key) + ':{');
+        let separator = '';
+        for (const id of Object.keys(value)) {
+          const row = value[id];
+          const frozen = row && typeof row === 'object' && Object.isFrozen(row);
+          let text = frozen ? (streamFrozen ? row : this.cache.get(row)) : undefined;
+          if (text === undefined) {
+            text = JSON.stringify(row);
+            if (text === undefined) continue;
+            if (frozen) this.cache.set(row, text);
+          }
+          chunks.push(separator + JSON.stringify(id) + ':', text);
+          separator = ',';
+        }
+        chunks.push('}');
+      } else {
+        const text = JSON.stringify(value);
+        if (text === undefined) continue;
+        chunks.push(comma + JSON.stringify(key) + ':', text);
+      }
+      comma = ',';
     }
-    return `{${parts.join(',')}}\n`;
+    chunks.push('}\n');
+    return chunks;
   }
 
-  serializeMap(map) {
-    const parts = [];
-    for (const [id, row] of Object.entries(map)) {
-      let text;
-      if (row && typeof row === 'object' && Object.isFrozen(row)) {
-        text = this.cache.get(row);
-        if (text === undefined) { text = JSON.stringify(row); this.cache.set(row, text); }
-      } else text = JSON.stringify(row);
-      if (text !== undefined) parts.push(`${JSON.stringify(id)}:${text}`);
-    }
-    return `{${parts.join(',')}}`;
-  }
+  // Single-string representation for diagnostics and byte parity checks.
+  serialize() { return this.serializeChunks().join(''); }
 
   // Remote and relayed messages keep changing through relay receipts, and a message
   // that still expects a reply or turn evidence can change too; they stay mutable.
@@ -141,6 +202,12 @@ export class RouterStateStore {
       const job = jobs[message.id];
       if (!this.coolable(message, job, cutoff)) continue;
       deepFreeze(message); deepFreeze(job); frozen++;
+    }
+    // A cold idempotency record repeats much of its message. It is never
+    // patched in place: deletion replaces the entry with a new tombstone.
+    // Reuse its serialized form under the same immutability rule.
+    for (const entry of Object.values(this.state.keys ?? {})) {
+      if (entry && messages[entry.id] && Object.isFrozen(messages[entry.id])) deepFreeze(entry);
     }
     return frozen;
   }

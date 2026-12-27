@@ -6,12 +6,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-test('a stalled destination cannot block intake or another lane; hard restart reconciles without reposting', {timeout:20000}, async()=>{
+for (const incremental of [false,true]) test(`a stalled destination cannot block intake or another lane; hard restart reconciles without reposting (${incremental?'delta':'full'})`, {timeout:20000}, async()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'bridge-crash-'));
   const fixture=new URL('../fixtures/router-crash.mjs',import.meta.url);
   let child,connection;
   async function start() {
-    child=fork(fixture,[directory],{stdio:['ignore','ignore','inherit','ipc']});
+    child=fork(fixture,[directory,...(incremental?['--delta']:[])],{stdio:['ignore','ignore','inherit','ipc']});
     await once(child,'message');
     connection=JSON.parse(fs.readFileSync(path.join(directory,'connection.json')));
   }
@@ -37,7 +37,10 @@ test('a stalled destination cannot block intake or another lane; hard restart re
     const other=await post('/v1/send',{...input,to:{app:'deepseek',threadId:'fast'},messageId:'operator-2'});
     await until(async()=>(await post('/v1/message',{id:other.id})).delivery?.stage==='delivered');
     await until(()=>fs.existsSync(path.join(directory,'accepted')));
-    await stop();await start();
+    await stop();
+    const head=JSON.parse(fs.readFileSync(path.join(directory,'state.json'),'utf8'));
+    assert.equal(head.routerDelta,incremental?1:undefined);
+    await start();
     await until(async()=>(await post('/v1/message',{from,id:'operator-1'})).delivery?.stage==='delivered');
     assert.equal(fs.readFileSync(path.join(directory,'accepted'),'utf8'),'1');
     assert.equal((await post('/v1/message',{from:{...from,threadId:'different'},id:'operator-1'})).status,404);

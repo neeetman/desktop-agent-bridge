@@ -9,7 +9,7 @@ import { simple, ancestor } from "acorn-walk";
 
 export const root = fileURLToPath(new URL("../..", import.meta.url));
 export const LANGUAGES = ["en"];
-export const PAGE = ["renderer.js", "answer-card.js", "hive-view.js", "hive-model.js", "tray-view.js"].map((name) => "src/console/" + name);
+export const PAGE = ["renderer.js", "workbench.js", "answer-card.js", "hive-view.js", "hive-model.js", "tray-view.js"].map((name) => "src/console/" + name);
 const MARKUP = ["src/console/index.html", "src/console/tray.html"];
 // Written in Chinese by code that also logs or stores them; translated when shown.
 export const SERVICES = ["src/console/console-core.cjs", "src/console/relay-view.cjs", "src/console/tray.cjs", "src/console/main.cjs", "src/compat/update-watch.mjs", "src/compat/certify.mjs"];

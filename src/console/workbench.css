@@ -1,0 +1,74 @@
+/* Workbench follows the same sheet and colour scheme as the board. */
+#workbench-button, .wb-app, .wb-actions, .wb-bar, #wb-tools, #wb-clients, .wb-size {
+  display: flex; align-items: center; gap: 8px;
+}
+#workbench-button { height: 30px; padding: 0 9px; white-space: nowrap; color: var(--accent); background: var(--accent-soft); border-radius: var(--r-control); font-weight: 600; }
+#workbench-button:hover, #workbench-button[aria-pressed=true] { color: var(--accent-ink); background: var(--accent); }
+#workbench-button svg { width: 15px; height: 15px; }
+.wb-bar { flex-wrap: wrap; }
+.wb-bar .segmented { margin-right: auto; }
+.wb-bar .segmented button { min-width: 82px; padding: 6px 14px; }
+.wb-bar .segmented button.active { color: var(--accent); box-shadow: 0 1px 2px #0001; }
+#wb-time { font-variant-numeric: tabular-nums; }
+#wb-note:empty, #wb-content:empty { display: none; }
+#wb-clients { flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+#wb-clients button { padding: 4px 7px; border-radius: var(--r-control); font-size: var(--t-s); }
+#wb-clients button:hover { background: var(--layer-3); }
+#wb-clients .monogram, .wb-chat .monogram { height: 26px; width: 26px; font-size: var(--t-xs); border-radius: 7px; }
+#wb-clients .mark img, .wb-chat .mark img { height: 17px; width: 17px; }
+#wb-tools { flex-wrap: wrap; }
+#wb-tools select { padding: 7px 8px; background: var(--layer); border: 1px solid var(--line-strong); border-radius: var(--r-control); max-width: 230px; }
+#wb-tools .search { min-width: 210px; }
+#wb-tools input { min-width: 100px; }
+#wb-content { display: grid; gap: 12px; min-width: 0; font-variant-numeric: tabular-nums; }
+#wb-content .wb-totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.wb-totals > div + div { padding-left: 14px; border-left: 1px solid var(--line); }
+.wb-totals strong, .wb-number { display: block; font: 600 clamp(16px, 1.7vw, 22px)/1.55 var(--font-display); font-variant-numeric: tabular-nums; }
+.wb-totals > div:first-child strong { color: var(--accent); }
+.wb-app { font-weight: 600; }
+.wb-memory :is(td, th):not(:first-child), .wb-days :is(td, th):not(:first-child) { text-align: right; white-space: nowrap; }
+.wb-memory td:nth-child(3) { width: 39%; }
+.wb-days td:first-child { white-space: nowrap; width: 19%; }
+.wb-days td+td { width: 40%; }
+.wb-size b { min-width: 95px; font-weight: 600; }
+.wb-meter { flex: 1; height: 7px; background: var(--layer-3); border-radius: 8px; overflow: hidden; }
+.wb-meter i { display: block; height: 100%; border-radius: inherit; background: var(--wire); }
+.wb-meter.tools i { background: var(--teal); }
+.wb-chat { display: grid; grid-template-columns: 28px minmax(0,1fr) auto auto minmax(168px,auto); gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.wb-chat:last-child { border-bottom: none; }
+.wb-chat:hover { background: var(--layer-2); }
+.wb-chat time { text-align: end; min-width: 85px; white-space: nowrap; }
+.wb-chat .badge { max-width: 124px; }
+.wb-subject > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-subject b { font-weight: 600; }
+.wb-actions { justify-content: flex-end; }
+.wb-actions button { white-space: nowrap; font-size: var(--t-s); }
+.wb-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.wb-number small { font-size: var(--t-s); color: var(--sub); font-weight: 400; }
+.wb-counts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; margin: 0; }
+.wb-counts dt { color: var(--sub); }
+.wb-counts dd { margin: 0; text-align: end; }
+.wb-quota { display: grid; grid-template-columns: 84px 1fr 80px; align-items: center; gap: 6px; }
+.wb-quota b:last-of-type { text-align: end; }
+.wb-quota p { grid-column: 1 / -1; }
+@media (max-width: 1260px) {
+  .checked { display: none; }
+  .lamp { gap: 4px; padding: 0 6px; }
+}
+@media (max-width: 1100px) {
+  .lamp b { display: none; }
+  .lamp span { display: inline; }
+}
+@media (max-width: 920px) {
+  #workbench-button span { display: none; }
+  .titlebar { gap: 6px; }
+  .lamp { padding: 0 4px; }
+  .wb-chat { gap: 7px; padding: 10px; }
+}
+@media (max-width: 740px) {
+  #wb-content .wb-totals, .wb-pair { grid-template-columns: 1fr 1fr; }
+  .wb-chat { grid-template-columns: 28px minmax(0,1fr) auto; }
+  .wb-chat time { grid-column: 2; text-align: start; }
+  #wb-content .table :is(th,td) { padding: 8px; }
+  #wb-content .panel.flush { overflow-x: auto; }
+}

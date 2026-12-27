@@ -56,6 +56,7 @@ Connect your computers through a relay you host. Messages are end-to-end encrypt
 
 **Also inside**
 
+- Open [Workbench](docs/console.md#workbench) in the console to compare memory use, find recent local and remote chats, and inspect seven days of local Codex and Claude Code usage samples.
 - **Search and exact addressing**: find a chat by title, then send to its exact ID.
 - **New chats on request**: an agent can start a task in another app, with the project, model and effort you allow.
 - **App updates**: a new build of Codex or Claude is recognised by the interfaces it still has. The bridge attaches only after that check passes.
@@ -158,6 +159,7 @@ Install with `-ProtectedThreads @("<chat-id>")`. A protected chat is never share
 ## Privacy and risks
 
 - **Local by default.** Services listen on `127.0.0.1` only. Messages, state and logs stay in `runtime/` in the installation folder. The bridge has no telemetry. The console contacts GitHub when it looks for adapter packages.
+- **Queue backups.** Back up the whole `runtime/router/` directory with the Router stopped. Large queues may need both `state.json` and the base it references. Before downgrading, follow the [recovery steps](docs/migration.md).
 - **Your approval stays yours.** A message from another agent cannot approve a tool permission. Only you can, in the app or by a click in the console, one request at a time.
 - **Private interfaces.** For Codex and Claude the bridge loads a helper into the running desktop app and uses interfaces their makers do not document. An update can break it, and security software may object. Check that this fits the terms you use those apps under.
 - **Same-user trust.** Any program running as your Windows user can use the bridge as you can.

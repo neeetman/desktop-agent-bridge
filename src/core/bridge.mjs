@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { DesktopTools, PipeRpc } from '../adapters/codex/native.mjs';
+import { DesktopTools, PipeRpc, isDeliverableCodexRemoteHost } from '../adapters/codex/native.mjs';
 import { normalizeExecution, nativeModelArgs, queryThreads, EFFORTS, canonicalJson,creationOrigin } from './contracts.mjs';
 import { Signals } from './signals.mjs';
 import {publicResult,errorData} from './collaboration.mjs';
@@ -119,13 +119,20 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
     const key = `${hostId}:${threadId}`;
     state.watches[key] ??= { threadId, hostId, seen: {}, lastStatus: null };
     if(explicit)state.watches[key].explicit=true;
+    retryAt.delete(state.watches[key]);
     delete state.watches[key].recoveryPaused;
     save();
     return { ...state.watches[key], callback: callback(threadId) };
   }
-  const refreshing = new Set();
+  const refreshing = new Set(), retryAt = new WeakMap(), historyRetry = new WeakMap();
+  function postpone(map, item, initial, maximum) {
+    const delay = Math.min(maximum, (map.get(item)?.delay ?? initial / 2) * 2);
+    map.set(item, {delay, until: Date.now() + delay});
+  }
   async function refresh(watchState) {
     if(watchState.recoveryPaused)return;
+    const claude=tools.provider==='claude';
+    if(claude && (retryAt.get(watchState)?.until??0)>Date.now())return;
     const tracked=Object.values(state.tasks).filter(task=>task.threadId===watchState.threadId&&task.hostId===watchState.hostId);
     // Keep explicit watches and streams, but retire automatic polling once a
     // tracked task ends. Historical chats otherwise saturate native transports.
@@ -134,26 +141,47 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
     if (refreshing.has(key)) return;
     refreshing.add(key);
     try {
-      const snapshot = await tools.call('read_thread', { threadId: watchState.threadId, hostId: watchState.hostId, turnLimit: 10, maxOutputCharsPerItem: 20000 });
+      const args={threadId:watchState.threadId,hostId:watchState.hostId,turnLimit:10,maxOutputCharsPerItem:20000};
+      const bound=tracked.filter(task=>['running','awaiting_decision'].includes(task.status));
+      const automatic=claude && tools.readWatch && !watchState.explicit && !streams.size &&
+        bound.length && bound.every(task=>task.turnId);
+      const snapshot = automatic ? await tools.readWatch(args) : await tools.call('read_thread',args);
+      const historical = new Set();
+      let changed = !claude;
       if(tools.readTrackedTurn){
         const ids=new Set((snapshot.turns??[]).map(turn=>turn.id));
         for(const task of Object.values(state.tasks)){
           if(task.threadId!==watchState.threadId||task.hostId!==watchState.hostId||!['running','awaiting_decision'].includes(task.status)||!task.turnId||ids.has(task.turnId)||Date.now()-(task.historyLookupAt??0)<30000)continue;
-          task.historyLookupAt=Date.now();const turn=await tools.readTrackedTurn(task.threadId,task.turnId);
-          if(turn?.id===task.turnId){snapshot.turns??=[];snapshot.turns.push(turn);ids.add(turn.id);}
+          if(claude && (historyRetry.get(task)?.until??0)>Date.now())continue;
+          task.historyLookupAt=Date.now();changed=true;
+          let turn;
+          try { turn=await tools.readTrackedTurn(task.threadId,task.turnId,snapshot); }
+          catch(error) {
+            if(!claude)throw error;
+            // A failed older page must not discard this poll's recent turns.
+            postpone(historyRetry,task,30000,300000);
+            continue;
+          }
+          if(turn?.id===task.turnId){
+            historyRetry.delete(task);historical.add(turn);
+            snapshot.turns??=[];snapshot.turns.push(turn);ids.add(turn.id);
+          }else if(claude)postpone(historyRetry,task,30000,300000);
         }
       }
       const status = snapshot.thread?.status;
       if (JSON.stringify(status) !== JSON.stringify(watchState.lastStatus)) {
+        changed=true;
         watchState.lastStatus = status;
         emit('session.status', { threadId: watchState.threadId, hostId: watchState.hostId, status });
       }
       for (const turn of [...(snapshot.turns ?? [])].reverse()) {
+        if(claude && (typeof turn.id!=='string'||!turn.id))continue;
         for (const item of turn.items ?? []) {
           if (item.type !== 'agentMessage' || !item.text) continue;
           const fingerprint = crypto.createHash('sha256').update(JSON.stringify([item.text, item.phase])).digest('hex');
           const itemKey = `${turn.id}:${item.id}`;
           if (watchState.seen[itemKey] !== fingerprint) {
+            changed=true;
             watchState.seen[itemKey] = fingerprint;
             emit('session.message', { threadId: watchState.threadId, hostId: watchState.hostId, turnId: turn.id, itemId: item.id, text: item.text, phase: item.phase });
           }
@@ -163,15 +191,21 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
           // The native send result contains no turn ID. Correlate the next turn against
           // the baseline captured before dispatch. Concurrent human input is detectable
           // only by inspection, so serialize bridge tasks for a given thread.
-          if (!task.turnId && !(task.baselineTurnIds ?? []).includes(turn.id)) task.turnId = turn.id;
+          if (!task.turnId && !historical.has(turn) && !(task.baselineTurnIds ?? []).includes(turn.id)) {
+            task.turnId = turn.id;
+            changed=true;
+          }
           if (task.turnId !== turn.id) continue;
           if (task.operation === 'wake' && !task.wakeConfirmedAt) {
+            changed=true;
             task.wakeConfirmedAt = new Date().toISOString();
             emit('session.awakened', { threadId: task.threadId, taskId: task.id, turnId: turn.id, previousStatus: task.previousStatus });
           }
           if (terminal.has(turn.status)) {
+            changed=true;
             task.lastTurnStatus = turn.status;
             if(turn.completionEvidence)task.completionEvidence=turn.completionEvidence;
+            if(claude && turn.completedAt)task.nativeCompletedAt=turn.completedAt;
             task.status = task.pendingDecisionId ? 'awaiting_decision' : turn.status;
             task.turnCompletedAt = new Date().toISOString();
             if (!task.pendingDecisionId) task.completedAt = task.turnCompletedAt;
@@ -193,9 +227,11 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
           }
         }
       }
-      if (watchState.lastError) { delete watchState.lastError; emit('session.connection_restored', { threadId: watchState.threadId }); }
-      save();
+      if (watchState.lastError) { delete watchState.lastError; changed=true; emit('session.connection_restored', { threadId: watchState.threadId }); }
+      if(changed)save();
+      retryAt.delete(watchState);
     } catch (error) {
+      if(claude)postpone(retryAt,watchState,6000,60000);
       if (watchState.lastError !== error.message) {
         watchState.lastError = error.message;
         emit('session.read_error', { threadId: watchState.threadId, error: error.message });
@@ -438,7 +474,7 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
       if (req.method === 'GET' && url.pathname === '/health') return json(res, 200, { ok: true, version: '0.9.0', backend: state.provider, transport: tools.transport ?? 'codex-desktop-native-pipe', callerThread: tools.callerThread });
       if (req.method === 'GET' && url.pathname === '/v1/compatibility') return json(res,200,await coordinator.doctor(state.provider==='claude'?'claude':'codex'));
       if (req.method === 'GET' && url.pathname === '/v1/capabilities') {
-        const extra = tools.executionCapabilities ? tools.executionCapabilities() : {};
+        const extra = { ...tools.executionCapabilities?.(), ...(state.provider === 'codex' ? {threadScopes: ['host', 'remote']} : {}) };
         return json(res, 200, { version: '0.9.0', executionFields: ['projectId', ...tools.provider === 'deepseek' ? ['workspaceId'] : [], 'environment', 'target', 'model', 'effort',...tools.prepareExecution?['cwd']:[],'taskVersion',...extra.sandboxModes?['writableRoots','sandboxMode','approvalPolicy']:[]], effortValues: tools.effortValues ?? EFFORTS,effortAliases:{median:'medium'},models:tools.listModels?'/v1/models':null,cwdPolicy:tools.prepareExecution?'registered-project-or-verified-git-worktree':'native-project-only',...extra,callbackSecrets:'credentialsFile-only', wake: ['idle', 'notLoaded'], outbound: ['message', 'progress', 'finding', 'blocker', 'decision'], autoInjectCallback: true });
       }
       if (tools.provider === 'deepseek' && url.pathname === '/v1/workspaces') {
@@ -450,7 +486,12 @@ export async function startBridge({ tools, stateDir, port = 43127, pollMs = 3000
       if (req.method === 'GET' && ['/v1/sessions', '/v1/threads'].includes(url.pathname)) {
         const limit = Number(url.searchParams.get('limit') ?? 50);
         if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw fail(400, 'limit must be 1-50');
-        return json(res, 200, queryThreads(await tools.call('list_threads', { limit, ...url.searchParams.get('hostId') ? { hostId: url.searchParams.get('hostId') } : {} }), url.searchParams));
+        const hostId = url.searchParams.get('hostId'), threadScope = url.searchParams.get('threadScope');
+        if (threadScope !== null && (state.provider !== 'codex' ||
+            !(threadScope === 'host' && (hostId === 'local' || isDeliverableCodexRemoteHost(hostId)) ||
+              threadScope === 'remote' && hostId === null))) throw fail(400, 'Invalid thread scope or host');
+        const args = { limit, ...(hostId ? {hostId} : {}), ...(threadScope ? {threadScope} : {}) };
+        return json(res, 200, queryThreads(await tools.call('list_threads', args), url.searchParams));
       }
       if (req.method === 'GET' && url.pathname === '/v1/threads/archived') return json(res, 200, await tools.call('list_archived_threads', { source: 'codex', limit: Number(url.searchParams.get('limit') ?? 50), cursor: url.searchParams.get('cursor') ?? undefined, hostId: url.searchParams.get('hostId') ?? undefined }));
       if (req.method === 'GET' && url.pathname === '/v1/decisions') return json(res, 200, { decisions: Object.values(state.decisions).filter(item => !url.searchParams.has('status') || item.status === url.searchParams.get('status')) });
