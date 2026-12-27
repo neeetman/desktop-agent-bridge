@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show Gemini Desktop on the board of its machine where Gemini jobs are switched on: its icon, whether a job is in progress, and the latest jobs.
 - Take a message from another machine even while the recipient's app does not answer. The machine used to wait for the app to look the chat up before it took the message, so on a busy machine the message was tried again without a word until it expired, held up the others behind it, and the sender only saw 已过期. It is now taken at once, checked before it is delivered, and an expired message says what held it back. A slow router no longer drops the relay connection either.
 - Show the coloured bar of each row in 动态 at full height again.
 - Let a decision between chats end without one of its options. The chat that is asked can decline them all with a reason (`bridge_answer_decision` with `decline: true`), and the chat that asked can withdraw it (`bridge_withdraw_decision`). Before, such a decision stayed pending for good and the console kept reporting it as unanswered for long. Router and MCP workers must be refreshed to offer this.

@@ -256,3 +256,26 @@ test('a chat that waits for its person shows its question, unfolds to every opti
   assert.match(opened, /data-ask-submit disabled/, 'nothing is sent before something is chosen');
   assert.doesNotMatch(opened, /style=/);
 });
+
+test('Gemini has a cell while it is switched on and open, and its card lists jobs instead of chats', async () => {
+  const open = async gemini => {
+    const f = rendererFixture({
+      queue: async () => ({messages: []}), threads: async () => ({}), previews: async () => ({}), icons: async () => ({gemini: null}),
+      desktops: async () => ({apps: {claude: {phase: 'attached', profileId: 'p', capabilities: ['read'], runningBuild: {pid: 1}}}, profiles: [], workers: [], gemini}),
+      relay: async () => ({phase: 'not_initialized', self: null, nodes: [], online: 0, exposure: {revision: 'absent', rules: [], error: null, protectedCount: 0}}),
+    });
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+    return f;
+  };
+  const on = {running: true, supported: true, version: '1.29.3', queued: 1, active: 1, jobs: [{kind: 'image', state: 'submitted', code: null, createdAt: Date.now()}, {kind: 'music', state: 'failed', code: 'busy_or_draft', createdAt: Date.now()}]};
+  const f = await open(on);
+  assert.match(f.element('hive').innerHTML, /class="cell busy" data-cell="\|gemini"[^>]*aria-label="Gemini，本机，2 个任务在处理"/);
+  f.api().select({type: 'cell', key: '|gemini'});
+  const card = f.element('inspector').innerHTML;
+  assert.match(card, /1\.29\.3[\s\S]*最近任务[\s\S]*图片[\s\S]*生成中[\s\S]*音乐[\s\S]*busy_or_draft[\s\S]*失败/);
+  assert.doesNotMatch(card, /适配包|MCP 接入/, 'the pages for the chat apps do not apply to it');
+  assert.doesNotMatch((await open({...on, running: false})).element('hive').innerHTML, /\|gemini/, 'closed, it has no cell');
+  assert.doesNotMatch((await open(null)).element('hive').innerHTML, /\|gemini/, 'switched off, it has no cell');
+  const updated = (await open({...on, running: null, supported: false, queued: 0, active: 0})).element('hive').innerHTML;
+  assert.match(updated, /data-cell="\|gemini"[^>]*版本不支持/, 'an unsupported version stays and says so');
+});

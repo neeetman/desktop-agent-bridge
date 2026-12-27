@@ -80,7 +80,8 @@
       if (!cells.has(place)) { const [node, app] = place.split("|"); cells.set(place, { key: place, node, app, ...stat(), sessions: [] }); }
       return cells.get(place);
     };
-    for (const app of localApps) cellOf("|" + app.id);
+    // pending: work an app reports itself, for one that no message names (Gemini).
+    for (const app of localApps) cellOf("|" + app.id).pending += app.pending ?? 0;
     // Another machine's apps, as it reported them, so an app with no traffic yet still has its cell.
     for (const node of nodes) if (node?.nodeId && node.nodeId !== selfId) for (const app of Object.keys(node.apps ?? {})) if (ORDER.includes(app)) cellOf(node.nodeId + "|" + app);
     for (const row of rows) {

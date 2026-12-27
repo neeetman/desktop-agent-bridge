@@ -29,6 +29,7 @@ const APP_META = {
   claude: { name: "Claude", mono: "Cl", hue: "#c2683f", kind: "desktop" },
   deepseek: { name: "DeepSeek", sub: "Harness", mono: "Ds", hue: "#4361c9", kind: "service" },
   antigravity: { name: "Antigravity", mono: "Ag", hue: "#7c4ad6", kind: "desktop" },
+  gemini: { name: "Gemini", mono: "Ge", hue: "#3b78d8", kind: "tool" },
   bridge: { name: "Bridge", mono: "Br", hue: "#64748b", kind: "internal" },
 };
 const ORDER = ["codex", "claude", "deepseek", "antigravity"];
@@ -162,6 +163,19 @@ function appIds() {
   const snap = state.snapshot ?? {};
   const ids = new Set([...Object.keys(snap.apps ?? {}), "deepseek", ...Object.keys(snap.supervisor?.apps ?? {})]);
   return [...ids].sort((a, b) => (ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b));
+}
+// Gemini Desktop makes text, pictures and music for the chats that ask; it has no chats of its own here.
+const GEMINI_KINDS = { text: tr("文字"), image: tr("图片"), music: tr("音乐") };
+const GEMINI_JOBS = {
+  queued: [tr("排队中"), "info"], preparing: [tr("准备中"), "info"], submitting: [tr("提交中"), "info"], submitted: [tr("生成中"), "info"], downloading: [tr("下载中"), "info"], verifying: [tr("校验中"), "info"],
+  completed: [tr("已完成"), "ok"], failed: [tr("失败"), "bad"], unknown: [tr("结果未知"), "bad"], cancelled: [tr("已取消"), "idle"],
+};
+function geminiState() {
+  const g = state.snapshot?.gemini;
+  if (!g) return { tone: "idle", label: tr("未启用") };
+  if (!g.supported) return { tone: "warn", label: tr("版本不支持") };
+  if (!g.running) return { tone: "idle", label: tr("未运行") };
+  return g.active || g.queued ? { tone: "info", label: tr("{0} 个任务在处理", g.active + g.queued) } : { tone: "ok", label: tr("空闲") };
 }
 // Whether the desktop app is open here: true, false, or null while nothing has looked yet.
 function appRunning(id) {
@@ -428,7 +442,8 @@ function hiveSize() {
 }
 function buildHive() {
   if (!Hive) return null;
-  const apps = appIds().map((id) => ({ id, running: appRunning(id) }));
+  const apps = appIds().map((id) => ({ id, running: appRunning(id) })), gemini = state.snapshot?.gemini;
+  if (gemini) apps.push({ id: "gemini", running: gemini.running, pending: gemini.active + gemini.queued });
   const key = JSON.stringify([state.rows.length, state.rows[0]?.id, state.rows.map((r) => r.stage + (r.review ? 1 : 0)).join(""), apps, state.relay?.nodes, state.relay?.self, state.titlesRev, todayStart(), dayAgo()]);
   if (key !== hiveKey || !hiveModel) {
     hiveKey = key;
@@ -445,7 +460,7 @@ function cellInfo(model) {
   for (const cell of model.cells) {
     if (!cell.app) { info[cell.key] = { on: cell.node ? !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online : true, label: tr("{0}，没有打开的应用", cell.node ? nodeName(cell.node) : tr("本机")) }; continue; }
     if (cell.node) { info[cell.key] = { on: !!state.relay?.nodes?.find((n) => n.nodeId === cell.node)?.online, label: tr("{0}，{1} 条往来", cellName(cell.key), cell.today || cell.total) }; continue; }
-    const d = diagnose(cell.app), off = d.tone === "idle" && d.label === tr("未运行");
+    const d = cell.app === "gemini" ? geminiState() : diagnose(cell.app), off = d.tone === "idle" && d.label === tr("未运行");
     info[cell.key] = { on: !off, attention: ["warn", "bad"].includes(d.tone), label: tr("{0}，本机，{1}{2}", appName(cell.app), d.label, cell.issue ? tr("，{0} 条需检查", cell.issue) : "") };
   }
   return info;
@@ -1264,6 +1279,7 @@ function inspectCell(key) {
   const model = buildHive(), cell = [...(model?.cells ?? []), ...(model?.closed ?? [])].find((c) => c.key === key);
   if (!cell) return inspHead(tr("应用"), tr("已不在蜂巢盘上"));
   if (!cell.app) return inspectMachine(cell.node);
+  if (cell.app === "gemini" && !cell.node) return inspectGemini();
   const icons = boardIcons(), remote = !!cell.node, node = remote ? state.relay?.nodes?.find((n) => n.nodeId === cell.node) : null;
   const d = remote ? null : diagnose(cell.app);
   const status = remote ? badge(node?.online && node.apps?.[cell.app]?.running !== false ? "remote" : "idle", !node?.online ? tr("离线") : node.apps?.[cell.app]?.running === false ? tr("未打开") : tr("在线")) : badge(d.tone, d.label);
@@ -1273,6 +1289,15 @@ function inspectCell(key) {
     : '<button class="secondary" data-page="compat">' + tr("适配包") + '</button><button class="secondary" data-page="health">' + tr("健康与服务") + '</button><button class="secondary" data-page="setup">' + tr("MCP 接入") + "</button>";
   return (inspHead(remote ? nodeName(cell.node) : tr("本机{0}", state.relay?.self?.name ? " · " + state.relay.self.name : ""), avatar(cell.app, icons) + " " + esc(cell.app ? appName(cell.app) : tr("这台机器")), status) +
     (remote ? "" : appCard(cell.app))) + '<p class="muted small">' + tr("今天 {0} 条往来，共 {1} 条{2}", cell.today, cell.total, remote ? tr("。只列出对方向本机开放、且有过往来的会话。") : tr("。")) + "</p><h3>" + tr("会话") + "</h3>" + (sessions ? '<div class="sessions">' + sessions + "</div>" : '<p class="empty">' + tr("还没有和它往来的会话。") + "</p>") + '<div class="detail-actions">' + actions + "</div>";
+}
+function inspectGemini() {
+  const g = state.snapshot?.gemini, s = geminiState();
+  const facts = g ? [[tr("支持的版本"), g.version], [tr("正在处理"), g.active], [tr("排队"), g.queued]] : [];
+  const jobs = (g?.jobs ?? []).map((job) => { const [label, tone] = GEMINI_JOBS[job.state];
+    return '<div class="session-row"><span class="session-text"><b>' + esc(GEMINI_KINDS[job.kind] ?? job.kind) + "</b><small>" + esc(ago(new Date(job.createdAt).toISOString())) + (job.code ? ' · <span class="mono">' + esc(job.code) + "</span>" : "") + '</small></span><span class="session-side">' + badge(tone, label) + "</span></div>"; }).join("");
+  return inspHead(tr("本机{0}", state.relay?.self?.name ? " · " + state.relay.self.name : ""), avatar("gemini", boardIcons()) + " Gemini", badge(s.tone, s.label)) +
+    '<p class="muted small">' + tr("供会话调用的生成工具：文字、图片和音乐。它不收发会话消息，生成会占用登录账号的额度。") + '</p><dl class="facts">' + facts.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl><h3>" + tr("最近任务") + "</h3>" +
+    (jobs ? '<div class="sessions">' + jobs + "</div>" : '<p class="empty">' + tr("还没有任务。") + "</p>");
 }
 function inspectPair(id) {
   const p = buildHive()?.pairs.find((x) => x.id === id);

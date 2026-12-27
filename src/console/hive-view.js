@@ -10,7 +10,7 @@
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const r1 = (n) => Math.round(n * 10) / 10;
   const textW = (str, fs) => Array.from(String(str)).reduce((n, ch) => n + (ch.charCodeAt(0) > 255 ? 1 : 0.58), 0) * fs;
-  const ICON = { claude: 46, codex: 42, deepseek: 50, antigravity: 44 };
+  const ICON = { claude: 46, codex: 42, deepseek: 50, antigravity: 44, gemini: 46 };
 
   // sel: {type: "cell" | "pair" | "link" | "machine" | "session", ...}
   function related(model, sel) {

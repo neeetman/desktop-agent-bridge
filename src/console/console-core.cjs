@@ -415,8 +415,29 @@ handlers["review-message"] = async (id, action, outcome, note) => {
   return { ok: true };
 };
 handlers["maintenance"] = () => updating && {...updating};
+// Gemini Desktop is a tool chats call through the router, not an app they talk to: it has no
+// adapter, health probe or chats. null: switched off, or a router that does not know it.
+const GEMINI_STATES = ["queued", "preparing", "submitting", "submitted", "downloading", "verifying", "completed", "failed", "unknown", "cancelled"];
+let lastGemini = null;
+async function geminiStatus() {
+  const call = (name) => localPost("runtime/router/connection.json", "/v1/gemini", { name, args: {} }, 10000);
+  try {
+    const status = await call("gemini_status");
+    if (status.enabled !== true) return (lastGemini = null);
+    const { conversations = [] } = await call("gemini_conversations");
+    const count = (value) => (Number.isSafeInteger(value) ? value : 0);
+    return (lastGemini = {
+      // The router looks for the process only after it knows the build: null is "not known".
+      running: status.buildVerified === true ? status.runningDesktop === true : null, supported: status.buildVerified === true, version: String(status.supportedVersion ?? "").slice(0, 40),
+      queued: count(status.queued), active: count(status.running),
+      // The latest job of each conversation; prompts, answers and file paths stay in the router.
+      jobs: conversations.filter((job) => GEMINI_STATES.includes(job?.state)).sort((a, b) => count(b.createdAt) - count(a.createdAt)).slice(0, 8)
+        .map((job) => ({ kind: String(job.kind).slice(0, 20), state: job.state, code: job.code ? String(job.code).slice(0, 60) : null, createdAt: count(job.createdAt) })),
+    });
+  } catch { return lastGemini; } // a slow answer does not take it off the board
+}
 handlers["desktops"] = async () => {
-  const [result, deepseek, profiles, supervisor, health, codexMonitor, claudeMonitor] = await Promise.all([
+  const [result, deepseek, profiles, supervisor, health, codexMonitor, claudeMonitor, gemini] = await Promise.all([
     cli("doctor"),
     local("runtime/deepseek/connection.json", "/health").catch(() => null),
     cli("compat", "list"),
@@ -424,6 +445,7 @@ handlers["desktops"] = async () => {
     latestHealth(),
     optionalJson("runtime/codex-mcp/monitor-status.json"),
     optionalJson("runtime/claude-attach/status.json"),
+    geminiStatus(),
   ]);
   const certifications = Object.fromEntries(await Promise.all(Object.entries(result.apps)
     .map(async ([name, row]) => [name, await certification(row.profileId)])));
@@ -449,6 +471,7 @@ handlers["desktops"] = async () => {
       ['peer-client.mjs','peer-catalog.mjs','peer-call.mjs','delegations.mjs'].map(file => fs.readFile(path.join(root,'src/mcp',file)))
     ))).digest('hex').slice(0,16),
     deepseek: !!deepseek?.ok,
+    gemini,
     profiles: profiles.profiles
       .filter((p) => !p.revoked)
       .map((p) => ({ id: p.id, app: p.app, version: p.version, capabilities: p.capabilities })),
@@ -643,6 +666,16 @@ async function packageRoot(executable) {
     if (await fs.stat(path.join(dir, "AppxManifest.xml")).then(() => true, () => false)) return dir;
   return null;
 }
+// Gemini keeps each version in its own folder: the newest one that has the picture.
+async function geminiIcon(localAppData) {
+  const base = path.join(localAppData, "Google", "Gemini");
+  const versions = (await fs.readdir(base).catch(() => [])).filter((name) => /^app-\d/.test(name)).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  for (const name of versions) {
+    const src = await iconData(path.join(base, name, "resources", "app.asar.unpacked", "assets", "icon.png"));
+    if (src) return { src };
+  }
+  return null;
+}
 let iconCache = { key: "", value: null };
 handlers["icons"] = async () => {
   const apps = (await config()).apps ?? {}, localAppData = process.env.LOCALAPPDATA || path.join(require("node:os").homedir(), "AppData", "Local");
@@ -656,11 +689,12 @@ handlers["icons"] = async () => {
     codex: codexRoot ? { dark: await iconData(path.join(codexRoot, logo("unplated"))), light: await iconData(path.join(codexRoot, logo("lightunplated"))) } : null,
     deepseek: typeof apps.deepseek?.executable === "string" ? { src: await iconData(path.join(path.dirname(apps.deepseek.executable), "resources", "icon.png")), tile: true } : null,
     antigravity: { src: await iconData(path.join(localAppData, "Programs", "antigravity", "resources", "app.asar.unpacked", "icon.ico"), true) },
+    gemini: await geminiIcon(localAppData),
   };
   // Local overrides, machine state and never committed: runtime/console/icons/<app>.png, or
   // <app>-dark.png / <app>-light.png for the two themes. They win over the installed app's own.
   const overrides = path.join(root, "runtime", "console", "icons");
-  for (const app of ["claude", "codex", "deepseek", "antigravity"]) {
+  for (const app of ["claude", "codex", "deepseek", "antigravity", "gemini"]) {
     const [src, dark, light] = await Promise.all(["", "-dark", "-light"].map((suffix) => iconData(path.join(overrides, app + suffix + ".png"))));
     if (src || dark || light) value[app] = { ...(src ? { src } : {}), ...(dark ? { dark } : {}), ...(light ? { light } : {}), override: true };
   }
