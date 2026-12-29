@@ -6,7 +6,7 @@ import {withCapability} from '../../compat/compatibility.mjs';
 import {DELEGATION_NOTICE_LEAD} from '../../mcp/delegations.mjs';
 import answerLib from '../../core/answer-gate.cjs';
 import claudeAnswer from './claude-answer.cjs';
-import {ClaudeHistory, startsTurn, archivedTurn, noteHistorySize} from './claude-history.mjs';
+import {ClaudeHistory, startsTurn, archivedTurn, noteHistorySize, deliveryMark} from './claude-history.mjs';
 
 const answers = claudeAnswer(answerLib);
 
@@ -262,6 +262,17 @@ export class ClaudeTools {
     if(short&&!turns.length && rows.at(-1)?.message?.stop_reason==='end_turn')
       this.archivedSnapshots.set(snapshot,{session,anchor:rows.at(-1)});
     return snapshot;
+  }
+  // Read-only: is a bridge message with one of these IDs already in the chat? Used after a
+  // send whose answer never came. Only true proves anything; false leaves the outcome unknown.
+  async findDeliveredInput({threadId,messageIds,since}) {
+    const from=since-60000;
+    for await(const page of this.history.pages(this.native,threadId,{keep:deliveryMark})) {
+      if(page.rows.some(row=>row.ids.some(id=>messageIds.includes(id))))return true;
+      // Newest page first: every later page is older still.
+      if(page.rows.some(row=>Date.parse(row.timestamp)<from))return false;
+    }
+    return false;
   }
   async readWatch(args) { return this.readThread(args,true); }
   async readTrackedTurn(threadId,turnId,snapshot) {

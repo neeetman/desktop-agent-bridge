@@ -91,3 +91,29 @@ test('archived completion needs the native final plus an unbroken compacted chai
   save(rows);fs.appendFileSync(file,'\n{');
   assert.equal(await verify(),null);
 });
+
+test('a lost send to Claude is proved only by a bridge input in the chat, read back no further than the send',async()=>{
+  const now=Date.parse('2026-12-29T03:30:05Z'),at=s=>new Date(now+s*1000).toISOString();
+  const header=ids=>`[bridge ${JSON.stringify(ids)}]\nhello`;
+  const input=(uuid,s,content,extra)=>({type:'user',uuid,timestamp:at(s),message:{content},...extra});
+  const newest=[input('u1',5,header({messageId:'plain'})),
+    input('u2',6,`<cross-session-message from="agent-bridge:codex:c" from-name="Codex">\n${header({messageId:'card'})}\n</cross-session-message>`,{isMeta:true}),
+    input('u3',7,[{type:'text',text:header({messageId:'lead',messageIds:['one','two']})}]),
+    // None of these is an input the bridge sent.
+    input('u4',8,`Did this arrive?\n${header({messageId:'quoted'})}`),
+    input('u5',9,[{type:'tool_result',content:header({messageId:'printed'})}]),
+    input('u6',10,header({messageId:'side'}),{isSidechain:true}),
+    {type:'assistant',uuid:'a1',timestamp:at(11),message:{content:[{type:'text',text:header({messageId:'said'})}]}}];
+  const calls=[],tools=new ClaudeTools();
+  tools.native={async request(method,args){
+    calls.push(method);assert.equal(method,'getTranscriptPage');
+    if(!args[1])return {messages:newest,hasMore:true};
+    assert.equal(args[1],'u1','an older page than the send is never asked for');
+    return {messages:[input('u0',-3600,header({messageId:'before'}))],hasMore:true};
+  }};
+  const find=(...messageIds)=>tools.findDeliveredInput({threadId:'local_a',messageIds,since:now});
+  for(const id of ['plain','card','lead','two'])assert.equal(await find('absent',id),true,id);
+  for(const id of ['quoted','printed','side','said','absent']){
+    calls.length=0;assert.equal(await find(id),false,id);assert.equal(calls.length,2);
+  }
+});

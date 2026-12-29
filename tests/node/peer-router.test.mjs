@@ -831,3 +831,21 @@ test('a delivery proven later leaves the unknown state without another send', as
   assert.equal(f.router.delivery(message).reason,null);assert.equal(posts,1);
  } finally { f.close(); }
 });
+
+test('an unknown delivery says what interrupted it, and blames a restart only for a restart', async () => {
+  for (const [interrupt, record, status, expected] of [
+    [true, { taskId: 't', status: 'unknown' }, 'unknown', 'Delivery not confirmed: timeout'],
+    [true, { taskId: 't', status: 'failed' }, 'failed', 'Delivery failed: timeout'],
+    [false, { taskId: null, status: null }, 'unknown', 'Delivery not confirmed: the router restarted during delivery'],
+  ]) {
+    const f = fixture();
+    try {
+      const { id } = await f.router.send({ from, to, text: 'hello' }), job = f.router.state.jobs[id];
+      f.router.backendRequest = async (app, route, ...rest) => route.startsWith('/v1/dispatch-record') ? record : f.backendRequest(app, route, ...rest);
+      if (interrupt) { f.setUnknown(true); await f.tick(); } else job.status = 'dispatching'; // as a restart leaves it
+      await f.tick();
+      assert.equal(job.status, status); assert.equal(job.error, expected); assert.equal(f.router.delivery(f.router.state.messages[id]).reason, expected);
+      assert.equal(f.sends.length, interrupt ? 1 : 0, 'never sent again');
+    } finally { f.close(); }
+  }
+});

@@ -39,10 +39,29 @@ function project(row) {
   if (text) return {type,uuid,timestamp,message:{stop_reason:row.message.stop_reason,content:[{type:'text',text}]}};
 }
 
+// When a row was written and, for an input the bridge sent, its message IDs. The header has to open
+// the input (or Claude's cross-session card around it): one quoted in a chat, or printed by a tool,
+// says nothing about delivery.
+export function deliveryMark(row) {
+  const mark={type:row.type,uuid:row.uuid,timestamp:row.timestamp,ids:[]};
+  if(row.type!=='user'||row.isSidechain||row.isCompactSummary)return mark;
+  const content=row.message?.content;
+  if(Array.isArray(content)&&content.some(item=>item?.type==='tool_result'))return mark;
+  for(const text of typeof content==='string'?[content]:Array.isArray(content)?content.filter(item=>item?.type==='text').map(item=>item.text):[]) {
+    const match=/^\s*(?:<cross-session-message\b[^>]*>\s*)?\[bridge (\{.*\})\][ \t]*(?:\r?\n|$)/.exec(text);
+    if(!match)continue;
+    try {
+      const header=JSON.parse(match[1]);
+      mark.ids.push(...[header.messageId,...(Array.isArray(header.messageIds)?header.messageIds:[])].filter(id=>typeof id==='string'));
+    } catch {}
+  }
+  return mark;
+}
+
 export class ClaudeHistory {
   widths = new Map();
   // Only a page size is remembered. Each call still reads fresh native data.
-  async *pages(native,threadId,{tail=false,short=false}={}) {
+  async *pages(native,threadId,{tail=false,short=false,keep=project}={}) {
     const hint=this.widths.get(threadId);
     let width=Math.min(short?12:32,hint?.until>Date.now()?hint.width:Infinity);
     let cursor='', remaining=tail?200:8000, inclusive=false;
@@ -78,7 +97,7 @@ export class ClaudeHistory {
       for(const row of rows) {
         if(row.uuid && seen.has(row.uuid))throw incomplete();
         if(row.uuid)seen.add(row.uuid);
-        const item=project(row);
+        const item=keep(row);
         if(item)compact.push(item);
       }
       remaining-=rows.length;

@@ -164,7 +164,7 @@ test('workbench separates memory measures and marks missing usage and historical
 test('the console opens on the board and explains a selected message', async () => {
   const rows = [
     {id: 'msg-1', callerId: 'build-on-laptop', kind: 'message', from: local('claude', 'local_aaaa1111-x'), to: remote('codex', 'r-1'), stage: 'relayed', jobStatus: 'relayed', createdAt: new Date().toISOString(), crossNode: true},
-    {id: 'msg-2', callerId: 'plan', kind: 'message', from: local('codex', 'cx-1'), to: local('claude', 'local_aaaa1111-x'), stage: 'unknown', jobStatus: 'unknown', createdAt: new Date().toISOString()},
+    {id: 'msg-2', callerId: 'plan', kind: 'message', from: local('codex', 'cx-1'), to: local('claude', 'local_aaaa1111-x'), stage: 'unknown', jobStatus: 'unknown', reason: 'Delivery not confirmed: fetch failed', createdAt: new Date().toISOString()},
   ];
   const reviews = [];
   const f = rendererFixture({
@@ -186,6 +186,7 @@ test('the console opens on the board and explains a selected message', async () 
   assert.match(f.element('lamps').innerHTML, /中继<\/span><b>1 \/ 1 台在线/);
   assert.match(f.element('asks').innerHTML, /请看一下计划第二步/, 'a message that needs a check waits for the owner, shown by its first line');
   assert.match(f.element('asks').innerHTML, /data-quick-review="msg-2" data-outcome="confirmed_delivered"/);
+  assert.match(f.element('asks').innerHTML, /目标应用没有确认收到这条消息：fetch failed/, 'and why its result is unknown');
   assert.match(f.element('doing').innerHTML, /发布前检查/, 'sessions are named by their titles');
   assert.match(f.element('feed').innerHTML, /data-id="msg-1"[\s\S]*data-id="msg-2"|data-id="msg-2"[\s\S]*data-id="msg-1"/);
   assert.match(f.element('inspector').innerHTML, /今天的往来/);

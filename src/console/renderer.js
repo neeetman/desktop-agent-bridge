@@ -58,6 +58,15 @@ const reasonZh = (reason) => {
   const hit = REASONS.find(([pattern]) => pattern.test(reason));
   return hit ? hit[1] : reason.replace(/^DEFERRED:\s*/, "");
 };
+// The router words these itself; other errors come from an app and are shown as they are.
+// The first form is what machines on an older bridge still send.
+const deliveryReason = (reason) => {
+  if (reason === "Native acceptance could not be confirmed after restart") return tr("目标应用没有确认收到这条消息");
+  const [, kind, cause] = /^Delivery (not confirmed|failed): ([\s\S]+)$/.exec(reason ?? "") ?? [];
+  if (!kind) return reason ?? "";
+  const why = cause === "the router restarted during delivery" ? tr("投递途中路由重启") : cause;
+  return kind === "failed" ? tr("投递失败：{0}", why) : tr("目标应用没有确认收到这条消息：{0}", why);
+};
 const CODES = {
   CAPABILITY_UNSUPPORTED: tr("当前适配包没有验证这项能力"),
   BUILD_UNSUPPORTED: tr("没有与正在运行的桌面字节匹配的已验证适配包"),
@@ -570,7 +579,7 @@ function renderAsks() {
   drawAsks(!list.length ? '<p class="empty">' + tr("没有等你决定的事。") + "</p>" : list.slice(0, ASKS_SHOWN).map((item) => {
     if (item.type === "check") {
       const r = item.row;
-      return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(rowTitle(r)) + "</b><time>" + esc(ago(r.createdAt)) + '</time></header><p class="muted small">' + tr("{0} · {1}。核对目标会话后记一个结论，不会重发。", esc(routeText(r)), esc(stages[r.stage] ?? r.stage)) + '</p><div class="ask-actions"><button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_delivered">' + tr("它已收到") + '</button><button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_not_delivered">' + tr("没收到") + '</button><button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">' + tr("忽略") + '</button><button class="link" data-id="' + esc(r.id) + '">' + tr("详情") + "</button></div></article>";
+      return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(rowTitle(r)) + "</b><time>" + esc(ago(r.createdAt)) + '</time></header><p class="muted small">' + tr("{0} · {1}。核对目标会话后记一个结论，不会重发。", esc(routeText(r)), esc(stages[r.stage] ?? r.stage)) + "</p>" + (r.reason ? '<p class="muted small">' + esc(deliveryReason(r.reason)) + "</p>" : "") + '<div class="ask-actions"><button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_delivered">' + tr("它已收到") + '</button><button class="secondary" data-quick-review="' + esc(r.id) + '" data-outcome="confirmed_not_delivered">' + tr("没收到") + '</button><button class="ghost" data-quick-review="' + esc(r.id) + '" data-outcome="ignored">' + tr("忽略") + '</button><button class="link" data-id="' + esc(r.id) + '">' + tr("详情") + "</button></div></article>";
     }
     if (item.type === "waiting") return waitingCard(item.w);
     if (item.type === "remote-decision" || item.type === "remote-check") return remoteCard(item);
@@ -592,7 +601,7 @@ function remoteCard(item) {
     const options = r.options?.length ? '<ol class="muted small">' + r.options.map((o) => "<li>" + esc(o) + "</li>").join("") + "</ol>" : "";
     return '<article class="ask"><header><span class="sev warn"></span><b>' + esc(tr("{0}：{1} 的决策久未回答", where, route)) + "</b>" + time + "</header>" + (r.protected ? '<p class="muted small">' + tr("受保护的会话，不显示问题。") + "</p>" : r.question ? '<p class="small">' + esc(r.question) + "</p>" : "") + options + '<p class="muted small">' + tr("这是会话之间的决策，由 {0} 那个会话回答；超过 30 分钟没有回答，看看它是不是卡住了。控制台只显示。", esc(side(r.to))) + "</p></article>";
   }
-  return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(tr("{0}：{1} · {2}", where, route, stages[r.stage] ?? r.stage ?? tr("需检查"))) + "</b>" + time + "</header>" + (r.error ? '<p class="muted small">' + esc(r.error) + "</p>" : "") + '<p class="muted small">' + tr("请在 {0} 的控制台核对并记结论。", esc(r.node?.name || tr("那台机器"))) + "</p></article>";
+  return '<article class="ask check"><header><span class="sev bad"></span><b>' + esc(tr("{0}：{1} · {2}", where, route, stages[r.stage] ?? r.stage ?? tr("需检查"))) + "</b>" + time + "</header>" + (r.error ? '<p class="muted small">' + esc(deliveryReason(r.error)) + "</p>" : "") + '<p class="muted small">' + tr("请在 {0} 的控制台核对并记结论。", esc(r.node?.name || tr("那台机器"))) + "</p></article>";
 }
 function waitingCard(w) {
   const a = w.awaiting, name = w.title || shortId(w.threadId), key = AnswerCard.keyOf(w), open = state.askOpen.has(key);
@@ -1253,7 +1262,7 @@ function inspectMessage(id) {
     ? '<div class="detail-actions">' + (r.archivedAt ? "" : '<button class="secondary" data-review-archive="' + esc(r.id) + '">' + tr("归档") + '</button><button class="secondary" data-review-clear="' + esc(r.id) + '">' + tr("撤销结论") + "</button>") + "</div>"
     : '<form class="review" data-review="' + esc(r.id) + '"><b>' + tr("核对目标会话后，记录处理结论") + "</b>" + REVIEW_OUTCOMES.map(([value, label, hint]) => '<label><input type="radio" name="outcome" value="' + value + '" required><span>' + label + "<small>" + hint + "</small></span></label>").join("") + '<textarea name="note" maxlength="512" rows="2" placeholder="' + tr("备注（可选）：你核对到了什么") + '" aria-label="' + tr("备注") + '"></textarea><div class="detail-actions"><button class="primary">' + tr("记录结论") + '</button></div><p class="muted small">' + tr("只做记录，不会重发或重放这条消息。") + "</p></form>";
   if (!d) void loadDetail(id);
-  return inspHead(kinds[r.kind] ?? r.kind, esc(r.callerId || tr("消息")), stagePill(r)) + '<div class="detail-route' + (r.crossNode ? " cross" : "") + '">' + endpointBlock(r.from, r.fromNodeName, tr("发出")) + '<span class="arrow">→</span>' + endpointBlock(r.to, r.toNodeName, tr("送往")) + '</div><ol class="track">' + track + "</ol>" + (r.reason || code ? '<p class="detail-error">' + (code ? "<b>" + esc(CODES[code] ?? code) + "</b>" : "") + esc(r.reason ?? code) + "</p>" : "") + reviewForm + '<dl class="facts">' + fields.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + '</dl><div class="detail-actions"><button class="secondary" data-copy-text="' + esc(r.id) + '">' + tr("复制消息 ID") + "</button>" + (r.replyId ? '<button class="secondary" data-id="' + esc(r.replyId) + '">' + tr("查看关联回复") + "</button>" : "") + (deletable ? '<button class="secondary danger" data-delete="' + esc(r.id) + '">' + tr("删除消息") + "</button>" : "") + '</div><p class="muted" id="delete-result"></p>';
+  return inspHead(kinds[r.kind] ?? r.kind, esc(r.callerId || tr("消息")), stagePill(r)) + '<div class="detail-route' + (r.crossNode ? " cross" : "") + '">' + endpointBlock(r.from, r.fromNodeName, tr("发出")) + '<span class="arrow">→</span>' + endpointBlock(r.to, r.toNodeName, tr("送往")) + '</div><ol class="track">' + track + "</ol>" + (r.reason || code ? '<p class="detail-error">' + (code ? "<b>" + esc(CODES[code] ?? code) + "</b>" : "") + esc(r.reason ? deliveryReason(r.reason) : code) + "</p>" : "") + reviewForm + '<dl class="facts">' + fields.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v || "—") + "</dd>").join("") + '</dl><div class="detail-actions"><button class="secondary" data-copy-text="' + esc(r.id) + '">' + tr("复制消息 ID") + "</button>" + (r.replyId ? '<button class="secondary" data-id="' + esc(r.replyId) + '">' + tr("查看关联回复") + "</button>" : "") + (deletable ? '<button class="secondary danger" data-delete="' + esc(r.id) + '">' + tr("删除消息") + "</button>" : "") + '</div><p class="muted" id="delete-result"></p>';
 }
 async function loadDetail(id) {
   if (typeof window.bridge.messageDetail !== "function") return;

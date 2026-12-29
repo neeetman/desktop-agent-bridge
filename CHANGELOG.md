@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check the target Claude chat by itself when a delivery to it got no answer, as was already done for Codex chats. If the message is in the chat, it is marked delivered; if not, it stays 结果未知 for the owner to check. Nothing is sent again.
+- Say why a delivery has an unknown result. The console always showed "could not be confirmed after restart", also when no restart was involved; it now names the error that interrupted the delivery, or the router restart when that was the cause.
 - Show Gemini Desktop on the board of its machine where Gemini jobs are switched on: its icon, whether a job is in progress, and the latest jobs.
 - Take a message from another machine even while the recipient's app does not answer. The machine used to wait for the app to look the chat up before it took the message, so on a busy machine the message was tried again without a word until it expired, held up the others behind it, and the sender only saw 已过期. It is now taken at once, checked before it is delivered, and an expired message says what held it back. A slow router no longer drops the relay connection either.
 - Show the coloured bar of each row in 动态 at full height again.

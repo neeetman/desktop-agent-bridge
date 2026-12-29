@@ -561,7 +561,9 @@ export class PeerRouter {
       delete job.needsLookup;
       if (!record.taskId || !['running','completed','awaiting_decision','resumed'].includes(record.status)) {
         job.status = message.status = record.status === 'failed' ? 'failed' : 'unknown';
-        job.error = 'Native acceptance could not be confirmed after restart';
+        // Keep what went wrong. Without it the router itself stopped between the send and its receipt.
+        const cause = job.error ?? 'the router restarted during delivery';
+        job.error = job.status === 'failed' ? `Delivery failed: ${cause}` : `Delivery not confirmed: ${cause}`;
         this.save();
         return;
       }

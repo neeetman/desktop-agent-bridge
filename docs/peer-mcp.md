@@ -122,7 +122,7 @@ creation header and idempotency record agree.
 
 Peer delivery finishes when the native desktop accepts the input. It does not track a new model turn, change model/permissions, or automatically forward an unrelated final answer. Replies use `bridge_reply` with the exact message ID; `bridge_ack` separately confirms consumption. Native writes remain serialized per destination, while receipt tracking runs independently.
 
-Queue entries distinguish `waiting_for_adapter` (build/profile gate), `waiting_for_contract` (native contract circuit), and `waiting_for_connection` (service initialization). Known-unsent messages expire at their original TTL even while blocked; uncertain writes are reconciled by their existing idempotency key and never blindly replayed.
+Queue entries distinguish `waiting_for_adapter` (build/profile gate), `waiting_for_contract` (native contract circuit), and `waiting_for_connection` (service initialization). Known-unsent messages expire at their original TTL even while blocked; uncertain writes are reconciled by their existing idempotency key and never blindly replayed. When a send to Codex or Claude got no answer, the backend also looks for the message ID in the target chat, read-only, six times over about eight hours. Finding it marks the message delivered; not finding it proves nothing, so the result stays unknown until the owner records one in the console.
 
 A blocked Codex read contract permits one validated `read_thread` recovery attempt after a 60-second cooldown. Recovery requires an unchanged desktop generation and adapter binding, and a valid native response. Failed or concurrent probes leave the circuit blocked. This does not relax write capability gates, replace helpers, reload MCP, or restart desktops.
 
