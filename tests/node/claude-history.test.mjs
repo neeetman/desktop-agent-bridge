@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {ClaudeTools, claudeTurns} from '../../src/adapters/claude/claude-native.mjs';
-import {archivedTurn, ClaudeHistory} from '../../src/adapters/claude/claude-history.mjs';
+import {archivedTurn, ClaudeHistory, noteHistorySize} from '../../src/adapters/claude/claude-history.mjs';
 
 const user=uuid=>({type:'user',uuid,message:{content:'question'}});
 const final=(uuid,text='done')=>({type:'assistant',uuid,timestamp:'2026-11-10T12:00:00Z',
@@ -53,6 +53,54 @@ test('single-row overflow, transient native failures and non-advancing cursors f
   await assert.rejects(read(async()=>({messages:[],found:false}),'chat4'),{code:'CLAUDE_HISTORY_INCOMPLETE'});
   await assert.rejects(read(async()=>({messages:[user(undefined)],hasMore:false}),'chat5'),{code:'CLAUDE_HISTORY_INCOMPLETE'});
   assert.equal(claudeTurns([user('parent'),{type:'result',isSidechain:true}],{})[0].status,'inProgress');
+});
+
+test('a repeated transcript row is read once, and a measured page size carries a long chat',async()=>{
+  // A page holds its rows oldest first; its first row is the cursor for the page before it.
+  const all=Array.from({length:4000},(_,i)=>user('row'+i)); // newest first
+  const at=new Map(all.map((row,i)=>[row.uuid,i]));
+  const serve=bytes=>{
+    const sizes=[];
+    return {sizes,async request(method,args){
+      const [,cursor,size]=args;
+      sizes.push(size);
+      const start=cursor?at.get(cursor)+1:0;
+      const rows=all.slice(start,start+size).reverse();
+      // Native transcripts can carry the very same row twice.
+      const page={messages:[rows[0],...rows].filter(Boolean),hasMore:start+size<all.length};
+      if(bytes)noteHistorySize(page,bytes);
+      return page;
+    }};
+  };
+  const walk=async native=>{
+    const seen=new Set();let pages=0,more=true;
+    for await(const page of new ClaudeHistory().pages(native,'chat')){
+      pages++;more=page.more;
+      for(const row of page.rows)assert.ok(!seen.has(row.uuid),'a repeat reaches the caller');
+      for(const row of page.rows)seen.add(row.uuid);
+    }
+    return {pages,more,rows:seen.size};
+  };
+  const measured=serve(4096),blind=serve(0);
+  const grown=await walk(measured);
+  assert.deepEqual(measured.sizes.slice(0,4),[32,64,128,200]);
+  assert.deepEqual([grown.rows,grown.more],[4000,false]);
+  // Without a measured size the walk stays narrow: it stops short, and says so.
+  const short=await walk(blind);
+  assert.deepEqual(new Set(blind.sizes),new Set([32]));
+  assert.deepEqual([short.pages,short.more],[48,true]);
+  assert.ok(short.rows<grown.rows);
+  await assert.rejects((async()=>{
+    for await(const page of new ClaudeHistory().pages({async request(){
+      return {messages:[user('same'),user('same')],hasMore:true};
+    }},'stuck'))assert.ok(page);
+  })(),{code:'CLAUDE_HISTORY_INCOMPLETE'});
+  // Only repeats on the last page: the chat has been read to its start.
+  const rows=[];
+  for await(const page of new ClaudeHistory().pages({async request(method,args){
+    return args[1]?{messages:[user('a')],hasMore:false}:{messages:[user('b'),user('a')],hasMore:true};
+  }},'end'))rows.push(...page.rows.map(row=>row.uuid));
+  assert.deepEqual(rows,['b','a']);
 });
 
 test('archived completion needs the native final plus an unbroken compacted chain to that very user',async t=>{

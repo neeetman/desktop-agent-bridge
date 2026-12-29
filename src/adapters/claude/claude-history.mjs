@@ -64,7 +64,7 @@ export class ClaudeHistory {
   async *pages(native,threadId,{tail=false,short=false,keep=project}={}) {
     const hint=this.widths.get(threadId);
     let width=Math.min(short?12:32,hint?.until>Date.now()?hint.width:Infinity);
-    let cursor='', remaining=tail?200:8000, inclusive=false;
+    let cursor='', remaining=tail?200:8000, inclusive=false, yielded=false;
     const seen=new Set();
     for(let call=0;call<pageLimit;call++) {
       let page;
@@ -94,14 +94,23 @@ export class ClaudeHistory {
       if(!rows.length && (cursor||page.hasMore))throw incomplete();
       const next=rows[0]?.uuid;
       const compact=[];
+      // A transcript can hold the very same row twice, so a repeat is not proof of
+      // a broken read: keep the first copy and drop the rest. A page with more behind
+      // it and no row we have not already seen means the cursor stopped advancing.
+      let fresh=false;
       for(const row of rows) {
-        if(row.uuid && seen.has(row.uuid))throw incomplete();
-        if(row.uuid)seen.add(row.uuid);
+        if(row.uuid) {
+          if(seen.has(row.uuid))continue;
+          seen.add(row.uuid);
+          fresh=true;
+        }
         const item=keep(row);
         if(item)compact.push(item);
       }
+      if(!fresh && page.hasMore)throw incomplete();
       remaining-=rows.length;
       const more=trimmed||!!page.hasMore;
+      yielded=true;
       yield {rows:compact,more};
       if(!more||remaining<=0||short)return;
       if(!next||next===cursor)throw incomplete();
@@ -111,7 +120,10 @@ export class ClaudeHistory {
       const bytes=responseSizes.get(page);
       if(bytes && bytes<512*1024)width=Math.min(200,width*2);
     }
-    throw incomplete();
+    // A very long chat can outlast the call budget. The pages read were sound and
+    // the last one reported more, so stop short rather than call the history
+    // broken. Having read nothing at all is still a failed read.
+    if(!yielded)throw incomplete();
   }
 }
 

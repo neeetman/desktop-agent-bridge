@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read long Claude chats again. A transcript can hold the same row twice, which was taken for a broken read, and pages never grew because their size was not measured, so a long chat ran out of calls. Repeats are now skipped, pages grow with their real size, and a chat too long for one read returns what was read and says there is more instead of failing.
 - Check the target Claude chat by itself when a delivery to it got no answer, as was already done for Codex chats. If the message is in the chat, it is marked delivered; if not, it stays 结果未知 for the owner to check. Nothing is sent again.
 - Say why a delivery has an unknown result. The console always showed "could not be confirmed after restart", also when no restart was involved; it now names the error that interrupted the delivery, or the router restart when that was the cause.
 - Show Gemini Desktop on the board of its machine where Gemini jobs are switched on: its icon, whether a job is in progress, and the latest jobs.

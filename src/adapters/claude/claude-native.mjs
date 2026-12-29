@@ -65,10 +65,13 @@ export class ClaudeNative {
   async request(method, args = []) {
     const connection = JSON.parse(fs.readFileSync(this.connectionFile, 'utf8'));
     const response = await fetch(`${connection.baseUrl}/rpc`, { method: 'POST', headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ method, args }), signal: AbortSignal.timeout(65000) });
-    const body = await response.json();
+    // The relay answers chunked, so content-length is absent. Measure the payload
+    // itself, otherwise the pager never learns a page's cost and never grows.
+    const payload = await response.text();
+    const body = JSON.parse(payload);
     if (!response.ok || body.error) throw Object.assign(new Error(body.error ?? `Native relay HTTP ${response.status}`), {status:response.status, code:body.code, dispatchNotStarted:body.dispatchNotStarted});
     if(method==='getTranscriptPage'||method==='getTranscriptTail')
-      noteHistorySize(body.result,Number(response.headers?.get?.('content-length')));
+      noteHistorySize(body.result,Buffer.byteLength(payload));
     return body.result;
   }
 }
