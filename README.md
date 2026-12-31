@@ -6,7 +6,7 @@
 
 **Let the agents in your desktop apps talk to each other.**
 
-Codex, Claude Code, DeepSeek Harness and Antigravity on Windows: their chats work together as a team. They message each other directly at any time: to hand out subtasks, report progress, pass on findings, review changes, test on another machine or ask for a decision. An agent can write to a chat you already have or, when you allow it, start a new one in another app. The agents always run in the vendors' own apps.
+Codex, Claude Code, DeepSeek Harness and Antigravity on Windows: their chats work together as a team. They message each other directly at any time: to hand out subtasks, report progress, pass on findings, review changes, test on another machine or ask for a decision. An agent can write to a chat you already have or, when you allow it, start a new one in another app. The agents always run in the vendors' own apps. They can also use the Gemini desktop app to make images and music.
 
 <p>
 <a href="https://github.com/neeetman/desktop-agent-bridge/releases"><img src="https://img.shields.io/github/v/release/neeetman/desktop-agent-bridge?style=flat-square" alt="Release"></a>
@@ -52,6 +52,12 @@ Questions and permission prompts from every app and machine, with all their opti
 
 Connect your computers through a relay you host. Messages are end-to-end encrypted, and each machine keeps its own protected chats to itself.
 
+### Images and music from Gemini
+
+Ask in a Codex, Claude or Antigravity chat for a picture, a short piece of music or a text answer from Gemini.<br>
+The request goes through the Gemini desktop app you are signed in to, and the chat gets the original file on your disk.<br>
+Follow-ups continue the same Gemini conversation. Optional, and off until you [turn it on](#gemini-optional).
+
 </div>
 
 **Also inside**
@@ -89,6 +95,22 @@ Choose T3 Code or Orca if you want one interface for many agents, macOS or Linux
 | Antigravity 2.0 | The command-line tool it ships | ✓ | ✓ | ✓ |
 
 What a given build can do is shown in the console and by `doctor`. Chats of the **same** app use that app's own messaging, not the bridge.
+
+### Gemini (optional)
+
+Gemini Desktop is a tool the other agents call, not a chat partner: it gets no messages and starts no work of its own.
+
+| What you can ask for | What you get |
+|---|---|
+| Image | The original PNG, JPEG or WebP |
+| Music | A short instrumental as MP3; MP4 with cover art is experimental |
+| Text | The answer, in the chat |
+
+- **Who can use it**: chats in Codex, Claude and Antigravity on the same machine. Jobs run one at a time, and the queue survives a restart. The console shows Gemini on the board with its latest jobs.
+- **What it needs**: Gemini Desktop 1.29.3 with its interface in Simplified Chinese, signed in and open; it can be minimized once connected. Images and music also need FFmpeg. Other versions are refused.
+- **Limits**: it uses your Gemini account's quota. There is no video generation. A request whose result is unknown is never sent again on its own.
+
+Setup, tools and recovery: [Gemini jobs](docs/gemini-jobs.md) (Chinese).
 
 ## Install
 
@@ -161,12 +183,12 @@ Install with `-ProtectedThreads @("<chat-id>")`. A protected chat is never share
 - **Local by default.** Services listen on `127.0.0.1` only. Messages, state and logs stay in `runtime/` in the installation folder. The bridge has no telemetry. The console contacts GitHub when it looks for adapter packages.
 - **Queue backups.** Back up the whole `runtime/router/` directory with the Router stopped. Large queues may need both `state.json` and the base it references. Before downgrading, follow the [recovery steps](docs/migration.md).
 - **Your approval stays yours.** A message from another agent cannot approve a tool permission. Only you can, in the app or by a click in the console, one request at a time.
-- **Private interfaces.** For Codex and Claude the bridge loads a helper into the running desktop app and uses interfaces their makers do not document. An update can break it, and security software may object. Check that this fits the terms you use those apps under.
+- **Private interfaces.** For Codex and Claude, and for Gemini if you turn it on, the bridge loads a helper into the running desktop app and uses interfaces their makers do not document. An update can break it, and security software may object. Check that this fits the terms you use those apps under.
 - **Same-user trust.** Any program running as your Windows user can use the bridge as you can.
 
 ## Documentation
 
-[Console](docs/console.md) · [Messages, decisions and permissions](docs/peer-mcp.md) (Chinese) · [Deleting messages](docs/deleting-messages.md) · [Health monitoring](docs/health-monitoring.md) · [Architecture](docs/architecture.md) (Chinese) · [What has been validated](docs/validation.md) (Chinese) · [All documents](docs/README.md) · [Changelog](CHANGELOG.md)
+[Console](docs/console.md) · [Messages, decisions and permissions](docs/peer-mcp.md) (Chinese) · [Gemini jobs](docs/gemini-jobs.md) (Chinese) · [Deleting messages](docs/deleting-messages.md) · [Health monitoring](docs/health-monitoring.md) · [Architecture](docs/architecture.md) (Chinese) · [What has been validated](docs/validation.md) (Chinese) · [All documents](docs/README.md) · [Changelog](CHANGELOG.md)
 
 ## Contributing
 
@@ -175,7 +197,3 @@ Issues and pull requests are welcome. `npm test`, `npm run test:python` and `npm
 ## License
 
 [MIT](LICENSE). An independent project, not affiliated with or endorsed by OpenAI, Anthropic, DeepSeek or Google. Product names and icons belong to their owners.
-
-## Optional Gemini Desktop tools
-
-Codex, Claude and Antigravity share a persistent local queue via the existing desktop-bridge MCP server. Disabled by default. See [configuration, offline evidence and live acceptance limits](docs/gemini-jobs.md).

@@ -6,7 +6,7 @@
 
 **让各个桌面应用里的智能体互相说话。**
 
-让 Windows 上的 Codex、Claude Code、DeepSeek Harness 和 Antigravity 协同工作：它们的会话随时可以直接互发消息，用来派发子任务、同步进展、交接资料、互相审查、到另一台机器上测试，或者请对方做决定。可以发给已有的会话，也可以经你允许在另一个应用里新建会话；智能体始终运行在各家自己的客户端里。
+让 Windows 上的 Codex、Claude Code、DeepSeek Harness 和 Antigravity 协同工作：它们的会话随时可以直接互发消息，用来派发子任务、同步进展、交接资料、互相审查、到另一台机器上测试，或者请对方做决定。可以发给已有的会话，也可以经你允许在另一个应用里新建会话；智能体始终运行在各家自己的客户端里。它们还可以调用 Gemini 桌面端生成图片和音乐。
 
 <p>
 <a href="https://github.com/neeetman/desktop-agent-bridge/releases"><img src="https://img.shields.io/github/v/release/neeetman/desktop-agent-bridge?style=flat-square" alt="Release"></a>
@@ -52,6 +52,12 @@
 
 通过你自己架设的中继把几台电脑连起来。消息端到端加密，受保护的会话只留在本机。
 
+### 用 Gemini 生成图片和音乐
+
+在 Codex、Claude 或 Antigravity 的会话里，直接让智能体找 Gemini 画图、做一段短音乐，或者问一个问题。<br>
+请求通过你已登录的 Gemini 桌面端完成，原始文件保存到本机，会话会拿到文件位置。<br>
+可以在同一个 Gemini 对话里接着改。这项功能可选，默认关闭，[启用条件见下文](#gemini可选)。
+
 </div>
 
 **还有这些**
@@ -89,6 +95,22 @@
 | Antigravity 2.0 | 它自带的命令行工具 | ✓ | ✓ | ✓ |
 
 某个版本具体能做什么，以控制台和 `doctor` 显示的为准。**同一个应用**的会话之间用该应用自己的会话通信，不走桥接。
+
+### Gemini（可选）
+
+Gemini 桌面端是供其他智能体调用的工具，不是会话伙伴：它不收发消息，也不会自己发起任务。
+
+| 可以要什么 | 得到什么 |
+|---|---|
+| 图片 | PNG、JPEG 或 WebP 原图 |
+| 音乐 | 短版纯音乐 MP3；配封面画面的 MP4 是实验功能 |
+| 文字 | 回答直接返回到会话里 |
+
+- **谁能用**：同一台机器上 Codex、Claude 和 Antigravity 的会话。任务逐个执行，重启后队列还在。控制台的蜂巢里会显示 Gemini 和最近的任务。
+- **需要什么**：Gemini 桌面端 1.29.3，界面为简体中文，已登录并开着；连接后可以最小化。图片和音乐还需要 FFmpeg。其他版本会被拒绝。
+- **限制**：会占用你的 Gemini 账号额度，不支持生成视频。结果不明的请求不会自动重发。
+
+启用、工具和故障处理见 [Gemini 本地任务](docs/gemini-jobs.md)。
 
 ## 安装
 
@@ -161,12 +183,12 @@ desktop-agent-bridge doctor
 - **默认只在本机。** 服务只监听 `127.0.0.1`，消息、状态和日志都在安装目录的 `runtime/` 里。没有遥测。控制台查找适配包时会访问 GitHub。
 - **队列备份。** 停止 Router 后备份整个 `runtime/router/` 目录。大队列可能需要同时保留 `state.json` 和它引用的基线文件。降级前请查看[恢复步骤](docs/migration.md)。
 - **批准权在你手里。** 其他智能体发来的消息不能批准工具权限。只有你能批准：在应用里，或在控制台逐条点击。
-- **依赖私有接口。** 对 Codex 和 Claude，桥接器会把 helper 载入运行中的桌面应用，使用厂商没有公开的接口。应用更新可能让它失效，安全软件也可能拦截。请自行确认这符合你使用这些应用的条款。
+- **依赖私有接口。** 对 Codex 和 Claude（启用 Gemini 时也包括它），桥接器会把 helper 载入运行中的桌面应用，使用厂商没有公开的接口。应用更新可能让它失效，安全软件也可能拦截。请自行确认这符合你使用这些应用的条款。
 - **信任当前用户。** 以你的 Windows 账号运行的任何程序，都能像你一样使用桥接器。
 
 ## 文档
 
-[控制台设计](docs/console-design.md) · [消息、决策与权限](docs/peer-mcp.md) · [自启动与恢复](docs/autostart.md) · [迁移](docs/migration.md) · [架构](docs/architecture.md) · [已验证的范围](docs/validation.md) · [全部文档](docs/README.md) · [更新记录](CHANGELOG.md)（英文）
+[控制台设计](docs/console-design.md) · [消息、决策与权限](docs/peer-mcp.md) · [Gemini 本地任务](docs/gemini-jobs.md) · [自启动与恢复](docs/autostart.md) · [迁移](docs/migration.md) · [架构](docs/architecture.md) · [已验证的范围](docs/validation.md) · [全部文档](docs/README.md) · [更新记录](CHANGELOG.md)（英文）
 
 ## 参与贡献
 
@@ -175,7 +197,3 @@ desktop-agent-bridge doctor
 ## 许可证
 
 [MIT](LICENSE)。本项目独立开发，与 OpenAI、Anthropic、DeepSeek、Google 没有隶属或背书关系。产品名称和图标归各自所有者。
-
-## 可选的 Gemini Desktop 工具
-
-Codex、Claude 和 Antigravity 通过现有 desktop-bridge MCP 共用本地持久队列。默认关闭，见[启用、恢复与实机验收边界](docs/gemini-jobs.md)。
