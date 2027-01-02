@@ -74,8 +74,8 @@ export async function importShared(manager,profile,{root=ROOT}={}){
 
 /**
  * Remove local packages nothing needs: each app keeps its active and previous
- * profile, anything an activation or a live lease refers to, and anything imported
- * in the last day. Committed catalog profiles are never touched.
+ * profile, anything an activation, a live lease or a switch the console still means
+ * to make refers to, and anything imported in the last day. Committed catalog profiles are never touched.
  */
 export async function prune(manager,{now=Date.now(),graceMs=PRUNE_GRACE_MS}={}){
   return manager.locked(()=>{
@@ -87,6 +87,10 @@ export async function prune(manager,{now=Date.now(),graceMs=PRUNE_GRACE_MS}={}){
     }
     for(const lease of Object.values(state.leases??{}))if(lease.binding?.profileDigest)keepDigests.add(lease.binding.profileDigest);
     for(const app of APPS)for(const lease of manager.liveLeaseFiles(app))if(lease.binding?.profileDigest)keepDigests.add(lease.binding.profileDigest);
+    // A switch put off for a busy desktop leaves no transition behind; the console remembers it.
+    const watch=manager.root?readJson(path.join(manager.root,'runtime/candidates/console-watch.json'),{}):{};
+    for(const [app,item] of Object.entries(watch.switches??{}))keepIds.add(app+':'+item.profileId);
+    for(const item of Object.values(watch.mcpGap??{}))if(item.pending&&!item.done)keepIds.add('codex:'+item.pending.profileId);
     const lists=Object.fromEntries(LOCAL_LISTS.map(file=>[file,readJson(path.join(dir,file),[])]));
     const known=new Set(Object.values(lists).flat().map(item=>item.digest));
     let names=[];try{names=fs.readdirSync(packages);}catch{}

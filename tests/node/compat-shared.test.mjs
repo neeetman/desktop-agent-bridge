@@ -57,6 +57,13 @@ test('pruning keeps what is active, previous, leased or new and removes the rest
     assert.deepEqual(fs.readdirSync(path.join(directory,'packages')).sort(),[active,previous,leased,fresh].sort());
     assert.equal(saved.count,2);
     assert.deepEqual((await prune(manager)).removed,[]);
+    // Packages the console still means to switch to stay, however old.
+    const pending=make('pending'),gap=make('gap'),made=make('made');
+    const root=path.join(directory,'root');fs.mkdirSync(path.join(root,'runtime/candidates'),{recursive:true});
+    fs.writeFileSync(path.join(root,'runtime/candidates/console-watch.json'),JSON.stringify({switches:{codex:{profileId:'pending'}},
+      mcpGap:{a:{pending:{profileId:'gap'}},b:{pending:{profileId:'made'},done:true}}}));
+    assert.deepEqual((await prune({...manager,root})).removed.map(r=>r.digest),[made]);
+    assert.deepEqual([pending,gap].filter(name=>!fs.existsSync(path.join(directory,'packages',name))),[]);
   }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
 
@@ -275,7 +282,7 @@ test('a fuller package that is already here is switched to before anything is pr
   let now=1e12,busy=true,probes=0;const activations=[],hashes={asarSha256:'f'.repeat(64)};
   const row={runningBuild:{hashes},profileId:'codex-api',capabilities:['read','send'],evidenceStage:'interface-verified',outdatedAdapter:true,seedAdapter:'two',fullerProfile:'codex-caps'};
   const deps={doctor:async()=>({apps:{codex:row}}),fetchShared:async()=>({status:'missing'}),fallback:async()=>{probes++;return {profileId:'codex-lesser',capabilities:['read','send']};},
-    activateIfIdle:async(app,id)=>{activations.push(id);if(busy)throw Error('{"code":"REFRESH_DEFERRED_BUSY"}');},activate:async()=>assert.fail('only when idle'),notify:()=>{},save:()=>{},now:()=>now,certifying:false};
+    activate:async(app,id)=>{activations.push(id);if(busy)throw Error('{"code":"REFRESH_DEFERRED_BUSY"}');},notify:()=>{},save:()=>{},now:()=>now,certifying:false};
   const prefs={fetches:{['codex:'+'f'.repeat(16)]:{done:true}}};
   assert.deepEqual(await fetchUnknownBuilds(prefs,deps),[{app:'codex',status:'waiting'}]);
   assert.deepEqual(await fetchUnknownBuilds(prefs,deps),[]);

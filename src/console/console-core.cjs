@@ -289,9 +289,12 @@ async function checkUnknown() {
   beginMaintenance("检查未知桌面构建");
   try {
     const prefs=await watchSettings();
-    const {watchUnknownBuilds,watchMcpGap,fetchUnknownBuilds,pruneDue}=await compatModule("update-watch.mjs");
+    const {watchUnknownBuilds,watchMcpGap,fetchUnknownBuilds,retrySwitches,pruneDue}=await compatModule("update-watch.mjs");
     const {atomicJson,readJson}=await compatModule("compatibility.mjs");
     const save=value=>atomicJson(watchFile,value);
+    // Switches a busy desktop put off, whether they came from a check or from a button.
+    const retried=await retrySwitches(prefs,await switchDeps());
+    if(retried.some(r=>r.status==="attached"))return;
     // A build with a package on GitHub is fetched whether or not automatic
     // certification is on. Certification runs only for the rest.
     const fetched=await fetchUnknownBuilds(prefs,{
@@ -300,8 +303,7 @@ async function checkUnknown() {
       fetchShared:app=>cli("compat","fetch","--app",app),
       // Nothing on GitHub: check the running build's interfaces against the closest validated adapter.
       fallback:app=>{updating.label="检查新版本的原生接口 "+app;return cli("compat","fallback","--app",app);},
-      activate:activateWhenIdle,
-      activateIfIdle:(app,profileId)=>cli("compat","activate","--app",app,"--profile",profileId,"--only-if-idle"),
+      activate:activateIfIdle,
       notify,save,now:Date.now,certifying:prefs.enabled,
     });
     if(fetched.some(r=>r.status==="found"))return;
@@ -316,7 +318,7 @@ async function checkUnknown() {
       doctor:()=>cli("doctor"),
       certify:app=>{updating.label="自动验收未知构建（最长约 17 分钟）";return runCertification(app,cfg);},
       importPackage:folder=>cli("compat","import",folder),
-      activate:(app,profileId)=>cli("compat","activate","--app",app,"--profile",profileId,"--when-idle"),
+      activate:activateIfIdle,
       notify,save:value=>atomicJson(watchFile,value),now:Date.now,
     };
     const result=await watchUnknownBuilds(prefs,deps);
@@ -376,17 +378,27 @@ async function update(action, value) {
       if (result.status === "supported") return "当前版本已有适配包。";
       if (result.status === "missing") return "GitHub 上还没有这个版本的适配包，需要验收。";
       if (result.status === "needs-update") return "GitHub 上有这个版本的适配包，但对应的适配代码比本机新。先 git pull 更新本机代码。";
-      await activateWhenIdle(desktop, result.profileId);
+      await switchNowOrLater(desktop, result.profileId);
       return "已从 GitHub 获取 " + result.profileId + "，空闲时生效。";
     }
     throw Error("Unknown operation");
   } finally { updating = null; }
 }
-// A package is activated the next time every chat of that desktop is idle; old
-// packages nothing needs any more are then removed.
-async function activateWhenIdle(app, profileId) {
-  await cli("compat", "activate", "--app", app, "--profile", profileId, "--when-idle");
+// A switch that finds the desktop busy is withdrawn at once: left waiting, it would hold
+// back every read and send of that desktop until all its chats were idle. Old packages
+// nothing needs any more are removed after a switch.
+async function activateIfIdle(app, profileId) {
+  await cli("compat", "activate", "--app", app, "--profile", profileId, "--only-if-idle");
   await cli("compat", "prune").catch((e) => logLine("Package cleanup:", e.message));
+}
+async function switchDeps() {
+  const {atomicJson}=await compatModule("compatibility.mjs");
+  return {doctor:()=>cli("doctor"),activate:activateIfIdle,notify,save:value=>atomicJson(watchFile,value),now:Date.now};
+}
+// For a switch asked with a button: what cannot be made now is kept for the watch to retry.
+async function switchNowOrLater(app, profileId) {
+  const {switchWhenIdle}=await compatModule("update-watch.mjs");
+  await switchWhenIdle(await watchSettings(),await switchDeps(),app,profileId);
 }
 const handlers = {};
 const sessionIndex = require("./session-index.cjs")({ local, localPost, relayNodes, read });
@@ -726,7 +738,7 @@ handlers["certify"] = async (app)=>{
     const manualApps=Object.entries(result.cleanup??{}).filter(([,c])=>c?.manualCleanupRequired).map(([name,c])=>name+"("+(c.threadIds?.length??0)+")");
     const cleanupNote=manualApps.length?"注意："+manualApps.join("、")+" 的测试会话未自动归档（未验证 archive 能力或归档跳过），请手动清理。":"本次创建的测试会话已自动归档。";
     await cli("compat","import",result.package);
-    await activateWhenIdle(app,result.profileId);
+    await switchNowOrLater(app,result.profileId);
     return "已验证并导入 "+result.profileId+"（"+summary+"），空闲时生效。"+cleanupNote+"报告 "+result.report;
   } finally {updating=null;}
 };

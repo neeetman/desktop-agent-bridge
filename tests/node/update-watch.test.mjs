@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {classify, blockedUnknown, watchUnknownBuilds, watchMcpGap, MCP_GAP_POLICY, deepseekSelfTest, stalledDeliveries, WATCH_POLICY} from '../../src/compat/update-watch.mjs';
+import {classify, blockedUnknown, watchUnknownBuilds, watchMcpGap, retrySwitches, FETCH_POLICY, MCP_GAP_POLICY, deepseekSelfTest, stalledDeliveries, WATCH_POLICY} from '../../src/compat/update-watch.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -95,6 +95,72 @@ test('a structural or permission failure is never retried; activation failure st
   assert.equal((await watchUnknownBuilds(p2, a.deps)).action, 'activation-failed');
   a.advance(WATCH_POLICY.retryAfterMs * 10);
   assert.equal((await watchUnknownBuilds(p2, a.deps)).action, 'skip');
+});
+
+// A desktop that answers "busy" until told otherwise, as the CLI words it.
+function busyDesktop() {
+  const state = {busy: true, startedAt: 'first', profileId: 'claude-api', transition: null};
+  const h = harness({activate: () => { if (state.busy) throw Error('{"error":"Native global idle/approval state is not confirmed","code":"REFRESH_DEFERRED_BUSY"}'); return {activated: true}; }});
+  const unknown = h.deps.doctor;
+  let certified = false;
+  h.deps.doctor = async () => certified
+    ? {apps: {claude: {profileId: state.profileId, transition: state.transition, runningBuild: {createdAt: state.startedAt}}}}
+    : unknown();
+  const certify = h.deps.certify;
+  h.deps.certify = async app => { const result = await certify(app); certified = true; return result; };
+  return {...h, state};
+}
+
+test('a busy desktop does not fail a certification: the switch is kept and made later', async () => {
+  const {deps, log, advance, state} = busyDesktop();
+  const prefs = {enabled: true, attempts: {}};
+  const result = await watchUnknownBuilds(prefs, deps);
+  assert.equal(result.action, 'activated');
+  assert.equal(result.attempt.status, '等待空闲后切换');
+  assert.equal(result.attempt.activation.claude.phase, 'waiting');
+  assert.equal(prefs.switches.claude.profileId, 'claude-new');
+  assert.doesNotMatch(log.notes.join(), /失败/);
+
+  assert.deepEqual(await retrySwitches(prefs, deps), []);
+  advance(FETCH_POLICY.switchRetryMs);
+  assert.deepEqual(await retrySwitches(prefs, deps), [{app: 'claude', status: 'waiting'}]);
+  state.busy = false;
+  advance(FETCH_POLICY.switchRetryMs);
+  assert.deepEqual(await retrySwitches(prefs, deps), [{app: 'claude', status: 'attached'}]);
+  assert.deepEqual(prefs.switches, {});
+  assert.equal(result.attempt.status, '已验收并激活');
+  assert.equal(log.activated.length, 3);
+  assert.equal(log.certified.length, 1);
+});
+
+test('a put-off switch is dropped once made or after a restart, waits for another, and reports a real failure', async () => {
+  const pending = () => ({switches: {claude: {profileId: 'claude-new', startedAt: 'first', nextAt: 0}}});
+  for (const change of [{profileId: 'claude-new'}, {startedAt: 'second'}]) {
+    const {deps, log, state} = busyDesktop();
+    await watchUnknownBuilds({attempts: {}}, deps);
+    Object.assign(state, change);
+    const prefs = pending();
+    assert.deepEqual(await retrySwitches(prefs, deps), []);
+    assert.deepEqual(prefs.switches, {});
+    assert.equal(log.activated.length, 1);
+  }
+  const held = busyDesktop();
+  await watchUnknownBuilds({attempts: {}}, held.deps);
+  held.state.transition = {phase: 'waitingIdle'};
+  const prefs = pending();
+  assert.deepEqual(await retrySwitches(prefs, held.deps), []);
+  assert.equal(prefs.switches.claude.profileId, 'claude-new');
+  held.state.transition = null;
+  held.deps.activate = async () => { throw Error('ATTACHMENT_ERROR'); };
+  assert.deepEqual(await retrySwitches(prefs, held.deps), [{app: 'claude', status: 'failed'}]);
+  assert.deepEqual(prefs.switches, {});
+  assert.match(held.log.notes.at(-1), /Claude 适配包已获取，但激活失败/);
+});
+
+test('the console never asks for a switch that waits', () => {
+  const core = fs.readFileSync(new URL('../../src/console/console-core.cjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(core, /--when-idle/);
+  assert.match(core, /"--only-if-idle"/);
 });
 
 test('records written before classification are left alone', async () => {
@@ -221,6 +287,24 @@ test('a busy switch keeps the imported package and retries activation without re
   assert.equal(h.log.certified, 1);
   assert.deepEqual(h.log.imported, ['F-mcp']);
   assert.equal(h.log.activated.length, 2);
+});
+
+test('waiting for a busy Codex never uses up the switch tries; a failing switch does', async () => {
+  let error = '{"code":"REFRESH_DEFERRED_BUSY"}';
+  const h = gapHarness({certify: () => mcpPkg, activate: () => { throw Error(error); }});
+  const prefs = {};
+  for (let i = 0; i < MCP_GAP_POLICY.maxActivations + 2; i++) {
+    assert.equal((await watchMcpGap(prefs, h.deps)).action, 'activation-deferred');
+    h.advance(MCP_GAP_POLICY.activationRetryMs);
+  }
+  assert.equal(prefs.mcpGap.b1.done, undefined);
+  error = 'ATTACHMENT_ERROR';
+  for (let i = 0; i < MCP_GAP_POLICY.maxActivations; i++) {
+    await watchMcpGap(prefs, h.deps);
+    h.advance(MCP_GAP_POLICY.activationRetryMs);
+  }
+  assert.equal(prefs.mcpGap.b1.done, true);
+  assert.match(h.log.notes.at(-1), /未能切换/);
 });
 
 test('the idle-maintenance opt-in is off unless the local settings file says true', t => {

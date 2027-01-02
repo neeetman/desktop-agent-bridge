@@ -343,20 +343,32 @@ export class Compatibility {
   protectedThreads(){return readJson(path.join(this.root,'runtime/router/protected-threads.json'),{threadIds:[]}).threadIds??[];}
   // A waiting transition holds back all native work, reads included. onlyIfIdle (automatic switches)
   // withdraws it when the desktop is busy, so the current adapter keeps working until the next try.
-  async activate(app,profileId,{idleProbe,attachProbe,onlyIfIdle=false,drainMs=6000}={}){
+  // resume (the supervisor) only carries on a wait somebody asked for: it never prepares a switch,
+  // and drops an onlyIfIdle one whose runner is gone instead of waiting on it.
+  async activate(app,profileId,{idleProbe,attachProbe,onlyIfIdle=false,resume=false,drainMs=6000}={}){
     const inventory=await this.inventory();let transition;const runner={pid:process.pid,id:crypto.randomUUID(),expiresAt:this.now()+180000};
     await this.locked(()=>{
-      const state=this.state(),selected=this.pin(this.evaluate(app,inventory,state,profileId)),old=state.apps[app];
+      const state=this.state();
+      if(resume){
+        const row=state.apps[app],pending=row?.transition;
+        if(pending?.phase!=='waitingIdle'||pending.to!==profileId)return;
+        if(pending.onlyIfIdle){
+          if(!(pending.runner?.expiresAt>this.now()&&this.alive(pending.runner.pid))){row.transition=null;this.save(state,{app,event:'transition.withdrawn',id:pending.id,code:'RUNNER_GONE'});}
+          return;
+        }
+      }
+      const selected=this.pin(this.evaluate(app,inventory,state,profileId)),old=state.apps[app];
       if(!old)throw compatError('NOT_INITIALIZED','Resolve the running desktop before activation');
       // Codex helper replacement touches every chat. Protected chats block it unless the local
       // operator opted in to idle maintenance; idleProbe below then confirms every loaded chat,
       // protected ones included, is idle with no pending approval before anything is replaced.
       if(this.protectedThreads().length&&!(app==='codex'&&this.idleProtectedMaintenance()))throw compatError('REFRESH_DEFERRED_PROTECTED','Protected chats block helper replacement');
       for(const item of Object.values(state.leases))if(item.app===app&&item.expiresAt>this.now()&&this.alive(item.pid))throw compatError('REFRESH_DEFERRED_BUSY','Native requests are still in flight');
-      if(old.transition){if(old.transition.phase!=='waitingIdle'||old.transition.to!==profileId)throw compatError('REFRESH_DEFERRED_BUSY','A previous transition must be recovered first');if(old.transition.runner?.expiresAt>this.now()&&this.alive(old.transition.runner.pid))throw compatError('REFRESH_DEFERRED_BUSY','Another activation runner owns this transition');if(old.transition.candidate.profileDigest!==selected.profileDigest||old.transition.generation!==selected.generation)throw compatError('CONFIG_EPOCH_CHANGED','Pending activation candidate changed; cancel or recover it first');transition=old.transition;transition.runner=runner;this.save(state);return;}
-      transition={id:crypto.randomUUID(),runner,from:old.profileId,to:profileId,generation:selected.generation,phase:'waitingIdle',candidate:selected,previous:structuredClone({...old,transition:undefined})};
+      if(old.transition){if(old.transition.phase!=='waitingIdle'||old.transition.to!==profileId)throw compatError('REFRESH_DEFERRED_BUSY','A previous transition must be recovered first');if(old.transition.runner?.expiresAt>this.now()&&this.alive(old.transition.runner.pid))throw compatError('REFRESH_DEFERRED_BUSY','Another activation runner owns this transition');if(old.transition.candidate.profileDigest!==selected.profileDigest||old.transition.generation!==selected.generation)throw compatError('CONFIG_EPOCH_CHANGED','Pending activation candidate changed; cancel or recover it first');transition=old.transition;transition.runner=runner;if(!onlyIfIdle)delete transition.onlyIfIdle;this.save(state);return;}
+      transition={id:crypto.randomUUID(),runner,...onlyIfIdle?{onlyIfIdle:true}:{},from:old.profileId,to:profileId,generation:selected.generation,phase:'waitingIdle',candidate:selected,previous:structuredClone({...old,transition:undefined})};
       old.transition=transition;this.save(state,{app,event:'transition.prepared',id:transition.id});
     });
+    if(!transition)return {activated:false};
     try{
       // The transition is recorded; lease files written before it are visible now.
       // The console and router read all the time, so one look would nearly always find a short

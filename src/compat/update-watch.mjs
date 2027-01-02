@@ -57,7 +57,7 @@ function due(attempt, now, policy) {
 /**
  * One tick of the unknown-build watcher.
  * deps: doctor() -> {apps}, certify(app) -> result, importPackage(folder),
- *       activate(app, profileId) -> result, notify(title, body), save(prefs), now()
+ *       activate(app, profileId) (only when idle), notify(title, body), save(prefs), now()
  */
 export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
   const now = deps.now();
@@ -112,8 +112,8 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
       const pkg = result.packages?.[name];
       if (!pkg) throw Error(`Certification returned no package for ${name}`);
       await deps.importPackage(pkg.folder);
-      const activated = await deps.activate(name, pkg.profileId);
-      attempt.activation[name] = { profileId: pkg.profileId, phase: activated?.phase ?? activated?.status ?? "requested" };
+      const phase = await switchWhenIdle(prefs, deps, name, pkg.profileId);
+      attempt.activation[name] = { profileId: pkg.profileId, phase };
     }
   } catch (e) {
     Object.assign(attempt, { status: "激活失败", kind: "activation", error: e.message, hint: "验收已通过但导入或激活失败，需要人工检查；不会自动恢复。" + cleanupNotice });
@@ -121,7 +121,8 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
     deps.notify(`新构建已验收，但激活失败`, e.message.slice(0, 200) + cleanupNotice);
     return { action: "activation-failed", attempt };
   }
-  Object.assign(attempt, { status: "已验收并激活", done: true, ...(cleanupNotice ? { cleanupHint: cleanupNotice.trim() } : {}) });
+  const waiting = Object.values(attempt.activation).some((a) => a.phase === "waiting");
+  Object.assign(attempt, { status: waiting ? "等待空闲后切换" : "已验收并激活", done: true, ...(cleanupNotice ? { cleanupHint: cleanupNotice.trim() } : {}) });
   delete attempt.nextAt;
   deps.save(prefs);
   deps.notify(`${pair.unknown.join("、")} 新构建已自动适配`,
@@ -130,6 +131,73 @@ export async function watchUnknownBuilds(prefs, deps, policy = WATCH_POLICY) {
 }
 
 export const FETCH_POLICY = Object.freeze({ retryAfterMs: 30 * 60000, switchRetryMs: 2 * 60000, pruneEveryMs: 24 * 3600000 });
+
+// A desktop too busy or protected to switch now, or a coordinator that is. Anything else is a failure.
+const DEFERRED = /REFRESH_DEFERRED|COORDINATOR_BUSY/;
+
+/**
+ * Switch a desktop to a package without holding back its native work. deps.activate gives up
+ * at once when the desktop is busy, so the package in use keeps reading and sending; the switch
+ * is then kept in prefs.switches, one per app, for retrySwitches.
+ * deps: doctor() -> {apps}, activate(app, id) (only when idle), save(prefs), now()
+ * Returns "attached" or "waiting"; a switch that fails for another reason throws.
+ */
+export async function switchWhenIdle(prefs, deps, app, profileId, policy = FETCH_POLICY) {
+  prefs.switches ??= {};
+  try {
+    await deps.activate(app, profileId);
+  } catch (e) {
+    if (!DEFERRED.test(`${e.code} ${e.message}`)) throw e;
+    const startedAt = (await deps.doctor()).apps?.[app]?.runningBuild?.createdAt;
+    prefs.switches[app] = { profileId, startedAt, nextAt: deps.now() + policy.switchRetryMs, error: e.message.slice(0, 300) };
+    deps.save(prefs);
+    return "waiting";
+  }
+  delete prefs.switches[app];
+  deps.save(prefs);
+  return "attached";
+}
+
+// The last validation's line in the console follows the switches it was waiting for.
+function settled(prefs) {
+  const last = prefs.attempts?.[prefs.latest];
+  if (last?.status === "等待空闲后切换" && !Object.keys(last.activation ?? {}).some((app) => prefs.switches[app]))
+    last.status = "已验收并激活";
+}
+
+/** Try the switches that were put off. deps: as switchWhenIdle, and notify(title, body). */
+export async function retrySwitches(prefs, deps, policy = FETCH_POLICY) {
+  // doctor is a full process inventory: ask only when a try is due.
+  const waiting = Object.entries(prefs.switches ?? {}).filter(([, pending]) => deps.now() >= pending.nextAt);
+  if (!waiting.length) return [];
+  const apps = (await deps.doctor()).apps, results = [];
+  for (const [app, pending] of waiting) {
+    const row = apps?.[app], startedAt = row?.runningBuild?.createdAt;
+    if (!startedAt) continue;
+    // Made already, or the desktop restarted and picked the best package by itself.
+    if (row.profileId === pending.profileId || (pending.startedAt && pending.startedAt !== startedAt)) {
+      delete prefs.switches[app];
+      settled(prefs);
+      deps.save(prefs);
+      continue;
+    }
+    // An activation someone asked to wait for is left alone.
+    if (row.transition) continue;
+    try {
+      const status = await switchWhenIdle(prefs, deps, app, pending.profileId, policy);
+      if (status === "attached") { settled(prefs); deps.save(prefs); }
+      results.push({ app, status });
+    } catch (e) {
+      delete prefs.switches[app];
+      const last = prefs.attempts?.[prefs.latest];
+      if (last?.status === "等待空闲后切换" && last.activation?.[app]) Object.assign(last, { status: "激活失败", error: e.message.slice(0, 300) });
+      deps.save(prefs);
+      deps.notify(`${app === "codex" ? "Codex" : "Claude"} 适配包已获取，但激活失败`, e.message.slice(0, 200));
+      results.push({ app, status: "failed" });
+    }
+  }
+  return results;
+}
 
 export function pruneDue(prefs, now, policy = FETCH_POLICY) {
   return !prefs.prunedAt || now - Date.parse(prefs.prunedAt) >= policy.pruneEveryMs;
@@ -142,7 +210,7 @@ export function pruneDue(prefs, now, policy = FETCH_POLICY) {
  * closest validated adapter is probed once against the running build
  * (deps.fallback): with every interface present it also sends, otherwise it only
  * reads. A switch the desktop was too busy or protected for is tried again later.
- * deps: doctor() -> {apps}, fetchShared(app) -> {status, profileId}, activate(app, id),
+ * deps: doctor() -> {apps}, fetchShared(app) -> {status, profileId}, activate(app, id) (only when idle),
  *       fallback(app) -> {profileId, capabilities} (optional), notify(title, body), save(prefs), now(),
  *       certifying (automatic certification on)
  */
@@ -160,7 +228,7 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
     if (row.fullerProfile && !(previous?.local?.profileId === row.fullerProfile && previous.local.status === "failed")) {
       if (previous?.local?.profileId === row.fullerProfile && now < (previous.local.nextAt ?? 0)) continue;
       const local = { profileId: row.fullerProfile, nextAt: now + policy.switchRetryMs };
-      try { await (deps.activateIfIdle ?? deps.activate)(app, row.fullerProfile); local.status = "attached"; }
+      try { await deps.activate(app, row.fullerProfile); local.status = "attached"; }
       catch (e) { local.status = /REFRESH_DEFERRED|NATIVE_CALLBACK_PENDING/.test(`${e.code} ${e.message}`) ? "waiting" : "failed"; local.error = e.message.slice(0, 300); }
       previous = prefs.fetches[key] = { ...previous, local };
       deps.save(prefs);
@@ -179,7 +247,7 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
     catch (e) { prefs.fetches[key] = { ...record, status: "error", error: e.message }; deps.save(prefs); results.push({ app, status: "error" }); continue; }
     if (result.status === "found") {
       try {
-        await deps.activate(app, result.profileId);
+        await switchWhenIdle(prefs, deps, app, result.profileId, policy);
         prefs.fetches[key] = { ...record, status: "found", profileId: result.profileId, done: true };
         deps.notify(`${name} 新版本已从 GitHub 获取适配包`, `${result.profileId}，空闲时生效。`);
       } catch (e) {
@@ -201,8 +269,7 @@ export async function fetchUnknownBuilds(prefs, deps, policy = FETCH_POLICY) {
       const made = entry.fallback;
       if (made?.status === "attached" || (made?.profileId && row.profileId === made.profileId)) made.status = "attached";
       else if (made?.profileId) {
-        // Not left waiting: that would hold back the reads this build already has.
-        try { await (deps.activateIfIdle ?? deps.activate)(app, made.profileId); made.status = "attached"; delete made.error; }
+        try { await deps.activate(app, made.profileId); made.status = "attached"; delete made.error; }
         catch (e) { made.status = /REFRESH_DEFERRED|NATIVE_CALLBACK_PENDING/.test(`${e.code} ${e.message}`) ? "waiting" : "failed"; made.error = e.message.slice(0, 300); if (made.status === "failed") delete made.profileId; }
       }
       if (!entry.notified) {
@@ -233,7 +300,7 @@ export const MCP_GAP_POLICY = Object.freeze({
  * or the local idle-maintenance opt-in), re-certify that build once per retry window,
  * import the package that earned "mcp" and switch to it when idle. Each build is
  * followed separately and gives up after the policy's attempts.
- * deps: doctor(), canReload(), certify(app), importPackage(folder), activate(app, id),
+ * deps: doctor(), canReload(), certify(app), importPackage(folder), activate(app, id) (only when idle),
  *       notify(title, body), save(prefs), now()
  */
 export async function watchMcpGap(prefs, deps, policy = MCP_GAP_POLICY) {
@@ -278,10 +345,11 @@ export async function watchMcpGap(prefs, deps, policy = MCP_GAP_POLICY) {
     row.pending = { folder: pkg.folder, profileId: pkg.profileId };
     deps.save(prefs);
   }
-  row.activations++;
   try {
     await deps.activate("codex", row.pending.profileId);
   } catch (e) {
+    // A busy or protected desktop is waited out; only a switch that failed uses up a try.
+    if (!DEFERRED.test(`${e.code} ${e.message}`)) row.activations++;
     Object.assign(row, { status: "等待空闲后切换", error: e.message.slice(0, 300) });
     if (row.activations < policy.maxActivations) row.nextAt = now + policy.activationRetryMs;
     else {

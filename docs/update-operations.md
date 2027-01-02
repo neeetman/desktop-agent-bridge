@@ -39,7 +39,7 @@ desktop-agent-bridge compat activate --app codex --profile "<目标ID>" --when-i
 
 忙碌时命令返回 REFRESH_DEFERRED_BUSY，保留 waitingIdle。已安装的 supervisor 每约 30 秒重试已经明确请求的候选；未运行 supervisor 时可重试同一条 activate 命令。它不会自动选择其他候选。等待期间该应用的原生读写都会推迟。
 
-控制台按接口检查结果自动发起的切换改用 `--only-if-idle`：忙碌时立即撤回，继续使用当前适配包（例如只读），约 30 分钟后再试，不会让读取停下来。
+控制台发起的切换（接口检查、从 GitHub 获取、验收通过后、页面按钮、Codex MCP 补验）一律用 `--only-if-idle`：忙碌或被受保护会话阻断时立即撤回，继续使用当前适配包，读取和发送只在每次尝试的排空和空闲探测期间短暂推迟；supervisor 只续办命令行明确要求等待的切换；未完成的切换记在 `runtime/candidates/console-watch.json`，由控制台稍后重试。控制台关闭时不会重试，桌面重启后会自行选用适配包。上面的 `--when-idle` 只用于命令行手动切换，等待期间该应用的原生读写都会推迟。
 
 ```powershell
 desktop-agent-bridge compat recover --app codex

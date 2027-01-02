@@ -256,7 +256,7 @@ export class Supervisor {
       for(const app of ['codex','claude','deepseek']){
         const service=this.services.get(app);if(!this.apps.get(app)?.pid||service.state!=='healthy'||clock()-service.startedAt<30000)continue;
         const transition=coordinator.state().apps[app]?.transition;
-        if(transition?.phase==='waitingIdle'){try{await activateProfile(app,transition.to);}catch(error){service.nativeError=error.code??'ACTIVATION_DEFERRED';}continue;}
+        if(transition?.phase==='waitingIdle'){try{await activateProfile(app,transition.to,{resume:true});}catch(error){service.nativeError=error.code??'ACTIVATION_DEFERRED';}continue;}
         const probe=this.nativeProbes[app]??={lastAt:0,slowReportedAt:-Infinity};
         if(!nativeProbeDue({lastAt:probe.lastAt,failures:this.nativeFailures[app]},clock()))continue;
         const started=clock();probe.lastAt=started;
